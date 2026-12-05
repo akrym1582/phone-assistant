@@ -1,9 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using PhoneAssistant.Models;
-using PhoneAssistant.Repositories;
 using Twilio.Clients;
 using Twilio.Rest.Api.V2010.Account;
 using Twilio.Security;
@@ -16,20 +14,44 @@ using Say = Twilio.TwiML.Voice.Say;
 
 namespace PhoneAssistant.Services;
 
-public interface ITwilioUpdates
-{
-    Task Update(string call, VoiceResponse response);
-}
-
+/// <summary>
+/// このサービスが受け付ける Twilio 通話を確認し、着信、音声接続、転送を TwiML で指示します。公開 URL は Twilio と合意した値を使います。
+/// </summary>
+/// <param name="options">公開 URL、受電番号、署名と API の認証に使う設定。</param>
+/// <param name="clients">通話更新用の HTTP クライアントを供給するファクトリ。</param>
 public sealed class Telephony(PhoneOptions options, IHttpClientFactory? clients = null) : ITwilioUpdates
 {
+    /// <summary>
+    /// Gets a value indicating whether the required Twilio settings are available.
+    /// </summary>
+    /// <remarks>
+    /// Twilio と通信するための HTTPS URL と資格情報がそろっているかどうかを取得します。Web サーバーの起動自体はこれらが空でもできます。
+    /// </remarks>
     public bool Configured => Uri.TryCreate(options.PublicOrigin, UriKind.Absolute, out var origin) &&
         origin.Scheme == "https" && origin.AbsolutePath == "/" && origin.Query.Length == 0 && origin.Fragment.Length == 0
         && !string.IsNullOrWhiteSpace(options.TwilioAuthToken) && !string.IsNullOrWhiteSpace(options.TwilioAccountSid)
         && !string.IsNullOrWhiteSpace(options.TwilioNumber);
 
+    /// <summary>
+    /// 履歴や保存キーに使ってよい Twilio 通話識別子かを調べます。署名やアカウント照合は別途必要です。
+    /// </summary>
+    /// <param name="value">通知やルートに含まれる識別子。</param>
+    /// <returns>CallSid の形式を満たす場合は true。</returns>
+    public static bool IsCallId(string? value) => value is not null && Regex.IsMatch(value, @"^CA[a-fA-F0-9]{32}$");
+
+    /// <summary>
+    /// コールバックの場所を Twilio に渡す公開 URL にします。リバースプロキシの内側にしか見えないホスト名は使いません。
+    /// </summary>
+    /// <param name="path">先頭にスラッシュを付けたパス。必要ならクエリを含めます。</param>
+    /// <returns>Twilio から到達できる公開 URL。</returns>
     public string Url(string path) => options.PublicOrigin.TrimEnd('/') + path;
 
+    /// <summary>
+    /// 署名を使って、通知が公開 URL に対して Twilio から送られたことを確認します。WebSocket の開始要求にも同じ確認が必要です。
+    /// </summary>
+    /// <param name="request">署名ヘッダーとリクエスト先を含む HTTP 要求。</param>
+    /// <param name="form">Twilio が署名対象に含めたフォーム値。WebSocket では空です。</param>
+    /// <returns>署名と URL の照合に成功した場合は true。</returns>
     public bool Validate(HttpRequest request, Dictionary<string, string> form)
     {
         if (!Configured || !request.Headers.TryGetValue("X-Twilio-Signature", out var signature))
@@ -43,14 +65,43 @@ public sealed class Telephony(PhoneOptions options, IHttpClientFactory? clients 
             || (request.HttpContext.WebSockets.IsWebSocketRequest && validator.Validate(publicUrl + "/", form, signature!));
     }
 
+    /// <summary>
+    /// 通知を送ったアカウントと着信先が、このアプリに割り当てた受電番号に対応するか調べます。
+    /// </summary>
+    /// <param name="account">着信通知に含まれる Twilio アカウント。</param>
+    /// <param name="number">通知に含まれる着信先の番号。</param>
+    /// <returns>アカウントと着信先の両方が設定に一致する場合は true。</returns>
     public bool Accepts(string account, string number) => account == options.TwilioAccountSid && number == options.TwilioNumber;
+
+    /// <summary>
+    /// 通話更新や WebSocket に現れるアカウントが、このアプリの受電番号を管理するアカウントか確認します。
+    /// </summary>
+    /// <param name="account">Twilio から通知されたアカウント。</param>
+    /// <returns>設定済みのアカウントに一致する場合は true。</returns>
     public bool Owns(string account) => account == options.TwilioAccountSid;
 
+    /// <summary>
+    /// 音声接続を元の通話に結びつける照合値を生成します。識別子だけが分かっていても、この値を秘密情報なしに生成できません。
+    /// </summary>
+    /// <param name="call">ストリームを許可する元の着信の CallSid。</param>
+    /// <returns>Twilio のストリーム開始時に返してもらう照合トークン。</returns>
     public string StreamToken(string call) => Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(options.TwilioAuthToken), Encoding.UTF8.GetBytes(call)));
 
+    /// <summary>
+    /// 開始イベントの照合値が対象通話用のものか確認します。比較にかかる時間から値を推測されにくい方法で判定します。
+    /// </summary>
+    /// <param name="call">開始イベントが関連付けようとする CallSid。</param>
+    /// <param name="presented">Twilio が返した照合トークン。</param>
+    /// <returns>対象通話のトークンに一致する場合は true。</returns>
     public bool CanStream(string call, string presented) => CryptographicOperations.FixedTimeEquals(
         Encoding.ASCII.GetBytes(StreamToken(call)), Encoding.ASCII.GetBytes(presented));
 
+    /// <summary>
+    /// 必要なら案内を読み上げてから、Twilio に AI との双方向ストリームを開かせます。初回着信と転送からの復帰の両方で使います。
+    /// </summary>
+    /// <param name="id">元の着信の CallSid。</param>
+    /// <param name="notice">接続前に読み上げる案内。不要なら空にします。</param>
+    /// <returns>Twilio へ返す音声接続用 TwiML。</returns>
     public VoiceResponse Stream(string id, string? notice)
     {
         var response = new VoiceResponse();
@@ -67,198 +118,38 @@ public sealed class Telephony(PhoneOptions options, IHttpClientFactory? clients 
         return response;
     }
 
+    /// <summary>
+    /// 確認済みの部署を呼び出し、応答や不通結果を元の着信と転送試行に結びつける TwiML を作ります。
+    /// </summary>
+    /// <param name="call">元の着信の CallSid。</param>
+    /// <param name="transfer">宛先と試行識別子が確定した転送の記録。</param>
+    /// <returns>部署の呼び出しとコールバックを指定した TwiML。</returns>
     public VoiceResponse Dial(string call, Transfer transfer)
     {
         var response = new VoiceResponse();
-        var dial = new Dial(action: new Uri(Url($"/twilio/dial-result?attempt={Uri.EscapeDataString(transfer.Id)}")),
-            method: Twilio.Http.HttpMethod.Post, timeout: 20, answerOnBridge: true);
-        dial.Append(new Number(transfer.Number, statusCallbackEvent: [Number.EventEnum.Answered],
+        var dial = new Dial(
+            action: new Uri(Url($"/twilio/dial-result?attempt={Uri.EscapeDataString(transfer.Id)}")),
+            method: Twilio.Http.HttpMethod.Post,
+            timeout: 20,
+            answerOnBridge: true);
+        dial.Append(new Number(
+            transfer.Number,
+            statusCallbackEvent: [Number.EventEnum.Answered],
             statusCallback: new Uri(Url($"/twilio/dial-status?call={Uri.EscapeDataString(call)}&attempt={Uri.EscapeDataString(transfer.Id)}")),
             statusCallbackMethod: Twilio.Http.HttpMethod.Post));
         response.Append(dial);
         return response;
     }
 
+    /// <inheritdoc/>
     public async Task Update(string call, VoiceResponse response)
     {
         using var transport = clients?.CreateClient("Twilio") ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
         transport.Timeout = TimeSpan.FromSeconds(8);
-        var client = new TwilioRestClient(options.TwilioAccountSid, options.TwilioAuthToken,
+        var client = new TwilioRestClient(
+            options.TwilioAccountSid,
+            options.TwilioAuthToken,
             httpClient: new Twilio.Http.SystemNetHttpClient(transport));
         await CallResource.UpdateAsync(call, twiml: new Twiml(response.ToString()), client: client);
-    }
-
-    public static bool IsCallId(string? value) => value is not null && Regex.IsMatch(value, @"^CA[a-fA-F0-9]{32}$");
-}
-
-public sealed class CallTools(Calls calls, Telephony telephony, ITwilioUpdates updates)
-{
-    private readonly Dictionary<string, string> candidates = new(StringComparer.Ordinal);
-    private readonly HashSet<string> returnedKnowledge = new(StringComparer.Ordinal);
-
-    public async Task<object> Execute(string call, Publication publication, FunctionRequest request, CancellationToken ct)
-    {
-        using var json = JsonDocument.Parse(request.Arguments);
-        var fields = json.RootElement;
-        switch (request.Name)
-        {
-            case "search_knowledge":
-                var items = SettingsService.Search(publication.Knowledge, fields.Text("query"));
-                returnedKnowledge.UnionWith(items.Select(i => i.Id));
-                return new { candidates = items };
-            case "record_knowledge_use":
-                var ids = fields.GetProperty("ids").EnumerateArray().Where(id => id.ValueKind == JsonValueKind.String)
-                    .Select(id => id.GetString()!).Where(returnedKnowledge.Contains).Distinct().ToArray();
-                if (ids.Length > 0)
-                {
-                    await calls.Update(call, current => current with { KnowledgeIds = [.. current.KnowledgeIds.Concat(ids).Distinct()] }, ct);
-                }
-
-                return new { recorded = ids };
-            case "list_departments":
-                var departments = publication.Settings.Departments.Where(d => d.Enabled).ToArray();
-                foreach (var candidate in departments)
-                {
-                    candidates[candidate.Id] = request.Delegation;
-                }
-
-                return new { departments = departments.Select(d => new { d.Id, d.Name, d.Description, d.Examples }) };
-            case "request_transfer":
-                return await Transfer(call, publication, request, fields, ct);
-            default:
-                return new { error = "未定義の関数です。" };
-        }
-    }
-
-    private async Task<object> Transfer(string call, Publication publication, FunctionRequest request, JsonElement fields, CancellationToken ct)
-    {
-        var departmentId = fields.Text("departmentId");
-        if (!fields.TryGetProperty("confirmed", out var confirmed) || confirmed.ValueKind != JsonValueKind.True ||
-            (!candidates.TryGetValue(departmentId, out var listed) || listed == request.Delegation) || string.IsNullOrWhiteSpace(fields.Text("purpose")))
-        {
-            return new { error = "部署を照会し、発信者に転送先を確認してください。" };
-        }
-
-        var department = publication.Settings.Departments.SingleOrDefault(d => d.Enabled && d.Id == departmentId);
-        if (department is null)
-        {
-            return new { error = "有効な転送先がありません。" };
-        }
-
-        var reservation = new Transfer(Guid.NewGuid().ToString("N"), request.Delegation, request.CallId, department.Id,
-            department.Name, department.Number, fields.Text("purpose"), DateTimeOffset.UtcNow, "dialing");
-        var reserved = await calls.Update(call, old => old.Ended is not null || old.Transfers.Any(t =>
-            (t.Delegation == request.Delegation && t.ToolCall == request.CallId) || t.Result is "dialing" or "uncertain" or "answered")
-                ? old : old with { Transfers = [.. old.Transfers, reservation], Status = "transferring" }, ct);
-        if (!reserved.Transfers.Any(t => t.Id == reservation.Id))
-        {
-            return new { status = "duplicate_or_unavailable" };
-        }
-
-        try
-        {
-            await updates.Update(call, telephony.Dial(call, reservation));
-            return new { status = "dialing", attempt = reservation.Id };
-        }
-        catch (Twilio.Exceptions.ApiException e) when (e.Status is >= 400 and < 500 && e.Status is not (408 or 429))
-        {
-            await Complete(call, reservation.Id, "failed", ct);
-            return new { error = "転送に失敗しました。" };
-        }
-        catch (Exception)
-        {
-            await calls.Update(call, old => old with
-            {
-                Transfers = [.. old.Transfers.Select(t => t.Id == reservation.Id && t.Result == "dialing" ? t with { Result = "uncertain" } : t)],
-            }, ct);
-            return new { error = "転送の接続結果を確認しています。" };
-        }
-    }
-
-    public Task<CallRecord> Answered(string call, string attempt, CancellationToken ct) =>
-        calls.Update(call, old =>
-        {
-            var current = old.Transfers.LastOrDefault();
-            if (old.Ended is not null || current is null || current.Id != attempt || current.Ended is not null || current.Answered is not null)
-            {
-                return old;
-            }
-
-            return old with
-            {
-                Status = "human_connected",
-                Transfers = [.. old.Transfers.Select(t => t.Id == attempt
-                    ? t with { Result = "answered", Answered = DateTimeOffset.UtcNow } : t)],
-            };
-        }, ct);
-
-    public Task<CallRecord> Complete(string call, string attempt, string result, CancellationToken ct) =>
-        calls.Update(call, old =>
-        {
-            var index = Array.FindIndex(old.Transfers, t => t.Id == attempt && t.Ended is null);
-            if (index < 0)
-            {
-                return old;
-            }
-
-            var transfers = (Transfer[])old.Transfers.Clone();
-            transfers[index] = transfers[index] with { Result = result, Ended = DateTimeOffset.UtcNow };
-            return old with
-            {
-                Transfers = transfers,
-                Status = result == "completed" ? "transferred" : old.Ended is not null ? old.Status : "starting",
-                Ended = old.Ended ?? (result == "completed" ? DateTimeOffset.UtcNow : null),
-            };
-        }, ct);
-}
-
-public sealed record FunctionRequest(string Delegation, string CallId, string Name, string Arguments);
-
-public sealed class Delegations
-{
-    private readonly Dictionary<string, Dictionary<string, FunctionRequest>> waiting = new(StringComparer.Ordinal);
-    private readonly HashSet<string> completed = new(StringComparer.Ordinal);
-
-    public FunctionRequest[] Handle(JsonElement envelope)
-    {
-        var delegation = envelope.Text("delegation_id");
-        if (delegation.Length == 0 || !envelope.TryGetProperty("event", out var item))
-        {
-            return [];
-        }
-
-        var type = item.Text("type");
-        var response = item.TryGetProperty("response", out var snapshot) ? snapshot.Text("id") : item.Text("response_id");
-        var key = delegation + ":" + response;
-        if (type == "response.output_item.done" && item.TryGetProperty("item", out var tool) && tool.Text("type") == "function_call" &&
-            tool.Text("status") == "completed" && tool.Text("call_id") is { Length: > 0 } id && !completed.Contains(key))
-        {
-            if (!waiting.TryGetValue(key, out var requests))
-            {
-                requests = [];
-                waiting[key] = requests;
-            }
-
-            requests.TryAdd(id, new(delegation, id, tool.Text("name"), tool.Text("arguments")));
-        }
-
-        if (type is not ("response.completed" or "response.failed" or "response.incomplete" or "response.cancelled"))
-        {
-            return [];
-        }
-
-        if (!completed.Add(key))
-        {
-            return [];
-        }
-
-        waiting.Remove(key, out var direct);
-        if (response.Length > 0)
-        {
-            waiting.Remove(delegation + ":", out var fallback);
-            direct ??= fallback;
-        }
-
-        return type == "response.completed" && direct is not null ? [.. direct.Values] : [];
     }
 }

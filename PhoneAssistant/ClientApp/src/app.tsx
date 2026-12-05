@@ -151,7 +151,7 @@ export function App() {
             aria-label="サインアウト"
             onClick={async () => {
               await http.post("/auth/sign-out");
-              await identity.mutate();
+              await identity.mutate(undefined, { revalidate: false });
             }}
           >
             <LogOut size={17} />
@@ -225,11 +225,7 @@ function Live() {
     function refresh() {
       void mutate();
     }
-    const events = new EventSource("/api/live/events");
-    events.onopen = () => setConnection("接続済み");
-    events.onerror = () => setConnection("再接続中");
-    events.addEventListener("reset", refresh);
-    events.addEventListener("update", (event: MessageEvent<string>) => {
+    function applyUpdate(event: MessageEvent<string>) {
       const change = JSON.parse(event.data) as {
         id: string;
         call: CallRecord | null;
@@ -242,10 +238,17 @@ function Live() {
             )
           : next;
       }, false);
-    });
+    }
+    const events = new EventSource("/api/live/events");
+    events.onopen = () => setConnection("接続済み");
+    events.onerror = () => setConnection("再接続中");
+    events.addEventListener("reset", refresh);
+    events.addEventListener("update", applyUpdate);
     const clock = setInterval(() => setNow(Date.now()), 1000);
     return () => {
       clearInterval(clock);
+      events.removeEventListener("reset", refresh);
+      events.removeEventListener("update", applyUpdate);
       events.close();
     };
   }, [mutate]);
@@ -429,8 +432,15 @@ function HistoryPage() {
                         />
                       </div>
                     ))}
-                {call.disconnects?.map((item, index) => (
-                  <p key={index}>
+                {call.disconnects?.map((item) => (
+                  <p
+                    key={JSON.stringify([
+                      item.segment,
+                      item.at,
+                      item.connection,
+                      item.reason,
+                    ])}
+                  >
                     {localDate(item.at)} {item.connection} {item.reason}
                   </p>
                 ))}
@@ -438,8 +448,15 @@ function HistoryPage() {
                   <details>
                     <summary>保存範囲と再生確認</summary>
                     <ul className="range-list">
-                      {call.ranges.map((item, index) => (
-                        <li key={index}>
+                      {call.ranges.map((item) => (
+                        <li
+                          key={JSON.stringify([
+                            item.track,
+                            item.from,
+                            item.to,
+                            item.kind,
+                          ])}
+                        >
                           {localDate(item.from)} → {localDate(item.to)}{" "}
                           {item.track === "caller" ? "発信者" : "AI"}{" "}
                           {ranges[item.kind] ?? item.kind}
@@ -603,8 +620,15 @@ function Transcripts({ items }: { items: Transcript[] }) {
     </p>
   ) : (
     <ol className="transcripts">
-      {items.map((item, index) => (
-        <li key={item.segment + index}>
+      {items.map((item) => (
+        <li
+          key={JSON.stringify([
+            item.segment,
+            item.speaker,
+            item.at,
+            item.until,
+          ])}
+        >
           <span>
             {item.speaker === "caller" ? "発信者" : "AI"}{" "}
             <time>{localDate(item.at)}</time>

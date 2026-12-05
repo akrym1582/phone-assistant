@@ -1,0 +1,237 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using PhoneAssistant.Models;
+using PhoneAssistant.Repositories;
+
+namespace PhoneAssistant.Services;
+
+/// <summary>
+/// 録音断片から再生ファイルを復元し、保存期限を過ぎた通話データを削除します。アプリが再起動しても永続化済みのチャンクから再開できます。
+/// </summary>
+/// <param name="calls">終了の判断や復元結果の反映に使う通話履歴。</param>
+/// <param name="records">通話単位の保存期限を持つストア。</param>
+/// <param name="audio">復元元の断片と生成した WAV の保管先。</param>
+/// <param name="log">復元に失敗して再試行するときの運用ログ。</param>
+public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore audio, ILogger<RecordingRecovery> log) : BackgroundService
+{
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> locks = new();
+
+    /// <summary>
+    /// 発信者と AI の音声を左右のチャンネルに配置し、ブラウザーで再生できる WAV にします。欠落箇所で後ろの音声がずれないよう、フレームの時刻を基準に配置します。
+    /// </summary>
+    /// <param name="start">波形の先頭に対応する録音区間の開始時刻。</param>
+    /// <param name="caller">左に配置する発信者の音声フレーム。</param>
+    /// <param name="assistant">右に配置する AI の音声フレーム。</param>
+    /// <returns>ヘッダーを含む 8 kHz のステレオ WAV。</returns>
+    public static byte[] Wave(DateTimeOffset start, IEnumerable<AudioFrame> caller, IEnumerable<AudioFrame> assistant)
+    {
+        static int Offset(DateTimeOffset beginning, DateTimeOffset frame) => Math.Max(0, (int)Math.Round((frame - beginning).TotalMilliseconds * 8));
+        var tracks = new[] { caller.ToArray(), assistant.ToArray() };
+        var samples = tracks.SelectMany(t => t).Select(f => Offset(start, f.At) + f.Bytes.Length).DefaultIfEmpty().Max();
+        var sound = new byte[checked(samples * 4)];
+        for (var channel = 0; channel < 2; channel++)
+        {
+            foreach (var frame in tracks[channel])
+            {
+                var offset = (Offset(start, frame.At) * 4) + (channel * 2);
+                foreach (var value in frame.Bytes)
+                {
+                    var sample = AudioCodec.Decode([value], Codec.Pcmu);
+                    sound[offset] = (byte)sample;
+                    sound[offset + 1] = (byte)(sample >> 8);
+                    offset += 4;
+                }
+            }
+        }
+
+        using var output = new MemoryStream(44 + sound.Length);
+        using var writer = new BinaryWriter(output, Encoding.ASCII, leaveOpen: true);
+        writer.Write("RIFF"u8);
+        writer.Write(36 + sound.Length);
+        writer.Write("WAVEfmt "u8);
+        writer.Write(16);
+        writer.Write((short)1);
+        writer.Write((short)2);
+        writer.Write(8000);
+        writer.Write(32000);
+        writer.Write((short)4);
+        writer.Write((short)16);
+        writer.Write("data"u8);
+        writer.Write(sound.Length);
+        writer.Write(sound);
+        return output.ToArray();
+    }
+
+    /// <summary>
+    /// 終了済みの通話を調べ、残っているチャンクから再生ファイルと欠落の情報を組み立てます。復元が完了した通話には再実行しても同じ結果を残します。
+    /// </summary>
+    /// <param name="id">復元する元の着信の CallSid。</param>
+    /// <param name="ct">復元または保存を中止するためのトークン。</param>
+    /// <returns>再生ファイルと通話履歴の更新を待つタスク。</returns>
+    public async Task Recover(string id, CancellationToken ct)
+    {
+        var gate = locks.GetOrAdd(id, _ => new(1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            var call = await calls.Get(id, ct);
+            if (call is null || call.Ended is null || call.RecordingReady)
+            {
+                return;
+            }
+
+            List<TimeRange> ranges = [];
+            List<Transcript> transcripts = [];
+            HashSet<string> available = [];
+            foreach (var segment in call.Segments.OrderBy(segment => segment.Started))
+            {
+                Dictionary<long, AudioFrame> caller = [];
+                Dictionary<long, AudioFrame> assistant = [];
+                Dictionary<long, AudioFrame> states = [];
+                await foreach (var key in audio.List($"{id}/{segment.Id}/", ct))
+                {
+                    if (!key.EndsWith(".json", StringComparison.Ordinal) || await audio.Get(key, ct) is not { } bytes)
+                    {
+                        continue;
+                    }
+
+                    if (key.EndsWith("-transcripts.json", StringComparison.Ordinal))
+                    {
+                        transcripts.AddRange(JsonSerializer.Deserialize<Transcript[]>(bytes, DataJson.Options)!);
+                        continue;
+                    }
+
+                    var chunk = JsonSerializer.Deserialize<AudioChunk>(bytes, DataJson.Options)!;
+                    var track = chunk.Track switch { "caller" => caller, "assistant" => assistant, _ => states };
+                    foreach (var frame in chunk.Frames)
+                    {
+                        track.TryAdd(frame.Index, frame);
+                    }
+                }
+
+                if (caller.Count + assistant.Count == 0)
+                {
+                    if (call.Record)
+                    {
+                        ranges.Add(new(segment.Started, segment.Ended ?? call.Ended.Value, "missing", "caller"));
+                    }
+
+                    continue;
+                }
+
+                if (caller.Count > 0 && caller.Values.Max(f => f.At.AddMilliseconds(f.Bytes.Length / 8.0)) is var last &&
+                    (segment.Ended ?? call.Ended.Value) - last > TimeSpan.FromMilliseconds(60))
+                {
+                    ranges.Add(new(last, segment.Ended ?? call.Ended.Value, "missing", "caller"));
+                }
+
+                var ordered = caller.Values.OrderBy(f => f.At).ToArray();
+                var cursor = segment.Started;
+                foreach (var frame in ordered)
+                {
+                    if (frame.At - cursor > TimeSpan.FromMilliseconds(2))
+                    {
+                        AppendRange(ranges, cursor, frame.At, "missing", "caller");
+                    }
+
+                    cursor = frame.At.AddMilliseconds(frame.Bytes.Length / 8.0);
+                    AppendRange(ranges, frame.At, cursor, frame.State, "caller");
+                }
+
+                foreach (var frame in assistant.Values.OrderBy(f => f.At))
+                {
+                    var state = states.GetValueOrDefault(frame.Index)?.State ?? frame.State;
+                    AppendRange(ranges, frame.At, frame.At.AddMilliseconds(frame.Bytes.Length / 8.0), state, "assistant");
+                }
+
+                await audio.Put($"{id}/{segment.Id}/playback.wav", Wave(segment.Started, caller.Values, assistant.Values), ct);
+                available.Add(segment.Id);
+            }
+
+            await calls.Update(
+                id,
+                old => old with
+                {
+                    Ranges = [.. ranges.OrderBy(range => range.From)],
+                    Partial = old.Partial || ranges.Any(r => r.Kind is "missing" or "sent" or "cleared"),
+                    Segments = [.. old.Segments.Select(segment => segment with { Available = available.Contains(segment.Id) })],
+                    RecordingReady = true,
+                    Transcripts = transcripts.Count > 0 ? RecordingWriter.Merge([], [.. transcripts.OrderBy(t => t.At)]) : old.Transcripts,
+                },
+                ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 稼働中に履歴を巡回し、途中で止まった録音の回収と期限切れデータの削除を行います。消せなかったデータは次の巡回で再試行します。
+    /// </summary>
+    /// <param name="stoppingToken">アプリが終了するときに巡回を止めるためのトークン。</param>
+    /// <returns>バックグラウンド処理が終了するまでのタスク。</returns>
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            try
+            {
+                var now = DateTimeOffset.UtcNow;
+                await foreach (var expiry in records.List<RecordingWriter.Expiry>("expiry", stoppingToken))
+                {
+                    if (expiry.At <= now)
+                    {
+                        await foreach (var key in audio.List(expiry.Id + "/", stoppingToken))
+                        {
+                            await audio.Delete(key, stoppingToken);
+                        }
+
+                        await records.Delete("call", expiry.Id, stoppingToken);
+                        await records.Delete("expiry", expiry.Id, stoppingToken);
+                    }
+                }
+
+                await foreach (var record in calls.List(stoppingToken))
+                {
+                    if (record.Ended is null && now - record.Updated > (record.Status is "transferring" or "human_connected" ? TimeSpan.FromHours(4) : TimeSpan.FromMinutes(2)))
+                    {
+                        await calls.Update(
+                            record.Id,
+                            old => old.Updated != record.Updated ? old : old with
+                            {
+                                Status = "interrupted",
+                                Ended = old.Updated,
+                                Partial = true,
+                                Disconnects = [.. old.Disconnects, new(old.Segments.LastOrDefault()?.Id ?? string.Empty, "app", old.Updated, "接続の終了通知を受信できませんでした。")],
+                            },
+                            stoppingToken);
+                    }
+
+                    if (!record.RecordingReady && record.Ended is { } ended && (record.Segments.All(s => s.Ended is not null) || now - ended > TimeSpan.FromSeconds(30)))
+                    {
+                        await Recover(record.Id, stoppingToken);
+                    }
+                }
+            }
+            catch (Exception e) when (!stoppingToken.IsCancellationRequested)
+            {
+                log.LogError(e, "Recording recovery will retry");
+            }
+        }
+    }
+
+    private static void AppendRange(List<TimeRange> ranges, DateTimeOffset from, DateTimeOffset to, string kind, string track)
+    {
+        if (ranges.LastOrDefault() is { } last && last.Kind == kind && last.Track == track && Math.Abs((from - last.To).TotalMilliseconds) <= 2)
+        {
+            ranges[^1] = last with { To = to };
+        }
+        else
+        {
+            ranges.Add(new(from, to, kind, track));
+        }
+    }
+}

@@ -4,20 +4,21 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using Azure.Core;
 using PhoneAssistant.Models;
-using PhoneAssistant.Repositories;
 
 namespace PhoneAssistant.Services;
 
-public interface ILiveConnection
-{
-    Task<JsonSocket> Connect(string version, CancellationToken ct);
-}
-
+/// <summary>
+/// GPT-Live Voice Agent の公開と接続を担当します。管理設定の公開先と実際の音声接続先を同じプロジェクトにそろえます。
+/// </summary>
+/// <param name="options">プロジェクト、エージェント、モデルの設定。</param>
+/// <param name="credential">Foundry のスコープに対する短時間有効な Azure トークンを得る資格情報。</param>
+/// <param name="clients">エージェントを公開する HTTP クライアントのファクトリ。</param>
 public sealed class Foundry(PhoneOptions options, TokenCredential credential, IHttpClientFactory clients) : IAgentPublisher, ILiveConnection
 {
     private const string Preview = "VoiceAgents=V1Preview";
     private static readonly TokenRequestContext Scope = new(["https://ai.azure.com/.default"]);
 
+    /// <inheritdoc/>
     public async Task<string> Publish(Prompts prompts, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(options.FoundryProject) || string.IsNullOrWhiteSpace(options.LiveModel) ||
@@ -28,7 +29,10 @@ public sealed class Foundry(PhoneOptions options, TokenCredential credential, IH
 
         var definition = new
         {
-            kind = "voice", sub_protocol = "live", model_type = "self_deployed", model = options.LiveModel,
+            kind = "voice",
+            sub_protocol = "live",
+            model_type = "self_deployed",
+            model = options.LiveModel,
             instructions = $"{prompts.System}\n{prompts.Routing}\n{prompts.Fallback}\n日本語で応答し、用件の検索と部署照会・転送は Responses に委任してください。転送先を読み上げて発信者の同意を得てください。",
             greeting = new { type = "template", text = prompts.Greeting },
             audio = new { format = new { type = "audio/pcmu", rate = 8000 }, output = new { voice = options.Voice } },
@@ -78,6 +82,7 @@ public sealed class Foundry(PhoneOptions options, TokenCredential credential, IH
         }
     }
 
+    /// <inheritdoc/>
     public async Task<JsonSocket> Connect(string version, CancellationToken ct)
     {
         var project = new Uri(options.FoundryProject.TrimEnd('/'));
@@ -106,16 +111,21 @@ public sealed class Foundry(PhoneOptions options, TokenCredential credential, IH
 
     private static object Tool(string name, string description, params string[] fields) => new
     {
-        type = "function", name, description, strict = true,
+        type = "function",
+        name,
+        description,
+        strict = true,
         parameters = new
         {
-            type = "object", properties = fields.ToDictionary<string, string, object>(key => key, key => key switch
+            type = "object",
+            properties = fields.ToDictionary<string, string, object>(key => key, key => key switch
             {
                 "confirmed" => new { type = "boolean" },
                 "ids" => new { type = "array", items = new { type = "string" } },
                 _ => new { type = "string" },
             }),
-            required = fields, additionalProperties = false,
+            required = fields,
+            additionalProperties = false,
         },
     };
 
@@ -131,67 +141,4 @@ public sealed class Foundry(PhoneOptions options, TokenCredential credential, IH
 
         return root.GetProperty("version").ToString();
     }
-}
-
-public sealed class JsonSocket(WebSocket socket) : IDisposable
-{
-    private readonly SemaphoreSlim sends = new(1);
-
-    public async Task Send(object value, CancellationToken ct)
-    {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, DataJson.Options);
-        await sends.WaitAsync(ct);
-        try
-        {
-            await socket.SendAsync(bytes.AsMemory(), WebSocketMessageType.Text, true, ct);
-        }
-        finally
-        {
-            sends.Release();
-        }
-    }
-
-    public async Task<JsonElement?> Receive(CancellationToken ct)
-    {
-        using var output = new MemoryStream();
-        var buffer = new byte[8192];
-        ValueWebSocketReceiveResult result;
-        do
-        {
-            result = await socket.ReceiveAsync(buffer.AsMemory(), ct);
-            if (result.MessageType == WebSocketMessageType.Close)
-            {
-                return null;
-            }
-
-            if (result.MessageType != WebSocketMessageType.Text || output.Length + result.Count > 1_048_576)
-            {
-                throw new InvalidDataException("Invalid WebSocket JSON message.");
-            }
-
-            output.Write(buffer, 0, result.Count);
-        }
-        while (!result.EndOfMessage);
-
-        output.Position = 0;
-        using var json = await JsonDocument.ParseAsync(output, cancellationToken: ct);
-        return json.RootElement.Clone();
-    }
-
-    public void Abort() => socket.Abort();
-
-    public void Dispose()
-    {
-        socket.Dispose();
-        sends.Dispose();
-    }
-}
-
-public static class JsonFields
-{
-    public static string Text(this JsonElement value, string name) =>
-        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var field) ? field.ToString() : "";
-
-    public static int Integer(this JsonElement value, string name, int fallback = 0) =>
-        int.TryParse(value.Text(name), System.Globalization.CultureInfo.InvariantCulture, out var result) ? result : fallback;
 }

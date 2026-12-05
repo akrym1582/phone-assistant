@@ -1,52 +1,101 @@
 # 電話アシスタント
 
-Twilio の番号で受電し、Azure AI Foundry の GPT-Live Voice Agent が日本語で応答する ASP.NET Core アプリです。管理画面では設定の公開、部署の編集、ライブ監視、通話履歴の確認ができます。
+電話をかけた人の用件を AI が日本語で聞き取り、登録済みの案内を答えたり、確認を取って担当部署へつないだりするシステムです。発信者は設定された Twilio の番号に電話をかけるだけで利用できます。社内担当者は管理画面から応対内容を変更し、対応中の電話や終了した通話を確認できます。
 
-## ローカル起動
+動作や連携の詳細は [システム仕様書](docs/README.md) を参照してください。
 
-.NET 10 SDK と Node.js 24 を使用します。
+## 管理画面を使う
+
+運用担当者から管理画面の URL を受け取り、**Entra ID でサインイン**を選んで社内アカウントで入ります。アクセスを拒否された場合は、社内の Entra 管理者にアプリへの割り当てを確認してください。
+
+| 画面 | できること |
+| --- | --- |
+| ライブ監視 | 進行中の電話、経過時間、話者別の文字起こし、部署への転送状況を確認できます。 |
+| 受電履歴 | 電話番号、日時、結果、転送先で絞り込み、詳細で録音と文字起こしを確認できます。 |
+| 部署 | 部署名、業務範囲、問い合わせ例、転送先番号を登録します。 |
+| 設定 | AI の案内文、検索資料、営業時間、録音と保存期間を編集します。 |
+
+閲覧には `Phone.Viewer` または `Phone.Editor` が必要です。設定の編集・公開は `Phone.Editor` の担当者が行います。
+
+### 最初に公開する設定
+
+1. **設定**で着信時の案内、営業時間、営業時間外の案内、録音と保存期間を確認します。曜日は営業を開始する曜日です。開始と終了が同じ時刻の場合、その曜日は終日営業です。日本の営業時間ならタイムゾーンは `Asia/Tokyo` を指定します。
+2. **部署**で転送先を追加します。「総務」などの名前に加えて、「在職証明書の発行」「入退館カードの再発行」のように業務を具体的に書くと、AI が候補を区別しやすくなります。電話番号には国番号を含めます。たとえば東京の `03-1234-5678` は `+81312345678` です。
+3. **設定**の YAML と CSV を編集するか、ファイルをアップロードします。内容を確認し、各画面の編集を **公開する** で保存します。部署画面と設定画面は編集内容をそれぞれ公開するため、移動する前に変更を保存してください。最初の公開で AI 応答を開始するためのエージェント版が作られます。
+4. 運用担当者が用意したテスト用の電話で、営業時間内と時間外の案内、登録した質問への回答、部署への転送を試します。公開が通話中に行われた場合、新しい設定は次の着信に適用されます。
+
+[YAML の初期テンプレート](PhoneAssistant/prompts.yaml) には `system`、`greeting`、`routing`、`fallback` の4項目があります。それぞれ、全体の応対方針、最初の挨拶、転送の判断、回答が見つからないときの応対を指定します。
+
+[ナレッジ CSV の初期テンプレート](PhoneAssistant/knowledge.csv) は UTF-8 で保存します。たとえば、次の行を追加すると、受付時間を尋ねられた際に検索できる資料になります。
+
+```csv
+id,category,question,answer,keywords
+hours-01,受付,電話受付は何時までですか,平日の17時までです。,営業時間 受付時間
+```
+
+`id` は行ごとに変えます。カンマや改行を含むセルは二重引用符で囲み、セル内の二重引用符は2つ重ねます。CSV の検索候補から AI が回答に採用した項目は、通話詳細の「参照ナレッジ」で確認できます。
+
+### 録音を見る
+
+**受電履歴**で対象の通話を開き、「録音・接続状況」で再生します。左チャンネルは発信者、右チャンネルは AI です。通話終了直後は断片を再生用ファイルに組み立てている場合があります。
+
+「部分録音」が表示されたときは、通話切断や音声の欠落、割り込みで再生を確認できなかった区間を「保存範囲と再生確認」で確認できます。AI 音声は区間ごとに再生を確認するため、区間内で発信者が聞いた長さまでは分かりません。部署へ転送した後は転送結果を記録します。録音の対象は AI が応答した区間です。通話データの保存期間は初期設定で30日です。
+
+## 運用担当者向けの初期導入
+
+次のサービスを設定できる社内担当者が作業します。アカウントの秘密値は Azure Key Vault に登録します。
+
+- **Twilio**。発信者がかける電話番号と、着信・通話結果の通知を提供します。
+- **Azure AI Foundry**。GPT-Live Voice Agent が音声で応対し、Responses モデルがナレッジや部署の選択を支援します。Voice Agent は対応リソースで利用できるプレビュー機能です。
+- **Microsoft Entra ID**。社内利用者を認証し、管理画面の閲覧と編集を分けます。
+- **Azure App Service、Cosmos DB、Blob Storage**。アプリを起動し、設定、履歴、録音を保存します。初期インフラ定義は [infra/main.bicep](infra/main.bicep) にあります。
+
+1. Foundry プロジェクトに GPT-Live と Responses 用モデルをデプロイし、モデルのデプロイ名を控えます。
+2. Entra で単一テナントの Web アプリを登録します。`Phone.Viewer` と `Phone.Editor` のアプリロールを作って利用者またはグループに割り当てます。App Service のホスト名が決まったら、`https://<ホスト名>/signin-oidc` を Web のリダイレクト URI に登録します。
+3. Bicep を使って Azure リソースを作成します。必要な入力値は Foundry のアカウント・プロジェクト・デプロイ名と Entra のアプリ ID です。作業者には対象リソースグループでのデプロイ権限とロール割り当て権限が必要です。
+4. 作成した Key Vault に `entra-client-secret`、`twilio-account-sid`、`twilio-auth-token`、`twilio-number` を登録します。番号は E.164 形式です。App Service がシークレット参照を解決できたことを確認します。Azure への実行時アクセスには App Service のマネージド ID を使います。
+5. 下記の「配信用にビルドする」で生成した出力を App Service に配置し、管理画面にサインインして初期設定を公開します。
+6. Twilio の着信通知を `https://<ホスト名>/twilio/incoming` に、ステータス通知を `https://<ホスト名>/twilio/status` に設定します。どちらも POST を選びます。Twilio の署名は公開 URL を含むので、アプリ設定の `Phone__PublicOrigin` と同じオリジンを指定します。
+
+導入時は実番号から、初回案内、質問への回答、発話による再生の中断、転送先での応答、話中・無応答からの復帰を試します。切断後に部分録音と文字起こしが残ることも確認してください。自動テストには模擬接続を使います。実際の電話と Azure 上での確認はこの導入試験で行います。
+
+## 開発者向け
+
+### ローカルでビルドして起動する
+
+.NET 10 SDK と Node.js 24 を用意します。Git で取得したリポジトリのルートから次を実行します。
 
 ```sh
-dotnet build
+dotnet build -warnaserror
 npm --prefix PhoneAssistant/ClientApp ci
 npm --prefix PhoneAssistant/ClientApp run generate
 dotnet run --project PhoneAssistant
 ```
 
-ASP.NET Core は `http://localhost:5080`、自動起動する Vite は `http://localhost:5173` で待ち受けます。開発時の管理画面は Vite 側を利用します。`/api`、SSE、サインインは ASP.NET Core にプロキシされます。開発用コールバック URL は `http://localhost:5173/signin-oidc` です。外部から Twilio を接続する場合は、ASP.NET Core に WebSocket を通せる公開 HTTPS オリジンを用意します。
+ブラウザーで `http://localhost:5173` を開くと Vite の管理画面にアクセスできます。ASP.NET Core は `http://localhost:5080` で動作し、開発画面が API とライブ通知を転送します。管理画面の操作には Entra 設定とロールが必要です。ローカルの Web リダイレクト URI は `http://localhost:5173/signin-oidc` です。外部からの電話をローカル環境で試す場合は、WebSocket を通せる公開 HTTPS オリジンが別途必要です。
 
-`Phone` の設定は環境変数 `Phone__<項目名>` または .NET の user secrets で上書きできます。開発時の Azure 接続は `DefaultAzureCredential` を使います。Cosmos と Blob の接続先を省略すると、開発用メタデータと音声の保存先は `PhoneAssistant/App_Data` になります。管理 API は Entra のアプリロールを必須とします。
+環境設定は `Phone__<項目名>` の環境変数で渡せます。ソース中の設定ファイルへ秘密値を書き込まないでください。Cosmos と Blob の接続先を省略した開発環境では、データを `PhoneAssistant/App_Data` に保存します。実際の着信や顧客データを開発用の保存先へ持ち込まないでください。
 
-## Azure と Twilio
-
-1. Foundry で GPT-Live と Responses 用モデルをデプロイします。GPT-Live Voice Agent のプレビューに対応したリソースを使用します。
-2. Entra で単一テナントの Web アプリを登録します。アプリロール値 `Phone.Viewer` と `Phone.Editor` を作成し、社内ユーザーまたはグループを割り当てます。App Service のオリジンに `/signin-oidc` を付けた URL を Web リダイレクト URI に登録します。
-3. `infra/main.bicep` をデプロイします。既存の Foundry アカウント、プロジェクト、モデルのデプロイ名、Entra のアプリ ID をパラメーターに渡します。デプロイする主体にはロール割り当ての作成権限が必要です。
-4. 作成された Key Vault に `entra-client-secret`、`twilio-account-sid`、`twilio-auth-token`、`twilio-number` を登録します。Twilio 番号は E.164 形式です。App Service の設定が各シークレット参照を解決できたことを確認します。
-5. `dotnet publish PhoneAssistant -c Release -o ./publish` で本体と Vite の成果物をまとめ、出力ディレクトリの内容を App Service にデプロイします。
-6. 管理画面で初期設定を公開します。YAML の変更時と初回公開時に Foundry Agent のバージョンを作成します。CSV・部署・営業時間だけの更新は既存の Agent バージョンを再利用します。着信時の公開版は転送からの復帰後も維持されます。
-7. Twilio 番号の着信 Webhook を `{PublicOrigin}/twilio/incoming`、通話ステータスコールバックを `{PublicOrigin}/twilio/status` に設定します。両方とも POST です。署名検証用の `Phone__PublicOrigin` と Twilio に設定したオリジンを一致させます。
-
-初期テンプレートは [prompts.yaml](PhoneAssistant/prompts.yaml) と [knowledge.csv](PhoneAssistant/knowledge.csv) にあります。営業時間で開始と終了が同時刻の場合は、曜日ごとの終日営業を表します。
-
-## 通話データ
-
-音声は発信者と AI のトラックを短い区間で保存し、通話終了後にステレオ WAV に復元します。左が発信者、右が AI です。再生済み部分と Twilio が再生を確認できなかった部分を履歴に記録します。割り込み時はマーク単位の記録になるため、個別マーク内で実際に聞こえた長さには幅があります。人間への転送後は結果と終了時刻を保存します。保存期間は既定で30日です。Cosmos の TTL と Blob の期限処理を併用します。
-
-`CallSid`、委任 ID、関数呼び出し ID、転送試行 ID を保存して同一要求の再実行を防ぎます。Twilio 通話更新の応答を受け取れなかった場合は接続結果を未確定とし、コールバックを待ちます。復元処理は同じキーの区間と WAV を再利用します。
-
-## テストと実機確認
+### 検査を実行する
 
 ```sh
+dotnet build -warnaserror
 dotnet test --collect:"XPlat Code Coverage"
 cd PhoneAssistant/ClientApp
 npm run generate
 npm run typecheck
 npm run lint
 npm run format:check
+npm test
 npm run build
 ```
 
-TypeScript 7 で型検査します。typescript-eslint のパーサーが宣言するピア依存を満たすため、ESLint 用に TypeScript 6 もインストールします。CI は OpenAPI からのクライアント生成、テスト、行・分岐カバレッジ、配信用ビルド、Bicep のコンパイルを実行します。
+本体とテストに StyleCop が適用され、XML ドキュメントが生成されます。管理画面には React と Hooks を含む ESLint と Prettier が適用されます。React のユニットテストは Vitest と React Testing Library を使い、外部サービスに接続せずに実行できます。整形をファイルに反映する場合は `npm run format` を実行します。型検査は TypeScript 7 を使い、ESLint のパーサー用には互換性のある TypeScript 6 を別途用意しています。
 
-実機では、無音での日本語案内、双方向音声、発話による再生中断、部署を確認してからの転送、話中・無応答からの復帰、Foundry 切断後の同一着信内での再接続を順に確認します。通話中に App Service を再起動し、部分録音と文字起こしの復元も確認します。想定同時通話数で発信者の発話から応答開始までの遅延、切断率、区間書き込み頻度、復元までの時間を計測します。
+### 配信用にビルドする
+
+```sh
+dotnet publish PhoneAssistant -c Release -o ./publish
+```
+
+`publish/` に ASP.NET Core と管理画面のファイルがそろいます。本番では同じ App Service が API と管理画面を配信します。

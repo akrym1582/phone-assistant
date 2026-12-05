@@ -7,21 +7,3 @@ insert_final_newline = true
 indent_style = space
 indent_size = 4
 csharp_style_namespace_declarations = file_scoped:warning
-dotnet_diagnostic.SA1200.severity = none
-dotnet_diagnostic.SA1633.severity = none
-dotnet_diagnostic.SA1600.severity = none
-dotnet_diagnostic.SA1649.severity = none
-# Keep compact value records and protocol DTOs in their owning module.
-dotnet_diagnostic.SA1402.severity = none
-dotnet_diagnostic.SA1516.severity = none
-# Match modern C# conventions for instance members, params, and collection expressions.
-dotnet_diagnostic.SA1101.severity = none
-dotnet_diagnostic.SA1116.severity = none
-dotnet_diagnostic.SA1117.severity = none
-dotnet_diagnostic.SA1122.severity = none
-dotnet_diagnostic.SA1127.severity = none
-# Group members by responsibility.
-dotnet_diagnostic.SA1201.severity = none
-dotnet_diagnostic.SA1202.severity = none
-dotnet_diagnostic.SA1204.severity = none
-dotnet_diagnostic.SA0001.severity = none

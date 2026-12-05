@@ -1,12 +1,18 @@
 using System.Buffers.Binary;
-using PhoneAssistant.Models;
 using PhoneAssistant.Services;
 using Xunit;
 
 namespace PhoneAssistant.Tests;
 
+/// <summary>
+/// 電話の音声形式を扱う処理の回帰テストです。発信者の音声が壊れたり、割り込み時に再生していない音声が履歴へ混ざったりするのを防ぎます。
+/// </summary>
 public sealed class AudioTests
 {
+    /// <summary>
+    /// 入力と出力が同じ形式のとき、余計な再符号化でペイロードやバイト列が変わらないことを確認します。
+    /// </summary>
+    /// <param name="payload">元の 8 kHz μ-law を表す Base64。</param>
     [Theory]
     [InlineData("AQIDBAUGBwg=")]
     [InlineData("/////////w==")]
@@ -18,6 +24,12 @@ public sealed class AudioTests
         Assert.Same(bytes, route.Transform(bytes));
     }
 
+    /// <summary>
+    /// 処理できない音声形式を中継開始時に検出し、不正な音声が後段へ流れないことを確認します。
+    /// </summary>
+    /// <param name="codec">接続先が通知した符号化の名前。</param>
+    /// <param name="rate">接続先が通知したサンプルレート。</param>
+    /// <param name="channels">接続先が通知したチャンネル数。</param>
     [Theory]
     [InlineData("audio/opus", 8000, 1)]
     [InlineData("audio/pcmu", 0, 1)]
@@ -25,6 +37,12 @@ public sealed class AudioTests
     public void UnsupportedFormatsFailOnConnection(string codec, int rate, int channels) =>
         Assert.Throws<NotSupportedException>(() => AudioFormat.Parse(codec, rate, channels));
 
+    /// <summary>
+    /// 各方式で振幅が維持されることを確認します。圧縮時の丸めと、極性やスケールが壊れる誤差を区別します。
+    /// </summary>
+    /// <param name="codec">試す符号化方式。</param>
+    /// <param name="value">往復変換する線形振幅。</param>
+    /// <param name="tolerance">量子化を考慮した許容誤差。</param>
     [Theory]
     [InlineData(Codec.Pcmu, 0, 4)]
     [InlineData(Codec.Pcma, 0, 8)]
@@ -39,6 +57,14 @@ public sealed class AudioTests
         Assert.InRange(Math.Abs(AudioCodec.Decode(bytes, codec) - value), 0, tolerance);
     }
 
+    /// <summary>
+    /// 同じ音声を一度に変換した結果と、分割して変換した結果を照合します。分割境界でサンプルが増減すると、長い通話で時刻がずれます。
+    /// </summary>
+    /// <param name="from">入力のサンプルレート。</param>
+    /// <param name="to">出力のサンプルレート。</param>
+    /// <param name="inputChannels">入力のチャンネル数。</param>
+    /// <param name="outputChannels">出力のチャンネル数。</param>
+    /// <param name="frames">期待する出力フレーム数。</param>
     [Theory]
     [InlineData(8000, 16000, 1, 2, 320)]
     [InlineData(16000, 8000, 2, 1, 80)]
@@ -55,6 +81,10 @@ public sealed class AudioTests
         Assert.Equal(atOnce, split.Transform(bytes[..mid]).Concat(split.Transform(bytes[mid..])).ToArray());
     }
 
+    /// <summary>
+    /// フレームが遅れた時間でも時計が進み、届かなかった部分を無音と欠落として区別できることを確認します。
+    /// </summary>
+    /// <param name="timestamp">接続開始から、最初の音声が届くまでのミリ秒。</param>
     [Theory]
     [InlineData(20)]
     [InlineData(40)]
@@ -78,6 +108,11 @@ public sealed class AudioTests
         Assert.True(buffer.Take().Missing);
     }
 
+    /// <summary>
+    /// 再生確認前に割り込んだ場合、Twilio から同じマークが返っても再生済み扱いにならないことを確認します。
+    /// </summary>
+    /// <param name="clear">再生確認の前にクリアするかどうか。</param>
+    /// <param name="result">最後に残るべきフレームの状態。</param>
     [Theory]
     [InlineData(true, "cleared")]
     [InlineData(false, "played")]
@@ -93,6 +128,9 @@ public sealed class AudioTests
         Assert.False(marks.IsPlaying);
     }
 
+    /// <summary>
+    /// 発信者と AI が左右に割り当てられ、途中の無音を飛ばさずブラウザーで再生できる WAV になっていることを確認します。
+    /// </summary>
     [Fact]
     public void PlaybackHasTwoTracksAtEightKilohertz()
     {

@@ -1,0 +1,10 @@
+namespace PhoneAssistant.Models;
+
+/// <summary>
+/// 一つの連続した接続として追跡する音声区間です。再接続すると同じ通話内でも新しい区間になります。
+/// </summary>
+/// <param name="Id">履歴や再生ファイルを区間と結びつける識別子。</param>
+/// <param name="Started">接続が始まった時刻。</param>
+/// <param name="Ended">接続が終了した時刻。未確定なら空です。</param>
+/// <param name="Available">この区間の再生ファイルを管理画面から取得できるかどうか。</param>
+public sealed record AudioSegment(string Id, DateTimeOffset Started, DateTimeOffset? Ended = null, bool Available = false);

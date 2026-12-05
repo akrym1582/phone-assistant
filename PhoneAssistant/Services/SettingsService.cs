@@ -10,44 +10,19 @@ using YamlDotNet.Serialization.NamingConventions;
 
 namespace PhoneAssistant.Services;
 
-public interface IAgentPublisher
-{
-    Task<string> Publish(Prompts prompts, CancellationToken ct);
-}
-
+/// <summary>
+/// 電話応対に使う設定の検証、公開、読み取りを担当します。公開に失敗した場合も、既存の着信と次の着信が参照する版を保ちます。
+/// </summary>
+/// <param name="records">公開版と現在版への参照を保持するストア。</param>
+/// <param name="publisher">挨拶や応対方針に対応する Foundry の版を作るサービス。</param>
 public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
 {
-    public async Task<Publication> Current(CancellationToken ct)
-    {
-        var pointer = await records.Read<Pointer>("settings", "current", ct);
-        return pointer is null ? Publication.Initial : await Get(pointer.PublicationId, ct);
-    }
-
-    public async Task<Publication> Get(string id, CancellationToken ct) =>
-        id == "initial" ? Publication.Initial : await records.Read<Publication>("publication", id, ct)
-            ?? throw new InvalidOperationException("The call's published settings could not be loaded.");
-
-    public async Task<Publication> Publish(SettingsInput settings, string expected, CancellationToken ct)
-    {
-        var prior = await Current(ct);
-        if (prior.Id != expected)
-        {
-            throw new PublicationConflict();
-        }
-
-        var prompts = ParsePrompts(settings.PromptsYaml);
-        var knowledge = ParseKnowledge(settings.KnowledgeCsv);
-        Validate(settings);
-        var id = Guid.NewGuid().ToString("N");
-        var agent = prior.Settings.PromptsYaml == settings.PromptsYaml && prior.AgentVersion.Length > 0
-            ? prior.AgentVersion : await publisher.Publish(prompts, ct);
-        var next = new Publication(id, prior.Settings.KnowledgeCsv == settings.KnowledgeCsv ? prior.KnowledgeVersion : id, agent, settings, knowledge);
-        await records.Update<Publication>("publication", id, old => old ?? next, ct);
-        await records.Update<Pointer>("settings", "current", old => (old?.PublicationId ?? "initial") == expected
-            ? new(id) : throw new PublicationConflict(), ct);
-        return next;
-    }
-
+    /// <summary>
+    /// YAML に四つの応対方針が揃っていることを確認します。着信後に初めて文面の不足が分かる事態を防ぎます。
+    /// </summary>
+    /// <param name="yaml">管理画面で編集したプロンプトの YAML。</param>
+    /// <returns>用途ごとに取り出したプロンプト。</returns>
+    /// <exception cref="FormatException">必須項目が空、または入力サイズが許容範囲を超えた場合。</exception>
     public static Prompts ParsePrompts(string yaml)
     {
         if (string.IsNullOrWhiteSpace(yaml) || yaml.Length > 32_000)
@@ -62,6 +37,11 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
         return new(Required("system"), Required("greeting"), Required("routing"), Required("fallback"));
     }
 
+    /// <summary>
+    /// CSV を検証してから検索資料にします。引用符や改行を含むセルを尊重し、同じ ID で違う回答が選ばれることを防ぎます。
+    /// </summary>
+    /// <param name="csv">UTF-8 から読み出した CSV テキスト。</param>
+    /// <returns>公開版に保存できるナレッジの一覧。</returns>
     public static Knowledge[] ParseKnowledge(string csv)
     {
         if (string.IsNullOrWhiteSpace(csv) || csv.Length > 250_000)
@@ -86,7 +66,7 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
         HashSet<string> ids = new(StringComparer.Ordinal);
         while (reader.Read())
         {
-            string Field(string name) => reader.GetField(name) ?? "";
+            string Field(string name) => reader.GetField(name) ?? string.Empty;
             var item = new Knowledge(Field("id"), Field("category"), Field("question"), Field("answer"), Field("keywords"));
             if (string.IsNullOrWhiteSpace(item.Id) || string.IsNullOrWhiteSpace(item.Question) ||
                 string.IsNullOrWhiteSpace(item.Answer) || !ids.Add(item.Id))
@@ -100,6 +80,12 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
         return [.. entries];
     }
 
+    /// <summary>
+    /// 受電時刻を設定のタイムゾーンに直し、その日の営業開始または前日から続く時間帯に含まれるか判定します。
+    /// </summary>
+    /// <param name="hours">曜日と時間帯を含む営業時間。</param>
+    /// <param name="now">着信を受けた時刻。</param>
+    /// <returns>この時刻に AI 応答を開始してよい場合は true。</returns>
     public static bool IsOpen(OfficeHours hours, DateTimeOffset now)
     {
         var local = TimeZoneInfo.ConvertTime(now, TimeZoneInfo.FindSystemTimeZoneById(hours.TimeZone));
@@ -110,6 +96,12 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
             : (hours.Days.Contains(day) && time >= hours.Opens) || (hours.Days.Contains((day + 6) % 7) && time < hours.Closes);
     }
 
+    /// <summary>
+    /// 発音や表記が少し異なる問い合わせも検索し、AI が回答の根拠を判断できる候補を短い一覧に絞ります。
+    /// </summary>
+    /// <param name="knowledge">通話時に固定された公開ナレッジ。</param>
+    /// <param name="query">発信者の用件から作った検索語。</param>
+    /// <returns>関連度の高い順で最大 5 件の候補。該当がなければ空です。</returns>
     public static Knowledge[] Search(Knowledge[] knowledge, string query)
     {
         var needle = Normalize(query);
@@ -119,6 +111,61 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
             score += Regex.Split(item.Keywords, @"[\s,、;；]+").Select(keyword => Score(needle, Normalize(keyword))).DefaultIfEmpty().Max() * 3;
             return (item, score);
         }).Where(hit => hit.score > 0).OrderByDescending(hit => hit.score).ThenBy(hit => hit.item.Id).Take(5).Select(hit => hit.item).ToArray();
+    }
+
+    /// <summary>
+    /// 新規着信と管理画面が参照する現在の公開版を読み取ります。初回公開前に限り、組み込みの初期設定を返します。
+    /// </summary>
+    /// <param name="ct">ストアの読み取りを中止するためのトークン。</param>
+    /// <returns>現在の設定と検証済みナレッジ。</returns>
+    public async Task<Publication> Current(CancellationToken ct)
+    {
+        var pointer = await records.Read<Pointer>("settings", "current", ct);
+        return pointer is null ? Publication.Initial : await Get(pointer.PublicationId, ct);
+    }
+
+    /// <summary>
+    /// 着信時点で選んだ版を、新たな公開の影響を受けずに読み直します。転送で AI に戻る通話も同じ方針を引き継げます。
+    /// </summary>
+    /// <param name="id">通話履歴に記録されている公開版の識別子。</param>
+    /// <param name="ct">ストアの読み取りを中止するためのトークン。</param>
+    /// <returns>指定した版の設定。</returns>
+    /// <exception cref="InvalidOperationException">通話が参照する公開版が見つからなかった場合。</exception>
+    public async Task<Publication> Get(string id, CancellationToken ct) =>
+        id == "initial" ? Publication.Initial : await records.Read<Publication>("publication", id, ct)
+            ?? throw new InvalidOperationException("The call's published settings could not be loaded.");
+
+    /// <summary>
+    /// 設定を検証し、必要な Foundry の版を作成してから管理画面の公開版を更新します。編集中に別の公開が完了した場合は編集をやり直せます。
+    /// </summary>
+    /// <param name="settings">今回公開する設定一式。</param>
+    /// <param name="expected">編集を始めた時点の公開版の識別子。</param>
+    /// <param name="ct">保存と外部サービスへの発行を中止するためのトークン。</param>
+    /// <returns>公開された設定、ナレッジ、音声エージェントの版。</returns>
+    /// <exception cref="PublicationConflict">ほかの編集者が先に公開した場合。</exception>
+    public async Task<Publication> Publish(SettingsInput settings, string expected, CancellationToken ct)
+    {
+        var prior = await Current(ct);
+        if (prior.Id != expected)
+        {
+            throw new PublicationConflict();
+        }
+
+        var prompts = ParsePrompts(settings.PromptsYaml);
+        var knowledge = ParseKnowledge(settings.KnowledgeCsv);
+        Validate(settings);
+        var id = Guid.NewGuid().ToString("N");
+        var agent = prior.Settings.PromptsYaml == settings.PromptsYaml && prior.AgentVersion.Length > 0
+            ? prior.AgentVersion : await publisher.Publish(prompts, ct);
+        var next = new Publication(id, prior.Settings.KnowledgeCsv == settings.KnowledgeCsv ? prior.KnowledgeVersion : id, agent, settings, knowledge);
+        await records.Update<Publication>("publication", id, old => old ?? next, ct);
+        await records.Update<Pointer>(
+            "settings",
+            "current",
+            old => (old?.PublicationId ?? "initial") == expected
+            ? new(id) : throw new PublicationConflict(),
+            ct);
+        return next;
     }
 
     private static double Score(string query, string entry)
@@ -163,5 +210,3 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
 
     private sealed record Pointer(string PublicationId);
 }
-
-public sealed class PublicationConflict : Exception;

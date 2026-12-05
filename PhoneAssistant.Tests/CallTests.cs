@@ -14,7 +14,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using PhoneAssistant.Models;
 using PhoneAssistant.Repositories;
@@ -24,10 +23,18 @@ using Xunit;
 
 namespace PhoneAssistant.Tests;
 
+/// <summary>
+/// 署名のある電話接続、AI の関数、管理画面の認可を実際の API 経由で確認します。Twilio や Foundry を模擬するため実際の発信や課金は発生しません。
+/// </summary>
 public sealed class CallTests
 {
     private const string Id = "CA00000000000000000000000000000001";
 
+    /// <summary>
+    /// 関数の要求を受け取っても、委任が正常に完了するまで実行に進まず、失敗や再送で実行されないことを確認します。
+    /// </summary>
+    /// <param name="final">委任を終了させる Foundry イベント。</param>
+    /// <param name="count">実行候補として返すべき関数の件数。</param>
     [Theory]
     [InlineData("response.completed", 1)]
     [InlineData("response.failed", 0)]
@@ -46,6 +53,11 @@ public sealed class CallTests
         Assert.Empty(events.Handle(complete));
     }
 
+    /// <summary>
+    /// 発信者の確認と部署候補がある場合にだけ転送し、同時に同じ要求が届いても Twilio に一度しか発信を指示しないことを確認します。
+    /// </summary>
+    /// <param name="result">転送を試みた後の不通理由。</param>
+    /// <returns>転送指示と履歴を検証するテストのタスク。</returns>
     [Theory]
     [InlineData("busy")]
     [InlineData("no-answer")]
@@ -85,6 +97,10 @@ public sealed class CallTests
         Assert.Equal(1, updates.Count);
     }
 
+    /// <summary>
+    /// 検索結果の全件を利用実績にせず、AI が採用した資料だけを履歴へ残すことを確認します。存在しない ID と重複指定も試します。
+    /// </summary>
+    /// <returns>ナレッジの利用実績を検証するテストのタスク。</returns>
     [Fact]
     public async Task OnlyKnowledgeChosenForTheAnswerIsRecorded()
     {
@@ -94,8 +110,8 @@ public sealed class CallTests
         var tools = new CallTools(calls, new(new()), updates);
         var publication = Publication.Initial with
         {
-            Knowledge = [new("a", "営業", "見積もり", "営業にお尋ねください", ""),
-                new("b", "共通", "見積もり", "折り返します", "")],
+            Knowledge = [new("a", "営業", "見積もり", "営業にお尋ねください", string.Empty),
+                new("b", "共通", "見積もり", "折り返します", string.Empty)],
         };
         await calls.Start(Id, "+819012345678", publication, TestContext.Token);
         await tools.Execute(Id, publication, new("d", "search", "search_knowledge", """{"query":"見積もり"}"""), TestContext.Token);
@@ -104,6 +120,13 @@ public sealed class CallTests
         Assert.Equal(["b"], (await calls.Get(Id, TestContext.Token))!.KnowledgeIds);
     }
 
+    /// <summary>
+    /// 管理 API とライブ通知が社内の許可されたロールに限定され、利用者のログイン有無と権限の不足を区別することを確認します。
+    /// </summary>
+    /// <param name="role">疑似利用者が持つロール。未認証の場合は空です。</param>
+    /// <param name="path">認可を検証する API のパス。</param>
+    /// <param name="status">期待する HTTP ステータス。</param>
+    /// <returns>管理 API の認可を検証するテストのタスク。</returns>
     [Theory]
     [InlineData(null, "/api/live", HttpStatusCode.Unauthorized)]
     [InlineData(null, "/api/live/events", HttpStatusCode.Unauthorized)]
@@ -123,6 +146,10 @@ public sealed class CallTests
         Assert.Equal(status, (await http.SendAsync(query)).StatusCode);
     }
 
+    /// <summary>
+    /// 閲覧者は設定を変更できず、ライブ監視を接続し直すと古い一覧を入れ替える通知を受け取れることを確認します。
+    /// </summary>
+    /// <returns>公開拒否と SSE の最初のイベントを検証するテストのタスク。</returns>
     [Fact]
     public async Task ViewerCannotPublishAndSseReconnectsUsingReset()
     {
@@ -144,6 +171,11 @@ public sealed class CallTests
         }
     }
 
+    /// <summary>
+    /// 署名付きの不通通知を処理すると、別の着信を作らず同じ通話を AI に戻す指示が返ることを確認します。
+    /// </summary>
+    /// <param name="status">Twilio の転送結果に相当する値。</param>
+    /// <returns>返された TwiML と履歴を検証するテストのタスク。</returns>
     [Theory]
     [InlineData("busy")]
     [InlineData("no-answer")]
@@ -153,20 +185,31 @@ public sealed class CallTests
         using var http = app.CreateClient();
         var calls = app.Services.GetRequiredService<Calls>();
         await calls.Start(Id, "+819012345678", Publication.Initial, TestContext.Token);
-        await calls.Update(Id, old => old with
-        {
-            Status = "transferring",
-            Transfers = [new("attempt", "d", "t", "sales", "営業", "+81312345678", "見積もり", DateTimeOffset.UtcNow, "dialing")],
-        }, TestContext.Token);
+        await calls.Update(
+            Id,
+            old => old with
+            {
+                Status = "transferring",
+                Transfers = [new("attempt", "d", "t", "sales", "営業", "+81312345678", "見積もり", DateTimeOffset.UtcNow, "dialing")],
+            },
+            TestContext.Token);
         var response = await SignedPost(http, "/twilio/dial-result?attempt=attempt", new()
         {
-            ["CallSid"] = Id, ["AccountSid"] = PhoneFactory.Account, ["DialCallStatus"] = status,
+            ["CallSid"] = Id,
+            ["AccountSid"] = PhoneFactory.Account,
+            ["DialCallStatus"] = status,
         });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("<Stream", await response.Content.ReadAsStringAsync());
         Assert.Equal("starting", (await calls.Get(Id, TestContext.Token))!.Status);
     }
 
+    /// <summary>
+    /// 電話側と AI 側で μ-law が一致し、AI の接続を切り替えても通話全体の記録を維持できることを確認します。
+    /// </summary>
+    /// <param name="reconnect">試験中に Foundry の接続を一度中断するかどうか。</param>
+    /// <param name="partial">Foundry の切断が履歴に現れるべきかどうか。</param>
+    /// <returns>双方向中継と通話履歴を検証するテストのタスク。</returns>
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, true)]
@@ -180,7 +223,10 @@ public sealed class CallTests
         await settings.Publish(Publication.Initial.Settings, "initial", ct);
         var response = await SignedPost(http, "/twilio/incoming", new()
         {
-            ["CallSid"] = Id, ["AccountSid"] = PhoneFactory.Account, ["From"] = "+819012345678", ["To"] = PhoneFactory.Number,
+            ["CallSid"] = Id,
+            ["AccountSid"] = PhoneFactory.Account,
+            ["From"] = "+819012345678",
+            ["To"] = PhoneFactory.Number,
         });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var twiml = await response.Content.ReadAsStringAsync(ct);
@@ -191,12 +237,20 @@ public sealed class CallTests
         client.ConfigureRequest = request => request.Headers["X-Twilio-Signature"] = Signature("/twilio/media", []);
         using var twilio = new JsonSocket(await client.ConnectAsync(new Uri("ws://localhost/twilio/media"), ct));
         var telephony = app.Services.GetRequiredService<Telephony>();
-        await twilio.Send(new { @event = "start", start = new
-        {
-            streamSid = "MZtest", accountSid = PhoneFactory.Account, callSid = Id,
-            mediaFormat = new { encoding = "audio/x-mulaw", sampleRate = 8000, channels = 1 },
-            customParameters = new { token = telephony.StreamToken(Id) },
-        } }, ct);
+        await twilio.Send(
+            new
+            {
+                @event = "start",
+                start = new
+                {
+                    streamSid = "MZtest",
+                    accountSid = PhoneFactory.Account,
+                    callSid = Id,
+                    mediaFormat = new { encoding = "audio/x-mulaw", sampleRate = 8000, channels = 1 },
+                    customParameters = new { token = telephony.StreamToken(Id) },
+                },
+            },
+            ct);
         var raw = Convert.ToBase64String(Enumerable.Repeat((byte)0xE8, 160).ToArray());
         for (var n = 0; n < 15; n++)
         {
@@ -245,7 +299,8 @@ public sealed class CallTests
     }
 
     private static string Signature(string path, Dictionary<string, string> values) =>
-        Convert.ToBase64String(HMACSHA1.HashData(Encoding.ASCII.GetBytes(PhoneFactory.Token),
+        Convert.ToBase64String(HMACSHA1.HashData(
+            Encoding.ASCII.GetBytes(PhoneFactory.Token),
             Encoding.UTF8.GetBytes("https://example.test" + path +
                 string.Concat(values.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Key + pair.Value)))));
 
@@ -259,7 +314,8 @@ public sealed class CallTests
     private sealed class FakeUpdates : ITwilioUpdates
     {
         public int Count { get; private set; }
-        public string Twiml { get; private set; } = "";
+
+        public string Twiml { get; private set; } = string.Empty;
 
         public Task Update(string call, VoiceResponse response)
         {
@@ -275,6 +331,7 @@ public sealed class CallTests
         public const string Account = "AC00000000000000000000000000000001";
         public const string Number = "+81311112222";
         private readonly TestFiles files = new();
+
         public FakeFoundry Foundry { get; } = new();
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -292,7 +349,10 @@ public sealed class CallTests
                 services.RemoveAll<PhoneOptions>();
                 services.AddSingleton(new PhoneOptions
                 {
-                    PublicOrigin = "https://example.test", TwilioAccountSid = Account, TwilioAuthToken = Token, TwilioNumber = Number,
+                    PublicOrigin = "https://example.test",
+                    TwilioAccountSid = Account,
+                    TwilioAuthToken = Token,
+                    TwilioNumber = Number,
                 });
                 var repository = files.Repository;
                 services.RemoveAll<IRecords>();
@@ -324,8 +384,10 @@ public sealed class CallTests
         {
             var role = Request.Headers["X-Test-Role"].ToString();
             return Task.FromResult(role.Length == 0 ? AuthenticateResult.NoResult()
-                : AuthenticateResult.Success(new(new ClaimsPrincipal(new ClaimsIdentity(
-                    [new(ClaimTypes.Role, role), new(ClaimTypes.Name, "Tester")], "Test")), "Test")));
+                : AuthenticateResult.Success(new(
+                    new ClaimsPrincipal(new ClaimsIdentity(
+                    [new(ClaimTypes.Role, role), new(ClaimTypes.Name, "Tester")], "Test")),
+                    "Test")));
         }
     }
 
@@ -344,8 +406,11 @@ public sealed class CallTests
     private sealed record Connection(string Version)
     {
         public Channel<byte[]> Inbound { get; } = Channel.CreateUnbounded<byte[]>();
+
         public Channel<byte[]> Outbound { get; } = Channel.CreateUnbounded<byte[]>();
+
         public void Drop() => Inbound.Writer.TryComplete();
+
         public ValueTask Send(object value, CancellationToken ct) => Inbound.Writer.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(value), ct);
 
         public async Task<JsonElement> Receive(string type, CancellationToken ct)
@@ -365,12 +430,19 @@ public sealed class CallTests
     private sealed class TestSocket(Connection wire) : WebSocket
     {
         public override WebSocketCloseStatus? CloseStatus => null;
+
         public override string? CloseStatusDescription => null;
+
         public override string? SubProtocol => null;
+
         public override WebSocketState State => WebSocketState.Open;
+
         public override void Abort() => wire.Drop();
+
         public override void Dispose() => wire.Drop();
+
         public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => Task.CompletedTask;
+
         public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => Task.CompletedTask;
 
         public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)

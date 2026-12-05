@@ -1,13 +1,18 @@
-using Microsoft.Extensions.Logging.Abstractions;
 using PhoneAssistant.Models;
-using PhoneAssistant.Repositories;
 using PhoneAssistant.Services;
 using Xunit;
 
 namespace PhoneAssistant.Tests;
 
+/// <summary>
+/// 管理者が公開する YAML、CSV、受付時間を検証します。誤った設定が現在の応対方針を置き換えないことも確認します。
+/// </summary>
 public sealed class SettingsTests
 {
+    /// <summary>
+    /// 項目不足、重複、形式違いを含むプロンプトを公開できないことを確認します。
+    /// </summary>
+    /// <param name="yaml">管理画面から送られる不正な YAML の例。</param>
     [Theory]
     [InlineData("bad")]
     [InlineData("system: s\nrouting: r\nfallback: f")]
@@ -15,6 +20,10 @@ public sealed class SettingsTests
     [InlineData("system: [one, two]\ngreeting: g\nrouting: r\nfallback: f")]
     public void InvalidPromptsAreRejected(string yaml) => Assert.ThrowsAny<Exception>(() => SettingsService.ParsePrompts(yaml));
 
+    /// <summary>
+    /// 見出し不足や ID の重複がある CSV を公開できないことを確認します。運用履歴で回答の根拠を一意にたどるための検証です。
+    /// </summary>
+    /// <param name="csv">公開前に検証する不正な CSV の例。</param>
     [Theory]
     [InlineData("id,category,question,answer\n1,請求,質問,回答")]
     [InlineData("id,category,question,answer,keywords\n1,請求,質問,回答,例\n1,請求,質問,回答,例")]
@@ -22,6 +31,11 @@ public sealed class SettingsTests
     [InlineData("id,category,question,answer,keywords\n,請求,質問,回答,例")]
     public void InvalidKnowledgeIsRejected(string csv) => Assert.ThrowsAny<Exception>(() => SettingsService.ParseKnowledge(csv));
 
+    /// <summary>
+    /// 引用符付きのセル内改行が残り、日本語の幅や字種が違っても関連する回答を検索できることを確認します。
+    /// </summary>
+    /// <param name="query">表記やカテゴリの照合を確認する検索文。</param>
+    /// <param name="found">その検索文から回答候補が得られるべきかどうか。</param>
     [Theory]
     [InlineData("ｸﾚｼﾞｯﾄｶｰﾄﾞ", true)]
     [InlineData("くれじっとかーどで支払えますか", true)]
@@ -35,6 +49,11 @@ public sealed class SettingsTests
         Assert.Equal(found, SettingsService.Search(entries, query).Length > 0);
     }
 
+    /// <summary>
+    /// 深夜営業は前日の営業開始に続く時間帯として扱われ、単純な曜日の一致だけで判定しないことを確認します。
+    /// </summary>
+    /// <param name="utc">日本時間へ変換して受電可否を調べる着信時刻。</param>
+    /// <param name="expected">その時刻に受電できるかの期待値。</param>
     [Theory]
     [InlineData("2026-12-06T16:00:00+00:00", true)]
     [InlineData("2026-12-07T08:00:00+00:00", false)]
@@ -46,6 +65,10 @@ public sealed class SettingsTests
         Assert.Equal(expected, SettingsService.IsOpen(hours, DateTimeOffset.Parse(utc, System.Globalization.CultureInfo.InvariantCulture)));
     }
 
+    /// <summary>
+    /// Foundry の公開に失敗したときと、編集が競合したときに、最後に確認済みの版が通話から参照できることを確認します。
+    /// </summary>
+    /// <returns>障害時に公開済みの設定を維持することを検証するテストのタスク。</returns>
     [Fact]
     public async Task PublicationFailureAndConcurrentUpdatesKeepLastPublishedVersion()
     {
@@ -66,43 +89,22 @@ public sealed class SettingsTests
         Assert.Equal(first.Id, (await service.Get(first.Id, TestContext.Token)).Id);
     }
 
+    /// <summary>
+    /// 外部サービスへ接続せず、版の公開が成功する場合と失敗する場合を再現します。
+    /// </summary>
     internal sealed class TestPublisher : IAgentPublisher
     {
+        /// <summary>
+        /// Gets or sets a value indicating whether the test publisher should reject the request.
+        /// </summary>
+        /// <remarks>
+        /// 一時的な通信障害を想定し、公開済みの設定が残ることを確かめるときに使います。
+        /// </remarks>
         public bool Fail { get; set; }
 
+        /// <inheritdoc/>
         public Task<string> Publish(Prompts prompts, CancellationToken ct) => Fail
             ? Task.FromException<string>(new HttpRequestException("Test failure"))
             : Task.FromResult("1");
-    }
-}
-
-internal static class TestContext
-{
-    public static CancellationToken Token => CancellationToken.None;
-}
-
-internal sealed class TestFiles : IDisposable
-{
-    public DirectoryInfo Root { get; } = Directory.CreateTempSubdirectory("phone-test-");
-    public DiskRepository Repository => new(new TestEnvironment { ContentRootPath = Root.FullName });
-
-    private int disposed;
-
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref disposed, 1) == 0)
-        {
-            Root.Delete(recursive: true);
-        }
-    }
-
-    private sealed class TestEnvironment : Microsoft.AspNetCore.Hosting.IWebHostEnvironment
-    {
-        public string ApplicationName { get; set; } = "";
-        public string EnvironmentName { get; set; } = "";
-        public string ContentRootPath { get; set; } = "";
-        public Microsoft.Extensions.FileProviders.IFileProvider ContentRootFileProvider { get; set; } = null!;
-        public string WebRootPath { get; set; } = "";
-        public Microsoft.Extensions.FileProviders.IFileProvider WebRootFileProvider { get; set; } = null!;
     }
 }

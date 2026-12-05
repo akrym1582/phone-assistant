@@ -1,0 +1,10 @@
+namespace PhoneAssistant.Models;
+
+/// <summary>
+/// 電話での応答を用途別に組み立てる文面です。冒頭の案内とは別に、情報が足りないときや部署へつなぐときの方針を指定できます。
+/// </summary>
+/// <param name="System">言語や口調など、通話全体に適用する指示。</param>
+/// <param name="Greeting">本人の発話を待つ前に AI が読み上げる案内。録音の告知は着信側でも行います。</param>
+/// <param name="Routing">部署候補を絞り、発信者に確認するときの方針。</param>
+/// <param name="Fallback">公開ナレッジに答えが見つからないときの応対方針。</param>
+public sealed record Prompts(string System, string Greeting, string Routing, string Fallback);

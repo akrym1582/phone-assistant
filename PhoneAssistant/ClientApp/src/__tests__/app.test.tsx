@@ -1,0 +1,388 @@
+import "@testing-library/jest-dom/vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { AxiosError, type AxiosAdapter, type AxiosResponse } from "axios";
+import { SWRConfig } from "swr";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../app";
+import type { CallPage, CallRecord, PublishedSettings } from "../api/@types";
+
+const request = vi.hoisted(() => vi.fn<AxiosAdapter>());
+
+vi.mock("axios", async (importOriginal) => {
+  const axios = await importOriginal<typeof import("axios")>();
+  const create = axios.default.create.bind(axios.default);
+  return {
+    ...axios,
+    default: Object.assign(axios.default, {
+      create: (config?: Parameters<typeof axios.default.create>[0]) =>
+        create({ ...config, adapter: request }),
+    }),
+  };
+});
+
+class TestEventSource extends EventTarget {
+  static connections: TestEventSource[] = [];
+  readonly close = vi.fn();
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+
+  constructor(readonly url: string) {
+    super();
+    TestEventSource.connections.push(this);
+  }
+
+  update(id: string, call: CallRecord | null) {
+    this.dispatchEvent(
+      new MessageEvent("update", { data: JSON.stringify({ id, call }) }),
+    );
+  }
+}
+
+const started = "2026-03-01T01:00:00Z";
+const ended = "2026-03-01T01:03:00Z";
+const call: CallRecord = {
+  id: "CA0123456789abcdef0123456789abcdef",
+  from: "+819011112222",
+  started,
+  publicationId: "original-1",
+  knowledgeVersion: "knowledge-1",
+};
+const publication: PublishedSettings = {
+  id: "original-1",
+  knowledgeVersion: "knowledge-1",
+  agentVersion: "v1",
+  settings: {
+    promptsYaml: "greeting: お電話ありがとうございます",
+    knowledgeCsv: "id,category,question,answer,keywords\n",
+    departments: [],
+    notice: "音声を録音します",
+    hours: {
+      days: [1, 2, 3, 4, 5],
+      opens: "09:00:00",
+      closes: "17:00:00",
+      timeZone: "Asia/Tokyo",
+    },
+    closedMessage: "営業時間外です",
+    record: true,
+    retentionDays: 30,
+    segmentSeconds: 1,
+  },
+};
+
+type Reply = { data?: unknown; status?: number };
+type Routes = Record<
+  string,
+  Reply | ((config: AxiosResponse["config"]) => Reply)
+>;
+
+function mockApi(routes: Routes) {
+  request.mockImplementation(async (config) => {
+    const key = [config.method?.toUpperCase(), config.url].join(" ");
+    const route = routes[key];
+    if (!route) throw new Error("モックが設定されていない API " + key);
+    const { data, status = 200 } =
+      typeof route === "function" ? route(config) : route;
+    const response: AxiosResponse = {
+      data,
+      status,
+      config,
+      headers: {},
+      statusText: String(status),
+    };
+    if (status >= 400)
+      throw new AxiosError(
+        "HTTP " + status,
+        undefined,
+        config,
+        undefined,
+        response,
+      );
+    return response;
+  });
+}
+
+function openPage(hash = "") {
+  window.history.replaceState(null, "", "/" + hash);
+  const user = userEvent.setup();
+  const view = render(
+    <SWRConfig
+      value={{
+        provider: () => new Map(),
+        shouldRetryOnError: false,
+        revalidateOnFocus: false,
+      }}
+    >
+      <App />
+    </SWRConfig>,
+  );
+  return { user, ...view };
+}
+
+beforeEach(() => {
+  request.mockReset();
+  TestEventSource.connections = [];
+  vi.stubGlobal("EventSource", TestEventSource);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "/");
+});
+
+describe("認証", () => {
+  it("未認証の場合は Entra ID のサインインを案内する", async () => {
+    mockApi({ "GET /api/identity": { status: 401 } });
+    openPage();
+    expect(
+      await screen.findByRole("link", { name: "Entra ID でサインイン" }),
+    ).toHaveAttribute("href", "/auth/sign-in");
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  });
+
+  it("ロールがない場合は権限不足を表示する", async () => {
+    mockApi({ "GET /api/identity": { status: 403 } });
+    openPage();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "アクセス権限がありません",
+    );
+    expect(
+      screen.queryByRole("link", { name: "Entra ID でサインイン" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("サインアウト後にサインイン画面へ戻る", async () => {
+    let signedIn = true;
+    mockApi({
+      "GET /api/identity": () =>
+        signedIn
+          ? { data: { name: "閲覧者", canEdit: false } }
+          : { status: 401 },
+      "POST /auth/sign-out": () => {
+        signedIn = false;
+        return { status: 204 };
+      },
+      "GET /api/settings": { data: publication },
+    });
+    const { user } = openPage("#settings");
+    await user.click(
+      await screen.findByRole("button", { name: "サインアウト" }),
+    );
+    expect(
+      await screen.findByRole("link", { name: "Entra ID でサインイン" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  });
+});
+
+describe("設定と部署", () => {
+  it("閲覧者には設定値を表示し、編集と公開は無効にする", async () => {
+    mockApi({
+      "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
+      "GET /api/settings": { data: publication },
+    });
+    openPage("#settings");
+    const yaml = await screen.findByRole("textbox", { name: "prompts.yaml" });
+    expect(yaml).toHaveValue(publication.settings.promptsYaml);
+    expect(yaml).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "公開する" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("部署を追加し、編集を始めた版を付けて公開する", async () => {
+    mockApi({
+      "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+      "GET /api/settings": { data: publication },
+      "PUT /api/settings": (config) => {
+        expect(config.headers.get("X-Phone-Admin")).toBe("1");
+        expect(JSON.parse(config.data)).toEqual({
+          expected: publication.id,
+          settings: {
+            ...publication.settings,
+            departments: [
+              expect.objectContaining({
+                name: "請求",
+                description: "請求書と支払い",
+                number: "+81312345678",
+                enabled: true,
+              }),
+            ],
+          },
+        });
+        return {
+          data: {
+            ...publication,
+            id: "updated-2",
+            agentVersion: "v2",
+            settings: JSON.parse(config.data).settings,
+          },
+        };
+      },
+    });
+    const { user } = openPage("#departments");
+    await user.click(await screen.findByRole("button", { name: "部署を追加" }));
+    await user.type(screen.getByRole("textbox", { name: "部署名" }), "請求");
+    await user.type(
+      screen.getByRole("textbox", { name: "担当する業務" }),
+      "請求書と支払い",
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "転送先番号" }),
+      "+81312345678",
+    );
+    await user.click(screen.getByRole("button", { name: "公開する" }));
+    expect(await screen.findByText(/Foundry v2/)).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "部署名" })).toHaveValue("請求");
+  });
+
+  it("公開が競合したら API の案内を表示し、編集内容を保持する", async () => {
+    mockApi({
+      "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+      "GET /api/settings": { data: publication },
+      "PUT /api/settings": {
+        status: 409,
+        data: { detail: "最新の設定を読み込み直してください。" },
+      },
+    });
+    const { user } = openPage("#settings");
+    const yaml = await screen.findByRole("textbox", { name: "prompts.yaml" });
+    await user.clear(yaml);
+    await user.type(yaml, "greeting: 受付です");
+    await user.click(screen.getByRole("button", { name: "公開する" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "最新の設定を読み込み直してください。",
+    );
+    expect(yaml).toHaveValue("greeting: 受付です");
+    expect(screen.getByRole("button", { name: "公開する" })).toBeEnabled();
+  });
+});
+
+describe("ライブ監視", () => {
+  it("SSE で通話を追加・更新・削除し、再接続で一覧を取得し直す", async () => {
+    let snapshot: CallRecord[] = [];
+    mockApi({
+      "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
+      "GET /api/live": () => ({ data: snapshot }),
+    });
+    const { unmount } = openPage();
+    await screen.findByText("進行中の通話はありません");
+    const stream = TestEventSource.connections[0];
+    expect(stream.url).toBe("/api/live/events");
+    act(() => {
+      stream.onopen?.();
+      stream.update(call.id, { ...call, status: "answering" });
+    });
+    expect(
+      await screen.findByRole("button", { name: /AI応答中/ }),
+    ).toBeVisible();
+    expect(screen.getByText("接続済み")).toBeVisible();
+    act(() =>
+      stream.update(call.id, {
+        ...call,
+        status: "transferring",
+        transcripts: [
+          {
+            segment: "ai-session",
+            speaker: "caller",
+            at: started,
+            until: started,
+            text: "請求書について",
+          },
+        ],
+      }),
+    );
+    expect(await screen.findByText("請求書について")).toBeVisible();
+    act(() => stream.update(call.id, null));
+    expect(await screen.findByText("進行中の通話はありません")).toBeVisible();
+
+    snapshot = [{ ...call, from: "+819033334444" }];
+    act(() => {
+      stream.onerror?.();
+      stream.dispatchEvent(new Event("reset"));
+    });
+    expect(screen.getByText("再接続中")).toBeVisible();
+    expect(
+      await screen.findByRole("button", { name: /819033334444/ }),
+    ).toBeVisible();
+
+    const removeListener = vi.spyOn(stream, "removeEventListener");
+    unmount();
+    expect(removeListener).toHaveBeenCalledWith("reset", expect.any(Function));
+    expect(removeListener).toHaveBeenCalledWith("update", expect.any(Function));
+    expect(stream.close).toHaveBeenCalledOnce();
+  });
+});
+
+describe("受電履歴", () => {
+  it("電話番号と結果で絞り込み、詳細で部分録音と文字起こしを確認できる", async () => {
+    const result: CallPage = {
+      total: 1,
+      items: [
+        {
+          ...call,
+          ended,
+          status: "transferred",
+          department: "請求",
+          partial: true,
+        },
+      ],
+    };
+    mockApi({
+      "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
+      "GET /api/calls": ({ params }) => ({
+        data:
+          params?.number === call.from && params?.status === "transferred"
+            ? result
+            : { total: 0, items: [] },
+      }),
+      ["GET /api/calls/" + call.id]: {
+        data: {
+          ...call,
+          ended,
+          record: true,
+          recordingReady: true,
+          partial: true,
+          segments: [{ id: "segment-a", started, available: true }],
+          ranges: [
+            { from: started, to: ended, kind: "missing", track: "caller" },
+          ],
+          transcripts: [
+            {
+              segment: "ai-session",
+              speaker: "assistant",
+              at: started,
+              until: started,
+              text: "担当部署におつなぎします。",
+            },
+          ],
+        } satisfies CallRecord,
+      },
+    });
+    const { user, container } = openPage("#history");
+    await screen.findByText("該当する受電履歴はありません");
+    await user.type(
+      screen.getByRole("textbox", { name: "電話番号" }),
+      call.from,
+    );
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "結果" }),
+      "transferred",
+    );
+    await user.click(screen.getByRole("button", { name: "絞り込む" }));
+    expect(await screen.findByRole("cell", { name: call.from })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "開く" }));
+    expect(
+      await screen.findByRole("heading", { name: "録音・接続状況" }),
+    ).toBeVisible();
+    expect(screen.getByText("部分録音")).toBeVisible();
+    expect(screen.getByText("担当部署におつなぎします。")).toBeVisible();
+    expect(container.querySelector("audio")).toHaveAttribute(
+      "src",
+      "/api/calls/" + call.id + "/recordings/segment-a",
+    );
+    await user.click(screen.getByRole("button", { name: "履歴へ戻る" }));
+    expect(await screen.findByRole("cell", { name: call.from })).toBeVisible();
+  });
+});

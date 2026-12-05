@@ -6,10 +6,27 @@ using PhoneAssistant.Repositories;
 
 namespace PhoneAssistant.Services;
 
+/// <summary>
+/// 1 通話の Twilio 音声と、同じ通話中に開く Foundry セッションを結びつけます。AI の接続だけが途切れても、発信者の回線と録音は同じ着信として扱います。
+/// </summary>
+/// <param name="calls">通話状態と接続区間を履歴に反映するサービス。</param>
+/// <param name="settings">着信時に固定された運用設定の取得元。</param>
+/// <param name="recordings">受信を止めずに音声と発話を保存する書き込み先。</param>
+/// <param name="foundry">通話が参照する版の音声エージェントに接続する窓口。</param>
+/// <param name="telephony">着信とストリームの契約を照合するサービス。</param>
+/// <param name="tools">通話中のナレッジ検索と転送を扱うサービス。</param>
+/// <param name="lifetime">サーバーが停止する際に中継を片付けるための通知元。</param>
+/// <param name="log">外部サービスの切断や復旧を運用者へ伝えるログ。</param>
 public sealed class CallRelay(
     Calls calls, SettingsService settings, RecordingWriter recordings, ILiveConnection foundry,
     Telephony telephony, CallTools tools, IHostApplicationLifetime lifetime, ILogger<CallRelay> log)
 {
+    /// <summary>
+    /// 署名検証を済ませた Twilio 接続で音声中継を開始し、接続の終了まで通話を扱います。最後に AI セッションの終了と録音の保存を試みます。
+    /// </summary>
+    /// <param name="webSocket">Twilio との WebSocket 接続。</param>
+    /// <param name="request">接続要求を終了させるためのトークン。</param>
+    /// <returns>中継と後片付けが終わるまでのタスク。</returns>
     public async Task Run(WebSocket webSocket, CancellationToken request)
     {
         using var twilio = new JsonSocket(webSocket);
@@ -45,10 +62,15 @@ public sealed class CallRelay(
 
             var publication = await settings.Get(initial.PublicationId, startup.Token);
             var session = new AudioSegment(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow);
-            var current = await calls.Update(id, old => old.Ended is not null || old.Status != "starting" ? old : old with
-            {
-                Segments = [.. old.Segments, session], Status = "answering", RecordingReady = false,
-            }, startup.Token);
+            var current = await calls.Update(
+                id,
+                old => old.Ended is not null || old.Status != "starting" ? old : old with
+                {
+                    Segments = [.. old.Segments, session],
+                    Status = "answering",
+                    RecordingReady = false,
+                },
+                startup.Token);
             if (!current.Segments.Any(s => s.Id == session.Id))
             {
                 return;
@@ -136,7 +158,9 @@ public sealed class CallRelay(
                 }
 
                 using var finish = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-                await calls.Update(callId, old =>
+                await calls.Update(
+                    callId,
+                    old =>
                 {
                     var last = old.Segments.LastOrDefault()?.Id == segment;
                     var transferring = old.Status is "transferring" or "human_connected" or "starting" or "transferred";
@@ -149,7 +173,8 @@ public sealed class CallRelay(
                         Status = last && !transferring && old.Ended is null ? (stopped ? "completed" : "interrupted") : old.Status,
                         RecordingReady = false,
                     };
-                }, finish.Token);
+                },
+                    finish.Token);
             }
 
             if (webSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
@@ -247,6 +272,24 @@ public sealed class CallRelay(
         }
     }
 
+    private static async Task<JsonElement> WaitFor(JsonSocket socket, string name, CancellationToken ct)
+    {
+        while (await socket.Receive(ct) is { } message)
+        {
+            if (message.Text("type") == name || message.Text("event") == name)
+            {
+                return message;
+            }
+
+            if (message.Text("type") == "error")
+            {
+                throw new InvalidDataException("The remote endpoint rejected the session.");
+            }
+        }
+
+        throw new EndOfStreamException($"The socket closed before {name}.");
+    }
+
     private async Task RunFoundry(string call, string segment, Transfer? previous, Publication publication, StreamState stream, CancellationToken stop)
     {
         var failures = 0;
@@ -266,10 +309,13 @@ public sealed class CallRelay(
                 var state = new LiveState(socket, new(AudioFormat.Twilio, actual), new(actual, AudioFormat.Twilio));
                 connected = DateTimeOffset.UtcNow;
                 var aiId = Guid.NewGuid().ToString("N");
-                await calls.Update(call, old => old with
-                {
-                    AiSessions = [.. old.AiSessions, new(aiId, connected)],
-                }, timeout.Token);
+                await calls.Update(
+                    call,
+                    old => old with
+                    {
+                        AiSessions = [.. old.AiSessions, new(aiId, connected)],
+                    },
+                    timeout.Token);
                 using var reading = new CancellationTokenSource();
                 var reader = ReadFoundry(call, aiId, connected, publication, state, stream, reading.Token);
                 var writer = WriteFoundry(state, reading.Token);
@@ -314,10 +360,13 @@ public sealed class CallRelay(
                     }
 
                     using var finish = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                    await calls.Update(call, old => old with
-                    {
-                        AiSessions = [.. old.AiSessions.Select(item => item.Id == aiId ? item with { Ended = DateTimeOffset.UtcNow } : item)],
-                    }, finish.Token);
+                    await calls.Update(
+                        call,
+                        old => old with
+                        {
+                            AiSessions = [.. old.AiSessions.Select(item => item.Id == aiId ? item with { Ended = DateTimeOffset.UtcNow } : item)],
+                        },
+                        finish.Token);
                 }
             }
             catch (Exception e)
@@ -331,11 +380,14 @@ public sealed class CallRelay(
             if (!normal)
             {
                 using var persist = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await calls.Update(call, old => old with
-                {
-                    Disconnects = [.. old.Disconnects, new(segment, "foundry", DateTimeOffset.UtcNow, "final_session_close_not_received")],
-                    Partial = true,
-                }, persist.Token);
+                await calls.Update(
+                    call,
+                    old => old with
+                    {
+                        Disconnects = [.. old.Disconnects, new(segment, "foundry", DateTimeOffset.UtcNow, "final_session_close_not_received")],
+                        Partial = true,
+                    },
+                    persist.Token);
             }
 
             if (stop.IsCancellationRequested)
@@ -349,8 +401,14 @@ public sealed class CallRelay(
         }
     }
 
-    private async Task<bool> ReadFoundry(string call, string session, DateTimeOffset started, Publication publication,
-        LiveState live, StreamState stream, CancellationToken ct)
+    private async Task<bool> ReadFoundry(
+        string call,
+        string session,
+        DateTimeOffset started,
+        Publication publication,
+        LiveState live,
+        StreamState stream,
+        CancellationToken ct)
     {
         var delegation = new Delegations();
         var events = new HashSet<string>(StringComparer.Ordinal);
@@ -368,8 +426,12 @@ public sealed class CallRelay(
                     break;
                 case "session.input_transcript.delta":
                 case "session.output_transcript.delta":
-                    stream.Capture.Transcript(new(session, message.Text("type").Contains("input", StringComparison.Ordinal) ? "caller" : "assistant",
-                        started.AddMilliseconds(message.Integer("start_ms")), started.AddMilliseconds(message.Integer("end_ms")), message.Text("delta")));
+                    stream.Capture.Transcript(new(
+                        session,
+                        message.Text("type").Contains("input", StringComparison.Ordinal) ? "caller" : "assistant",
+                        started.AddMilliseconds(message.Integer("start_ms")),
+                        started.AddMilliseconds(message.Integer("end_ms")),
+                        message.Text("delta")));
                     break;
                 case "response.event":
                     var requests = delegation.Handle(message);
@@ -387,11 +449,13 @@ public sealed class CallRelay(
                             value = new { error = "処理に失敗しました。" };
                         }
 
-                        await live.Socket.Send(new
-                        {
-                            type = "response.item.create",
-                            item = new { type = "function_call_output", call_id = request.CallId, output = JsonSerializer.Serialize(value, DataJson.Options) },
-                        }, ct);
+                        await live.Socket.Send(
+                            new
+                            {
+                                type = "response.item.create",
+                                item = new { type = "function_call_output", call_id = request.CallId, output = JsonSerializer.Serialize(value, DataJson.Options) },
+                            },
+                            ct);
                     }
 
                     if (requests.Length > 0)
@@ -401,7 +465,7 @@ public sealed class CallRelay(
 
                     break;
                 case "session.closed":
-                    var usage = message.TryGetProperty("usage", out var data) ? data.GetRawText() : "";
+                    var usage = message.TryGetProperty("usage", out var data) ? data.GetRawText() : string.Empty;
                     using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
                     {
                         await calls.Update(call, old => old with { FinalUsage = [.. old.FinalUsage, usage] }, timeout.Token);
@@ -417,27 +481,10 @@ public sealed class CallRelay(
         return false;
     }
 
-    private static async Task<JsonElement> WaitFor(JsonSocket socket, string name, CancellationToken ct)
-    {
-        while (await socket.Receive(ct) is { } message)
-        {
-            if (message.Text("type") == name || message.Text("event") == name)
-            {
-                return message;
-            }
-
-            if (message.Text("type") == "error")
-            {
-                throw new InvalidDataException("The remote endpoint rejected the session.");
-            }
-        }
-
-        throw new EndOfStreamException($"The socket closed before {name}.");
-    }
-
     private sealed record LiveState(JsonSocket Socket, AudioRoute Input, AudioRoute Output)
     {
         public Channel<string> InputFrames { get; } = Channel.CreateBounded<string>(10);
+
         public TaskCompletionSource Failed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -452,7 +499,9 @@ public sealed class CallRelay(
         private LiveState? live;
 
         public RecordingWriter.Capture Capture => capture;
+
         public Channel<(long At, string Payload)> Input { get; } = Channel.CreateBounded<(long, string)>(500);
+
         public LiveState? Live
         {
             get => Volatile.Read(ref live);

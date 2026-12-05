@@ -1,0 +1,151 @@
+namespace PhoneAssistant.Models;
+
+/// <summary>
+/// 環境ごとに変わる接続先と起動設定をまとめます。運用環境では秘密値を Key Vault から注入し、部署や営業時間など通話ごとの設定は管理画面から公開します。
+/// </summary>
+public sealed class PhoneOptions
+{
+    /// <summary>
+    /// Gets or sets the public HTTPS origin registered with Twilio.
+    /// </summary>
+    /// <remarks>
+    /// Twilio に登録した公開 HTTPS オリジンを取得または設定します。署名は URL にも結びつくため、内部のサーバー名やポートに置き換えると正しい通知でも拒否されます。
+    /// </remarks>
+    public string PublicOrigin { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the Twilio account that owns the inbound number.
+    /// </summary>
+    /// <remarks>
+    /// 受電番号を所有する Twilio アカウントの識別子を取得または設定します。別アカウントの通知を受け入れないためにも使います。
+    /// </remarks>
+    public string TwilioAccountSid { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the secret used for Twilio signatures and API access.
+    /// </summary>
+    /// <remarks>
+    /// Twilio の署名検証と通話更新に使う秘密値を取得または設定します。値はログや設定例へ書き出さないでください。
+    /// </remarks>
+    public string TwilioAuthToken { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the inbound telephone number in E.164 format.
+    /// </summary>
+    /// <remarks>
+    /// このアプリが受け付ける着信先を国番号付きの E.164 形式で取得または設定します。部署の転送先番号とは別に管理します。
+    /// </remarks>
+    public string TwilioNumber { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the URL of the Foundry project hosting the agent.
+    /// </summary>
+    /// <remarks>
+    /// 音声エージェントとモデルを配置した Foundry プロジェクトの HTTPS URL を取得または設定します。プロジェクトの階層まで指定します。
+    /// </remarks>
+    public string FoundryProject { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the name of the versioned Foundry voice agent.
+    /// </summary>
+    /// <remarks>
+    /// 公開版をひも付ける Foundry 音声エージェントの名前を取得または設定します。版番号は設定を公開するたびに別途記録します。
+    /// </remarks>
+    public string Agent { get; set; } = "phone-assistant";
+
+    /// <summary>
+    /// Gets or sets the deployment name for live audio.
+    /// </summary>
+    /// <remarks>
+    /// 通話中の音声入出力を担当する GPT-Live モデルのデプロイ名を取得または設定します。Azure 上で自分が割り当てたデプロイ名を指定します。
+    /// </remarks>
+    public string LiveModel { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the deployment name for delegated responses.
+    /// </summary>
+    /// <remarks>
+    /// ナレッジ検索や転送先の判断を引き受ける Responses モデルのデプロイ名を取得または設定します。
+    /// </remarks>
+    public string ResponsesModel { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the voice used for spoken responses.
+    /// </summary>
+    /// <remarks>
+    /// GPT-Live が読み上げに使う話者の名前を取得または設定します。指定できる値はデプロイ先の音声モデルに従います。
+    /// </remarks>
+    public string Voice { get; set; } = "marin";
+
+    /// <summary>
+    /// Gets or sets the endpoint that stores settings and call history.
+    /// </summary>
+    /// <remarks>
+    /// 履歴と設定を保存する Cosmos DB のエンドポイントを取得または設定します。空の場合はローカルのファイル保存を使います。
+    /// </remarks>
+    public string CosmosEndpoint { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the database for settings and calls.
+    /// </summary>
+    /// <remarks>
+    /// 設定と通話履歴を置く Cosmos DB データベース名を取得または設定します。インフラ側で作成した名前と合わせます。
+    /// </remarks>
+    public string CosmosDatabase { get; set; } = "phone";
+
+    /// <summary>
+    /// Gets or sets the container for the application's records.
+    /// </summary>
+    /// <remarks>
+    /// 履歴と設定を区分して格納する Cosmos DB コンテナー名を取得または設定します。区分にはデータ種別を使います。
+    /// </remarks>
+    public string CosmosContainer { get; set; } = "records";
+
+    /// <summary>
+    /// Gets or sets the Blob Storage service endpoint.
+    /// </summary>
+    /// <remarks>
+    /// 録音チャンクの格納先である Azure Storage のサービス URL を取得または設定します。空の場合はローカルへ保存します。
+    /// </remarks>
+    public string BlobEndpoint { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the private container for recordings and transcript fragments.
+    /// </summary>
+    /// <remarks>
+    /// 録音と文字起こしの断片を置く非公開コンテナー名を取得または設定します。音声は管理 API の認証を経由して配信します。
+    /// </remarks>
+    public string BlobContainer { get; set; } = "recordings";
+
+    /// <summary>
+    /// Gets or sets the Microsoft Entra tenant identifier.
+    /// </summary>
+    /// <remarks>
+    /// 社内アカウントを管理する Microsoft Entra テナントの識別子を取得または設定します。
+    /// </remarks>
+    public string EntraTenantId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the application identifier for admin sign-in.
+    /// </summary>
+    /// <remarks>
+    /// 管理画面のサインインに使う Entra アプリ登録のクライアント ID を取得または設定します。
+    /// </remarks>
+    public string EntraClientId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the credential used by the server to exchange authorization codes.
+    /// </summary>
+    /// <remarks>
+    /// サーバーが Entra の認可コードを交換する際の秘密値を取得または設定します。これはブラウザーへ渡す値ではありません。
+    /// </remarks>
+    public string EntraClientSecret { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the development host starts Vite automatically.
+    /// </summary>
+    /// <remarks>
+    /// 開発環境で ASP.NET Core の起動に合わせて Vite を立ち上げるかどうかを取得または設定します。
+    /// </remarks>
+    public bool LaunchVite { get; set; } = true;
+}

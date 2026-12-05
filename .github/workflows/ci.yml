@@ -17,7 +17,7 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: PhoneAssistant/ClientApp/package-lock.json
-      - run: dotnet build -c Release
+      - run: dotnet build -c Release -warnaserror
       - run: npm ci
         working-directory: PhoneAssistant/ClientApp
       - run: |
@@ -25,6 +25,7 @@ jobs:
           npm run typecheck
           npm run lint
           npm run format:check
+          npm test
           npm run build
         working-directory: PhoneAssistant/ClientApp
       - run: dotnet test -c Release --no-build --collect:"XPlat Code Coverage" --results-directory TestResults

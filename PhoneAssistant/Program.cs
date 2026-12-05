@@ -2,7 +2,6 @@ using Azure.Core;
 using Azure.Identity;
 using Azure.Storage.Blobs;
 using Microsoft.AspNetCore.Authentication.Cookies;
-using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.Azure.Cosmos;
 using Microsoft.IdentityModel.Tokens;
 using PhoneAssistant.Models;
@@ -141,4 +140,7 @@ app.MapFallbackToFile("index.html", new StaticFileOptions
 }).RequireAuthorization("View");
 app.Run();
 
+/// <summary>
+/// ASP.NET Core の起動処理を統合テストから見つけるための型です。テストは実際のルーティングや認可設定を通し、必要な接続先だけを置き換えます。
+/// </summary>
 public partial class Program;

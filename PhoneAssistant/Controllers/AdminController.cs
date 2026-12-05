@@ -9,14 +9,29 @@ using PhoneAssistant.Services;
 
 namespace PhoneAssistant.Controllers;
 
+/// <summary>
+/// 認可された社内利用者に設定、通話履歴、ライブ通知を提供します。設定の変更には閲覧とは別のロールが必要です。
+/// </summary>
+/// <param name="settings">公開設定を読み取り、管理者の編集を公開するサービス。</param>
+/// <param name="calls">通話一覧や着信の詳細を取得する履歴サービス。</param>
+/// <param name="audio">認可を通った利用者へ録音を配信する保存先。</param>
 [ApiController]
 [Authorize(Policy = "View")]
 [Route("api")]
 public sealed class AdminController(SettingsService settings, Calls calls, IAudioStore audio) : ControllerBase
 {
+    /// <summary>
+    /// 認可を通過した利用者の名前と、管理画面で公開操作を表示してよいかを返します。
+    /// </summary>
+    /// <returns>画面上のアカウント表示と編集可否。</returns>
     [HttpGet("identity")]
-    public ActionResult<Identity> GetIdentity() => new Identity(User.Identity?.Name ?? "", User.IsInRole("Phone.Editor"));
+    public ActionResult<Identity> GetIdentity() => new Identity(User.Identity?.Name ?? string.Empty, User.IsInRole("Phone.Editor"));
 
+    /// <summary>
+    /// 現在利用されている設定を管理画面の編集開始点として取得します。
+    /// </summary>
+    /// <param name="ct">HTTP 要求のキャンセルをストアへ伝えるトークン。</param>
+    /// <returns>設定の内容と同時更新を検出するための公開識別子。</returns>
     [HttpGet("settings")]
     public async Task<ActionResult<PublishedSettings>> GetSettings(CancellationToken ct)
     {
@@ -24,6 +39,12 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         return new PublishedSettings(current.Id, current.KnowledgeVersion, current.AgentVersion, current.Settings);
     }
 
+    /// <summary>
+    /// 編集権限のある利用者による設定の公開を受け付けます。入力の問題、他の利用者の先行公開、外部サービスの失敗を区別して返します。
+    /// </summary>
+    /// <param name="request">編集を始めた版と公開したい変更内容。</param>
+    /// <param name="ct">公開処理を中止するためのトークン。</param>
+    /// <returns>成功時は新しい公開設定。失敗時は管理画面に表示する HTTP 応答。</returns>
     [HttpPut("settings")]
     [Authorize(Policy = "Edit")]
     public async Task<ActionResult<PublishedSettings>> Publish(PublishSettings request, CancellationToken ct)
@@ -52,6 +73,11 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         }
     }
 
+    /// <summary>
+    /// ライブ画面を開いた直後や SSE が再接続した時点の、まだ終了していない通話を取得します。
+    /// </summary>
+    /// <param name="ct">取得を中止するためのトークン。</param>
+    /// <returns>開始時刻の新しい順に並ぶ進行中の通話。</returns>
     [HttpGet("live")]
     public async Task<ActionResult<CallRecord[]>> Live(CancellationToken ct)
     {
@@ -67,6 +93,11 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         return result.OrderByDescending(c => c.Started).ToArray();
     }
 
+    /// <summary>
+    /// 進行中の通話の変更を SSE として送ります。再接続時は最初にリセットを通知して、クライアントが古い一覧を使い続けないようにします。
+    /// </summary>
+    /// <param name="ct">ブラウザーが接続を閉じたときに通知を止めるトークン。</param>
+    /// <returns>ブラウザーが継続して読み取る SSE 応答。</returns>
     [HttpGet("live/events")]
     [ApiExplorerSettings(IgnoreApi = true)]
     public IResult Events(CancellationToken ct)
@@ -76,10 +107,26 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         return TypedResults.ServerSentEvents(Changes(ct));
     }
 
+    /// <summary>
+    /// 通話履歴の条件検索を受け付けます。詳細を確認する番号を見つけやすいよう、検索結果は新しい着信からページ単位で返します。
+    /// </summary>
+    /// <param name="number">発信元番号に含まれる番号の一部。</param>
+    /// <param name="status">通話や転送の状態を示す値。</param>
+    /// <param name="department">転送先の部署名に含まれる文字列。</param>
+    /// <param name="from">含める着信の下限日時。省略すると下限なし。</param>
+    /// <param name="to">含める着信の上限日時。この日時以降は結果に含めません。</param>
+    /// <param name="offset">先頭から読み飛ばす件数。</param>
+    /// <param name="ct">検索を中止するためのトークン。</param>
+    /// <returns>条件に一致した合計件数と最大 50 件の要約。</returns>
     [HttpGet("calls")]
     public async Task<ActionResult<CallPage>> History(
-        string? number, string? status, string? department, DateTimeOffset? from, DateTimeOffset? to,
-        [Range(0, 10000)] int offset = 0, CancellationToken ct = default)
+        string? number,
+        string? status,
+        string? department,
+        DateTimeOffset? from,
+        DateTimeOffset? to,
+        [Range(0, 10000)] int offset = 0,
+        CancellationToken ct = default)
     {
         List<CallSummary> result = [];
         await foreach (var call in calls.List(ct))
@@ -96,10 +143,23 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         return new CallPage(result.Count, [.. result.OrderByDescending(c => c.Started).Skip(offset).Take(50)]);
     }
 
+    /// <summary>
+    /// 一件の着信について、転送、文字起こし、録音区間をまとめて取得します。
+    /// </summary>
+    /// <param name="id">元の着信の CallSid。</param>
+    /// <param name="ct">取得を中止するためのトークン。</param>
+    /// <returns>対象の詳しい履歴。存在しない場合は 404 応答。</returns>
     [HttpGet("calls/{id}")]
     public async Task<ActionResult<CallRecord>> Detail(string id, CancellationToken ct) =>
         Telephony.IsCallId(id) && await calls.Get(id, ct) is { } call ? call : NotFound();
 
+    /// <summary>
+    /// 指定された通話の録音区間をブラウザーで再生できる形で返します。録音が有効で、保存期間内に復元した区間だけを配信します。
+    /// </summary>
+    /// <param name="id">元の着信の CallSid。</param>
+    /// <param name="segment">その着信の録音区間の識別子。</param>
+    /// <param name="ct">保存先からの取得を中止するためのトークン。</param>
+    /// <returns>範囲指定を扱える WAV 応答。再生できる録音がない場合は 404 応答。</returns>
     [HttpGet("calls/{id}/recordings/{segment}")]
     [ApiExplorerSettings(IgnoreApi = true)]
     public async Task<IActionResult> Recording(string id, string segment, CancellationToken ct)
@@ -117,7 +177,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
 
     private async IAsyncEnumerable<SseItem<LiveChange>> Changes([EnumeratorCancellation] CancellationToken ct)
     {
-        yield return new(new("", null), "reset");
+        yield return new(new(string.Empty, null), "reset");
         Dictionary<string, DateTimeOffset> versions = [];
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         var heartbeat = 0;
@@ -147,15 +207,51 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
 
             if (++heartbeat % 10 == 0)
             {
-                yield return new(new("", null), "heartbeat");
+                yield return new(new(string.Empty, null), "heartbeat");
             }
         }
         while (await timer.WaitForNextTickAsync(ct));
     }
 
+    /// <summary>
+    /// サインイン後に管理画面が使う利用者情報です。編集ボタンの表示に使い、API 自体の認可はサーバーで行います。
+    /// </summary>
+    /// <param name="Name">管理画面に表示する利用者名。</param>
+    /// <param name="CanEdit">設定を公開できるロールを持つかどうか。</param>
     public sealed record Identity(string Name, bool CanEdit);
+
+    /// <summary>
+    /// 編集の基準となる公開設定と関連する版を管理画面へ渡します。
+    /// </summary>
+    /// <param name="Id">編集開始時に保持し、次の公開要求で照合する設定版。</param>
+    /// <param name="KnowledgeVersion">現在の検索資料の版。</param>
+    /// <param name="AgentVersion">現在接続する Foundry エージェントの版。</param>
+    /// <param name="Settings">管理画面に表示する設定の内容。</param>
     public sealed record PublishedSettings(string Id, string KnowledgeVersion, string AgentVersion, SettingsInput Settings);
+
+    /// <summary>
+    /// 管理者が確認した設定を一括で公開するための要求です。
+    /// </summary>
+    /// <param name="Expected">編集の元になった公開版。</param>
+    /// <param name="Settings">検証して公開する設定一式。</param>
     public sealed record PublishSettings(string Expected, SettingsInput Settings);
+
+    /// <summary>
+    /// 履歴一覧で詳細を開く通話を選びやすくする要約です。
+    /// </summary>
+    /// <param name="Id">詳細画面を取得するときに使う元の着信の CallSid。</param>
+    /// <param name="From">着信時の発信元。</param>
+    /// <param name="Started">着信の開始時刻。</param>
+    /// <param name="Ended">通話全体の終了時刻。進行中なら空です。</param>
+    /// <param name="Status">通話の現在または最終状態。</param>
+    /// <param name="Department">最後に転送を試みた部署。転送していなければ空です。</param>
+    /// <param name="Partial">一部の録音が欠落したか、再生を確認できなかったかどうか。</param>
     public sealed record CallSummary(string Id, string From, DateTimeOffset Started, DateTimeOffset? Ended, string Status, string? Department, bool Partial);
+
+    /// <summary>
+    /// 検索結果をページ表示するときに必要な一覧と総件数です。
+    /// </summary>
+    /// <param name="Total">ページに入りきらないものを含む一致件数。</param>
+    /// <param name="Items">今回のページで表示する通話の要約。</param>
     public sealed record CallPage(int Total, CallSummary[] Items);
 }

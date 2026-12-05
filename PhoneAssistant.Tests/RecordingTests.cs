@@ -7,10 +7,20 @@ using Xunit;
 
 namespace PhoneAssistant.Tests;
 
+/// <summary>
+/// 保存済みの断片を使って録音を安全に復元できることを検証します。正常時だけでなく、保存の失敗と疎なチャンクも再現します。
+/// </summary>
 public sealed class RecordingTests
 {
     private const string Id = "CA00000000000000000000000000000002";
 
+    /// <summary>
+    /// 発信者側の欠落と AI 側の再生確認が区別され、復元を再度実行しても WAV の長さや内容が変わらないことを確認します。
+    /// </summary>
+    /// <param name="mark">AI 音声の再生確認が示す最終状態。</param>
+    /// <param name="gap">発信者側に欠落した音声があるかどうか。</param>
+    /// <param name="partial">管理画面で部分録音を示すべきかどうか。</param>
+    /// <returns>録音の復元結果を検証するテストのタスク。</returns>
     [Theory]
     [InlineData("played", false, false)]
     [InlineData("sent", false, true)]
@@ -47,6 +57,11 @@ public sealed class RecordingTests
         Assert.Equal(44 + (320 * 4), before!.Length);
     }
 
+    /// <summary>
+    /// 音声を保存した後で文字起こしの保存に失敗しても、再試行時に同じ発話を二度登録しないことを確認します。
+    /// </summary>
+    /// <param name="failOnce">文字起こしの初回保存に失敗を注入するかどうか。</param>
+    /// <returns>保存と保存回数を検証するテストのタスク。</returns>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -75,8 +90,10 @@ public sealed class RecordingTests
     }
 
     private static Task Write(IAudioStore store, string track, int index, AudioFrame[] frames) =>
-        store.Put($"{Id}/segment/{index:D8}-{track}.json",
-            JsonSerializer.SerializeToUtf8Bytes(new AudioChunk("segment", track, index, frames), DataJson.Options), TestContext.Token);
+        store.Put(
+            $"{Id}/segment/{index:D8}-{track}.json",
+            JsonSerializer.SerializeToUtf8Bytes(new AudioChunk("segment", track, index, frames), DataJson.Options),
+            TestContext.Token);
 
     private sealed class FlakyAudio(IAudioStore inner, bool failOnce) : IAudioStore
     {
@@ -94,7 +111,9 @@ public sealed class RecordingTests
         }
 
         public Task<byte[]?> Get(string key, CancellationToken ct) => inner.Get(key, ct);
+
         public IAsyncEnumerable<string> List(string prefix, CancellationToken ct) => inner.List(prefix, ct);
+
         public Task Delete(string key, CancellationToken ct) => inner.Delete(key, ct);
     }
 }
