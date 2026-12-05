@@ -7,7 +7,7 @@ const origin = "http://127.0.0.1:" + process.env.PHONE_DEMO_APP_PORT;
 const browser = await chromium.launch({
   executablePath: process.env.PHONE_DEMO_BROWSER || undefined,
   headless: true,
-  args: ["--disable-dev-shm-usage"],
+  args: ["--disable-dev-shm-usage", "--use-fake-device-for-media-stream"],
 });
 try {
   const page = await browser.newPage({
@@ -166,6 +166,91 @@ try {
     await page.request.get(origin + "/api/calls/" + callId)
   ).json();
   assert.equal(call.status, "completed");
+  const operatorId =
+    "00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002";
+  await page.getByRole("link", { name: "部署", exact: true }).click();
+  const department = page
+    .locator(".department")
+    .filter({ has: page.getByRole("textbox", { name: "部署名" }) })
+    .first();
+  await department
+    .getByRole("checkbox", { name: "Web 受電", exact: true })
+    .check();
+  await department
+    .getByRole("textbox", { name: /受電担当者の登録用 ID/ })
+    .fill(operatorId);
+  await screenshot("operator-department");
+
+  await page.context().grantPermissions(["microphone"], { origin });
+  const separator = "\u001e";
+  let notifyOperator;
+  await page.routeWebSocket(/\/operator\/hub$/, (connection) => {
+    function send(value) {
+      connection.send(JSON.stringify(value) + separator);
+    }
+
+    notifyOperator = () =>
+      send({
+        type: 1,
+        target: "Incoming",
+        arguments: [
+          {
+            id: "example",
+            department: "営業",
+            purpose: "見積もりについて相談したい",
+            expires: new Date(Date.now() + 20000).toISOString(),
+          },
+        ],
+      });
+    connection.onMessage((data) => {
+      for (const frame of data.toString().split(separator).filter(Boolean)) {
+        const event = JSON.parse(frame);
+        if (event.protocol === "json") {
+          send({});
+        } else if (event.type === 1) {
+          const responses = {
+            Profile: { id: operatorId, departments: ["sales"] },
+            SetWaiting: event.arguments[0] ? ["sales"] : [],
+            Accept: "a".repeat(64),
+          };
+          assert.ok(Object.hasOwn(responses, event.target), event.target);
+          send({
+            type: 3,
+            invocationId: event.invocationId,
+            result: responses[event.target],
+          });
+        }
+      }
+    });
+  });
+  await page.routeWebSocket(/\/operator\/audio\/example$/, (connection) => {
+    connection.onMessage((data) => {
+      if (data === "a".repeat(64)) {
+        // アプリが受話接続を表示するための無音 PCM フレームです。
+        connection.send(Buffer.alloc(320));
+      } else if (data === "end") {
+        connection.close();
+      }
+    });
+  });
+  await page.getByRole("link", { name: "受電", exact: true }).click();
+  await page.getByText(operatorId, { exact: true }).waitFor();
+  const waiting = page.getByRole("checkbox", { name: "受電待機中" });
+  await waiting.click();
+  await waiting.and(page.locator(":checked:enabled")).waitFor();
+  assert.equal(await waiting.isChecked(), true);
+  await screenshot("operator-waiting");
+
+  assert.ok(notifyOperator);
+  notifyOperator();
+  await page.getByText("営業への着信", { exact: true }).waitFor();
+  await screenshot("operator-incoming");
+
+  await page.getByRole("button", { name: "応答", exact: true }).click();
+  await page.getByText("通話中", { exact: true }).waitFor();
+  await screenshot("operator-connected");
+  await page.getByRole("button", { name: "終話", exact: true }).click();
+  await page.getByText("音声接続が終了しました。").waitFor();
   assert.deepEqual(problems, []);
   console.log(
     "Verified SSE, settings publication, signed mock Twilio webhooks, and WAV byte ranges via Azurite.",

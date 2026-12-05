@@ -39,3 +39,7 @@ dotnet test PhoneAssistant.slnx --filter 'Category=Integration'
 環境変数の未設定や接続失敗はテスト失敗として報告します。
 
 [撮影用の模擬環境](admin-demo-runbook.md) · [Cosmos Emulator の公式手順](https://learn.microsoft.com/azure/cosmos-db/emulator-linux) · [Azurite の公式手順](https://learn.microsoft.com/azure/storage/common/storage-use-azurite)
+
+## StyleCop でビルドが止まった場合
+
+`SA1117` は、C# の呼び出しが複数行にまたがる場合に、引数を一つずつ改行していないと発生します。結合テストの件数が成功と表示されても、同じジョブのビルドでエラーがあればジョブ全体は失敗します。該当する引数を1行にまとめるか、呼び出し開始の次の行から引数ごとに改行し、`dotnet build -c Release -warnaserror` で確認します。
