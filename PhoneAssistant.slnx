@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="PhoneAssistant/PhoneAssistant.csproj" />
+  <Project Path="PhoneAssistant.Tests/PhoneAssistant.Tests.csproj" />
+</Solution>

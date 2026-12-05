@@ -1,0 +1,390 @@
+using System.Net;
+using System.Net.WebSockets;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Threading.Channels;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using PhoneAssistant.Models;
+using PhoneAssistant.Repositories;
+using PhoneAssistant.Services;
+using Twilio.TwiML;
+using Xunit;
+
+namespace PhoneAssistant.Tests;
+
+public sealed class CallTests
+{
+    private const string Id = "CA00000000000000000000000000000001";
+
+    [Theory]
+    [InlineData("response.completed", 1)]
+    [InlineData("response.failed", 0)]
+    [InlineData("response.incomplete", 0)]
+    [InlineData("response.cancelled", 0)]
+    public void ToolsRunOnlyAfterSuccessfulDelegation(string final, int count)
+    {
+        var events = new Delegations();
+        var call = Element("""{"type":"response.event","delegation_id":"d","event":{"type":"response.output_item.done","item":{"type":"function_call","status":"completed","name":"search_knowledge","call_id":"tool","arguments":"{\"query\":\"help\"}"}}}""");
+        var other = Element("""{"type":"response.event","delegation_id":"other","event":{"type":"response.completed","response":{"id":"r"}}}""");
+        var complete = Element("""{"type":"response.event","delegation_id":"d","event":{"type":""" + JsonSerializer.Serialize(final) + ""","response":{"id":"r"}}}""");
+        Assert.Empty(events.Handle(call));
+        Assert.Empty(events.Handle(call));
+        Assert.Empty(events.Handle(other));
+        Assert.Equal(count, events.Handle(complete).Length);
+        Assert.Empty(events.Handle(complete));
+    }
+
+    [Theory]
+    [InlineData("busy")]
+    [InlineData("no-answer")]
+    public async Task TransfersResolveKnownDepartmentsAndAvoidDuplicates(string result)
+    {
+        using var files = new TestFiles();
+        var calls = new Calls(files.Repository);
+        var updates = new FakeUpdates();
+        var telephony = new Telephony(new() { PublicOrigin = "https://example.test" });
+        var tools = new CallTools(calls, telephony, updates);
+        var publication = Publication.Initial with
+        {
+            Settings = Publication.Initial.Settings with
+            {
+                Departments = [new("sales", "営業", "見積もりと注文", ["見積もり"], "+81312345678", true)],
+            },
+        };
+        await calls.Start(Id, "+819012345678", publication, TestContext.Token);
+        var request = new FunctionRequest("d2", "call", "request_transfer", """{"departmentId":"sales","confirmed":true,"purpose":"見積もり"}""");
+        await tools.Execute(Id, publication, request, TestContext.Token);
+        Assert.Equal(0, updates.Count);
+        await tools.Execute(Id, publication, new("d1", "list", "list_departments", """{"purpose":"見積もり"}"""), TestContext.Token);
+        await tools.Execute(Id, publication, request with { Delegation = "d1" }, TestContext.Token);
+        await tools.Execute(Id, publication, request with { Arguments = request.Arguments.Replace("true", "false") }, TestContext.Token);
+        Assert.Equal(0, updates.Count);
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => tools.Execute(Id, publication, request, TestContext.Token)));
+        Assert.Equal(1, updates.Count);
+        Assert.Contains("<Dial", updates.Twiml);
+        Assert.Contains("+81312345678", updates.Twiml);
+        var record = (await calls.Get(Id, TestContext.Token))!;
+        var transfer = Assert.Single(record.Transfers);
+        Assert.Equal("transferring", record.Status);
+        var resumed = await tools.Complete(Id, transfer.Id, result, TestContext.Token);
+        Assert.Equal("starting", resumed.Status);
+        Assert.Equal(result, resumed.Transfers[0].Result);
+        await tools.Execute(Id, publication, request, TestContext.Token);
+        Assert.Equal(1, updates.Count);
+    }
+
+    [Fact]
+    public async Task OnlyKnowledgeChosenForTheAnswerIsRecorded()
+    {
+        using var files = new TestFiles();
+        var calls = new Calls(files.Repository);
+        var updates = new FakeUpdates();
+        var tools = new CallTools(calls, new(new()), updates);
+        var publication = Publication.Initial with
+        {
+            Knowledge = [new("a", "営業", "見積もり", "営業にお尋ねください", ""),
+                new("b", "共通", "見積もり", "折り返します", "")],
+        };
+        await calls.Start(Id, "+819012345678", publication, TestContext.Token);
+        await tools.Execute(Id, publication, new("d", "search", "search_knowledge", """{"query":"見積もり"}"""), TestContext.Token);
+        Assert.Empty((await calls.Get(Id, TestContext.Token))!.KnowledgeIds);
+        await tools.Execute(Id, publication, new("d", "used", "record_knowledge_use", """{"ids":["b","invalid","b"]}"""), TestContext.Token);
+        Assert.Equal(["b"], (await calls.Get(Id, TestContext.Token))!.KnowledgeIds);
+    }
+
+    [Theory]
+    [InlineData(null, "/api/live", HttpStatusCode.Unauthorized)]
+    [InlineData(null, "/api/live/events", HttpStatusCode.Unauthorized)]
+    [InlineData("External", "/api/settings", HttpStatusCode.Forbidden)]
+    [InlineData("Phone.Viewer", "/api/settings", HttpStatusCode.OK)]
+    [InlineData("Phone.Editor", "/api/calls", HttpStatusCode.OK)]
+    public async Task ManagementRequiresInternalRole(string? role, string path, HttpStatusCode status)
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        using var query = new HttpRequestMessage(HttpMethod.Get, path);
+        if (role is not null)
+        {
+            query.Headers.Add("X-Test-Role", role);
+        }
+
+        Assert.Equal(status, (await http.SendAsync(query)).StatusCode);
+    }
+
+    [Fact]
+    public async Task ViewerCannotPublishAndSseReconnectsUsingReset()
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        http.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Viewer");
+        var denied = await http.PutAsync("/api/settings", new StringContent("{}", Encoding.UTF8, "application/json"), timeout.Token);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        for (var i = 0; i < 2; i++)
+        {
+            using var query = new HttpRequestMessage(HttpMethod.Get, "/api/live/events");
+            query.Headers.Add("Last-Event-ID", "previous");
+            using var response = await http.SendAsync(query, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            Assert.Equal("text/event-stream", response.Content.Headers.ContentType?.MediaType);
+            using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+            using var reader = new StreamReader(stream);
+            Assert.Equal("event: reset", await reader.ReadLineAsync(timeout.Token));
+        }
+    }
+
+    [Theory]
+    [InlineData("busy")]
+    [InlineData("no-answer")]
+    public async Task SignedDialCallbackReconnectsOriginalCall(string status)
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        var calls = app.Services.GetRequiredService<Calls>();
+        await calls.Start(Id, "+819012345678", Publication.Initial, TestContext.Token);
+        await calls.Update(Id, old => old with
+        {
+            Status = "transferring",
+            Transfers = [new("attempt", "d", "t", "sales", "営業", "+81312345678", "見積もり", DateTimeOffset.UtcNow, "dialing")],
+        }, TestContext.Token);
+        var response = await SignedPost(http, "/twilio/dial-result?attempt=attempt", new()
+        {
+            ["CallSid"] = Id, ["AccountSid"] = PhoneFactory.Account, ["DialCallStatus"] = status,
+        });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("<Stream", await response.Content.ReadAsStringAsync());
+        Assert.Equal("starting", (await calls.Get(Id, TestContext.Token))!.Status);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task WebSocketRelaysPcmuAndPersistsAcrossFoundryReconnect(bool reconnect, bool partial)
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(18));
+        var ct = timeout.Token;
+        var settings = app.Services.GetRequiredService<SettingsService>();
+        await settings.Publish(Publication.Initial.Settings, "initial", ct);
+        var response = await SignedPost(http, "/twilio/incoming", new()
+        {
+            ["CallSid"] = Id, ["AccountSid"] = PhoneFactory.Account, ["From"] = "+819012345678", ["To"] = PhoneFactory.Number,
+        });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var twiml = await response.Content.ReadAsStringAsync(ct);
+        Assert.Contains("<Say", twiml);
+        Assert.Contains("<Connect>", twiml);
+        Assert.Contains("wss://example.test/twilio/media", twiml);
+        var client = app.Server.CreateWebSocketClient();
+        client.ConfigureRequest = request => request.Headers["X-Twilio-Signature"] = Signature("/twilio/media", []);
+        using var twilio = new JsonSocket(await client.ConnectAsync(new Uri("ws://localhost/twilio/media"), ct));
+        var telephony = app.Services.GetRequiredService<Telephony>();
+        await twilio.Send(new { @event = "start", start = new
+        {
+            streamSid = "MZtest", accountSid = PhoneFactory.Account, callSid = Id,
+            mediaFormat = new { encoding = "audio/x-mulaw", sampleRate = 8000, channels = 1 },
+            customParameters = new { token = telephony.StreamToken(Id) },
+        } }, ct);
+        var raw = Convert.ToBase64String(Enumerable.Repeat((byte)0xE8, 160).ToArray());
+        for (var n = 0; n < 15; n++)
+        {
+            await twilio.Send(new { @event = "media", media = new { timestamp = n * 20, payload = raw } }, ct);
+        }
+
+        var first = await app.Foundry.Connections.Reader.ReadAsync(ct);
+        Assert.Equal("1", first.Version);
+        await first.Send(new { type = "session.started", session = new { audio = new { format = new { type = "audio/pcmu", rate = 8000 } } } }, ct);
+        var output = Convert.ToBase64String(new byte[160]);
+        await first.Send(new { type = "session.output_audio.delta", delta = output }, ct);
+        var eventMessage = await twilio.Receive(ct);
+        Assert.Equal(output, eventMessage!.Value.GetProperty("media").Text("payload"));
+        var markMessage = (await twilio.Receive(ct))!.Value;
+        await twilio.Send(new { @event = "mark", mark = new { name = markMessage.GetProperty("mark").Text("name") } }, ct);
+        var input = await first.Receive("session.input_audio.append", ct);
+        Assert.Equal(raw, input.Text("audio"));
+        await first.Send(new { type = "session.input_transcript.delta", event_id = "transcript", delta = "見積もり", start_ms = 0, end_ms = 100 }, ct);
+        var last = first;
+        if (reconnect)
+        {
+            first.Drop();
+            last = await app.Foundry.Connections.Reader.ReadAsync(ct);
+            await last.Send(new { type = "session.started", session = new { audio = new { format = new { type = "audio/pcmu", rate = 8000 } } } }, ct);
+            var context = await last.Receive("session.instructions.append", ct);
+            Assert.Contains("再接続", context.Text("instructions"));
+        }
+
+        await twilio.Send(new { @event = "stop" }, ct);
+        _ = await last.Receive("session.close", ct);
+        await last.Send(new { type = "session.closed", usage = new { input_seconds = 1 } }, ct);
+        Assert.Null(await twilio.Receive(ct));
+        var calls = app.Services.GetRequiredService<Calls>();
+        var record = (await calls.Get(Id, ct))!;
+        Assert.NotNull(record.Ended);
+        Assert.Equal(reconnect ? 2 : 1, record.AiSessions.Length);
+        Assert.Equal(partial, record.Disconnects.Any(d => d.Connection == "foundry"));
+        Assert.Contains("見積もり", Assert.Single(record.Transcripts).Text);
+        Assert.Single(record.FinalUsage);
+    }
+
+    private static JsonElement Element(string raw)
+    {
+        using var parsed = JsonDocument.Parse(raw);
+        return parsed.RootElement.Clone();
+    }
+
+    private static string Signature(string path, Dictionary<string, string> values) =>
+        Convert.ToBase64String(HMACSHA1.HashData(Encoding.ASCII.GetBytes(PhoneFactory.Token),
+            Encoding.UTF8.GetBytes("https://example.test" + path +
+                string.Concat(values.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Key + pair.Value)))));
+
+    private static Task<HttpResponseMessage> SignedPost(HttpClient http, string path, Dictionary<string, string> form)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new FormUrlEncodedContent(form) };
+        request.Headers.Add("X-Twilio-Signature", Signature(path, form));
+        return http.SendAsync(request);
+    }
+
+    private sealed class FakeUpdates : ITwilioUpdates
+    {
+        public int Count { get; private set; }
+        public string Twiml { get; private set; } = "";
+
+        public Task Update(string call, VoiceResponse response)
+        {
+            Count++;
+            Twiml = response.ToString();
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class PhoneFactory : WebApplicationFactory<Program>
+    {
+        public const string Token = "test-token";
+        public const string Account = "AC00000000000000000000000000000001";
+        public const string Number = "+81311112222";
+        private readonly TestFiles files = new();
+        public FakeFoundry Foundry { get; } = new();
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.UseEnvironment("Testing");
+            builder.ConfigureAppConfiguration(config => config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Phone:PublicOrigin"] = "https://example.test",
+                ["Phone:TwilioAccountSid"] = Account,
+                ["Phone:TwilioAuthToken"] = Token,
+                ["Phone:TwilioNumber"] = Number,
+            }));
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<PhoneOptions>();
+                services.AddSingleton(new PhoneOptions
+                {
+                    PublicOrigin = "https://example.test", TwilioAccountSid = Account, TwilioAuthToken = Token, TwilioNumber = Number,
+                });
+                var repository = files.Repository;
+                services.RemoveAll<IRecords>();
+                services.RemoveAll<IAudioStore>();
+                services.RemoveAll<IAgentPublisher>();
+                services.RemoveAll<ILiveConnection>();
+                services.AddSingleton<IRecords>(repository);
+                services.AddSingleton<IAudioStore>(repository);
+                services.AddSingleton<IAgentPublisher, SettingsTests.TestPublisher>();
+                services.AddSingleton<ILiveConnection>(Foundry);
+                services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, FakeAuthentication>("Test", _ => { });
+            });
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                files.Dispose();
+            }
+        }
+    }
+
+    private sealed class FakeAuthentication(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var role = Request.Headers["X-Test-Role"].ToString();
+            return Task.FromResult(role.Length == 0 ? AuthenticateResult.NoResult()
+                : AuthenticateResult.Success(new(new ClaimsPrincipal(new ClaimsIdentity(
+                    [new(ClaimTypes.Role, role), new(ClaimTypes.Name, "Tester")], "Test")), "Test")));
+        }
+    }
+
+    private sealed class FakeFoundry : ILiveConnection
+    {
+        public Channel<Connection> Connections { get; } = Channel.CreateUnbounded<Connection>();
+
+        public async Task<JsonSocket> Connect(string version, CancellationToken ct)
+        {
+            var wire = new Connection(version);
+            await Connections.Writer.WriteAsync(wire, ct);
+            return new(new TestSocket(wire));
+        }
+    }
+
+    private sealed record Connection(string Version)
+    {
+        public Channel<byte[]> Inbound { get; } = Channel.CreateUnbounded<byte[]>();
+        public Channel<byte[]> Outbound { get; } = Channel.CreateUnbounded<byte[]>();
+        public void Drop() => Inbound.Writer.TryComplete();
+        public ValueTask Send(object value, CancellationToken ct) => Inbound.Writer.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(value), ct);
+
+        public async Task<JsonElement> Receive(string type, CancellationToken ct)
+        {
+            while (await Outbound.Reader.WaitToReadAsync(ct))
+            {
+                if (Outbound.Reader.TryRead(out var bytes) && Element(Encoding.UTF8.GetString(bytes)) is var item && item.Text("type") == type)
+                {
+                    return item;
+                }
+            }
+
+            throw new IOException("Session closed while waiting for " + type);
+        }
+    }
+
+    private sealed class TestSocket(Connection wire) : WebSocket
+    {
+        public override WebSocketCloseStatus? CloseStatus => null;
+        public override string? CloseStatusDescription => null;
+        public override string? SubProtocol => null;
+        public override WebSocketState State => WebSocketState.Open;
+        public override void Abort() => wire.Drop();
+        public override void Dispose() => wire.Drop();
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => Task.CompletedTask;
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
+        {
+            if (!await wire.Inbound.Reader.WaitToReadAsync(cancellationToken) || !wire.Inbound.Reader.TryRead(out var bytes))
+            {
+                return new(0, WebSocketMessageType.Close, true);
+            }
+
+            bytes.CopyTo(buffer.AsSpan());
+            return new(bytes.Length, WebSocketMessageType.Text, true);
+        }
+
+        public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken) =>
+            wire.Outbound.Writer.WriteAsync(buffer.ToArray(), cancellationToken).AsTask();
+    }
+}

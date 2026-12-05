@@ -1,0 +1,47 @@
+name: Build and test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: PhoneAssistant/ClientApp/package-lock.json
+      - run: dotnet build -c Release
+      - run: npm ci
+        working-directory: PhoneAssistant/ClientApp
+      - run: |
+          npm run generate
+          npm run typecheck
+          npm run lint
+          npm run format:check
+          npm run build
+        working-directory: PhoneAssistant/ClientApp
+      - run: dotnet test -c Release --no-build --collect:"XPlat Code Coverage" --results-directory TestResults
+      - name: Report line and branch coverage
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import xml.etree.ElementTree as ET
+          root = ET.parse(next(pathlib.Path("TestResults").rglob("coverage.cobertura.xml"))).getroot()
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              for name in ("line", "branch"):
+                  summary.write(f"- {name.capitalize()} coverage: {float(root.attrib[name + '-rate']):.1%}\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: TestResults/**/coverage.cobertura.xml
+      - run: dotnet publish PhoneAssistant -c Release --no-restore
+      - run: az bicep build --file infra/main.bicep --stdout > /dev/null

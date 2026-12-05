@@ -55,3 +55,12 @@ CodeCoverage/
 *.VisualState.xml
 TestResult.xml
 nunit-*.xml
+
+PhoneAssistant/App_Data/
+PhoneAssistant/.cli/
+PhoneAssistant/ClientApp/.generated/
+PhoneAssistant/ClientApp/node_modules/
+PhoneAssistant/ClientApp/dist/
+TestResults/
+
+PhoneAssistant/ClientApp/src/api/

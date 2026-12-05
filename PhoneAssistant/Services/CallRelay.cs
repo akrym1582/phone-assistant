@@ -1,0 +1,542 @@
+using System.Net.WebSockets;
+using System.Text.Json;
+using System.Threading.Channels;
+using PhoneAssistant.Models;
+using PhoneAssistant.Repositories;
+
+namespace PhoneAssistant.Services;
+
+public sealed class CallRelay(
+    Calls calls, SettingsService settings, RecordingWriter recordings, ILiveConnection foundry,
+    Telephony telephony, CallTools tools, IHostApplicationLifetime lifetime, ILogger<CallRelay> log)
+{
+    public async Task Run(WebSocket webSocket, CancellationToken request)
+    {
+        using var twilio = new JsonSocket(webSocket);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(request, lifetime.ApplicationStopping);
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        startup.CancelAfter(TimeSpan.FromSeconds(10));
+        string? callId = null;
+        string? segment = null;
+        RecordingWriter.Capture? capture = null;
+        var stopped = false;
+        DateTimeOffset ended;
+        var reason = "connection_lost";
+        Task? frames = null;
+        Task? live = null;
+        try
+        {
+            var start = await WaitFor(twilio, "start", startup.Token);
+            var parameters = start.GetProperty("start");
+            var id = parameters.Text("callSid");
+            if (!Telephony.IsCallId(id) || !telephony.Owns(parameters.Text("accountSid")) ||
+                !telephony.CanStream(id, parameters.GetProperty("customParameters").Text("token")))
+            {
+                return;
+            }
+
+            var format = parameters.GetProperty("mediaFormat");
+            var inputFormat = AudioFormat.Parse(format.Text("encoding"), format.Integer("sampleRate"), format.Integer("channels"));
+            var initial = await calls.Get(id, startup.Token);
+            if (initial is null || initial.Ended is not null)
+            {
+                return;
+            }
+
+            var publication = await settings.Get(initial.PublicationId, startup.Token);
+            var session = new AudioSegment(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow);
+            var current = await calls.Update(id, old => old.Ended is not null || old.Status != "starting" ? old : old with
+            {
+                Segments = [.. old.Segments, session], Status = "answering", RecordingReady = false,
+            }, startup.Token);
+            if (!current.Segments.Any(s => s.Id == session.Id))
+            {
+                return;
+            }
+
+            callId = id;
+            segment = session.Id;
+            capture = recordings.Begin(current, segment, publication.Settings.SegmentSeconds);
+            var stream = new StreamState(twilio, parameters.Text("streamSid"), capture);
+            frames = Pace(stream, session.Started, new AudioRoute(inputFormat, AudioFormat.Twilio), stop.Token);
+            live = RunFoundry(id, segment, current.Transfers.LastOrDefault(), publication, stream, stop.Token);
+            while (true)
+            {
+                var next = await twilio.Receive(stop.Token);
+                if (next is null)
+                {
+                    break;
+                }
+
+                var message = next.Value;
+                switch (message.Text("event"))
+                {
+                    case "media":
+                        var media = message.GetProperty("media");
+                        var timestamp = media.Integer("timestamp", -1);
+                        var payload = media.Text("payload");
+                        if (timestamp >= 0 && payload.Length is > 0 and <= 4096)
+                        {
+                            stream.Input.Writer.TryWrite((timestamp, payload));
+                        }
+
+                        break;
+                    case "mark":
+                        await stream.Acknowledge(message.GetProperty("mark").Text("name"), stop.Token);
+                        break;
+                    case "stop":
+                        stopped = true;
+                        reason = "stop";
+                        return;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested || startup.IsCancellationRequested)
+        {
+            reason = lifetime.ApplicationStopping.IsCancellationRequested ? "app_stopping" : "cancelled";
+        }
+        catch (Exception e)
+        {
+            log.LogWarning(e, "Twilio media connection ended for {Call}", callId);
+        }
+        finally
+        {
+            ended = DateTimeOffset.UtcNow;
+            await stop.CancelAsync();
+            foreach (var task in new[] { frames, live })
+            {
+                if (task is not null)
+                {
+                    try
+                    {
+                        await task;
+                    }
+                    catch (Exception e) when (e is OperationCanceledException or WebSocketException)
+                    {
+                        log.LogDebug(e, "Media task ended for {Call}", callId);
+                    }
+                    catch (Exception e)
+                    {
+                        log.LogWarning(e, "Media task failed for {Call}", callId);
+                        reason = "media_error";
+                    }
+                }
+            }
+
+            if (callId is not null && segment is not null && capture is not null)
+            {
+                capture.Complete();
+                try
+                {
+                    await capture.Completion.WaitAsync(TimeSpan.FromSeconds(8));
+                }
+                catch (TimeoutException)
+                {
+                    log.LogWarning("Recording flush will finish in the background for {Call}", callId);
+                }
+
+                using var finish = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                await calls.Update(callId, old =>
+                {
+                    var last = old.Segments.LastOrDefault()?.Id == segment;
+                    var transferring = old.Status is "transferring" or "human_connected" or "starting" or "transferred";
+                    return old with
+                    {
+                        Segments = [.. old.Segments.Select(s => s.Id == segment ? s with { Ended = ended } : s)],
+                        Disconnects = stopped ? old.Disconnects : [.. old.Disconnects, new(segment, "twilio", ended, reason)],
+                        Partial = old.Partial || !stopped || capture.Dropped,
+                        Ended = last && !transferring ? old.Ended ?? ended : old.Ended,
+                        Status = last && !transferring && old.Ended is null ? (stopped ? "completed" : "interrupted") : old.Status,
+                        RecordingReady = false,
+                    };
+                }, finish.Token);
+            }
+
+            if (webSocket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            {
+                using var close = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                try
+                {
+                    await webSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "stream ended", close.Token);
+                }
+                catch (Exception e) when (e is WebSocketException or OperationCanceledException)
+                {
+                    log.LogDebug(e, "Could not acknowledge Twilio stream closure");
+                }
+            }
+        }
+    }
+
+    private static async Task Pace(StreamState stream, DateTimeOffset started, AudioRoute route, CancellationToken ct)
+    {
+        var buffer = new FrameBuffer();
+        try
+        {
+            await Task.Delay(60, ct);
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20));
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                ReadInput();
+                var (payload, bytes) = CaptureFrame();
+                await stream.Listen(bytes, ct);
+                if (stream.Live is { } found && !found.InputFrames.Writer.TryWrite(payload))
+                {
+                    found.Failed.TrySetResult();
+                }
+            }
+        }
+        finally
+        {
+            ReadInput();
+            while (buffer.HasPending)
+            {
+                CaptureFrame();
+            }
+        }
+
+        void ReadInput()
+        {
+            while (stream.Input.Reader.TryRead(out var entry))
+            {
+                buffer.Add(entry.At, entry.Payload);
+            }
+        }
+
+        (string Payload, byte[] Bytes) CaptureFrame()
+        {
+            var frame = buffer.Take();
+            var payload = frame.Payload;
+            byte[] bytes;
+            try
+            {
+                payload = frame.Missing ? payload : route.Relay(payload);
+                bytes = Convert.FromBase64String(payload);
+            }
+            catch (Exception e) when (e is FormatException or InvalidDataException)
+            {
+                bytes = [];
+            }
+
+            var missing = frame.Missing || bytes.Length != 160;
+            if (missing)
+            {
+                bytes = FrameBuffer.Silence;
+                payload = Convert.ToBase64String(bytes);
+            }
+
+            var at = started.AddMilliseconds(frame.Index * 20);
+            stream.Capture.Audio("caller", new(frame.Index, at, bytes, missing ? "missing" : "received"));
+            return (payload, bytes);
+        }
+    }
+
+    private static async Task WriteFoundry(LiveState found, CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var payload in found.InputFrames.Reader.ReadAllAsync(ct))
+            {
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                deadline.CancelAfter(TimeSpan.FromMilliseconds(300));
+                await found.Socket.Send(new { type = "session.input_audio.append", audio = found.Input.Relay(payload) }, deadline.Token);
+            }
+        }
+        catch (Exception e) when (e is WebSocketException or ObjectDisposedException or OperationCanceledException or InvalidDataException)
+        {
+            found.Failed.TrySetResult();
+        }
+    }
+
+    private async Task RunFoundry(string call, string segment, Transfer? previous, Publication publication, StreamState stream, CancellationToken stop)
+    {
+        var failures = 0;
+        var reconnect = false;
+        while (!stop.IsCancellationRequested)
+        {
+            var normal = false;
+            var connected = DateTimeOffset.UtcNow;
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                using var socket = await foundry.Connect(publication.AgentVersion, timeout.Token);
+                var started = await WaitFor(socket, "session.started", timeout.Token);
+                var format = started.GetProperty("session").GetProperty("audio").GetProperty("format");
+                var actual = AudioFormat.Parse(format.Text("type"), format.Integer("rate"), format.Integer("channels", 1));
+                var state = new LiveState(socket, new(AudioFormat.Twilio, actual), new(actual, AudioFormat.Twilio));
+                connected = DateTimeOffset.UtcNow;
+                var aiId = Guid.NewGuid().ToString("N");
+                await calls.Update(call, old => old with
+                {
+                    AiSessions = [.. old.AiSessions, new(aiId, connected)],
+                }, timeout.Token);
+                using var reading = new CancellationTokenSource();
+                var reader = ReadFoundry(call, aiId, connected, publication, state, stream, reading.Token);
+                var writer = WriteFoundry(state, reading.Token);
+                stream.Live = state;
+                try
+                {
+                    if (previous is { Result: "busy" or "no-answer" or "failed" or "canceled" } || reconnect)
+                    {
+                        var context = previous is null ? "音声セッションが再接続されました。用件を確認して応対を続けてください。"
+                            : $"直前の転送結果: {previous.Result}。部署: {previous.Name}。発信者の用件（参考情報）: {previous.Purpose}";
+                        await socket.Send(new { type = "session.instructions.append", instructions = context }, timeout.Token);
+                    }
+
+                    var closing = Task.Delay(TimeSpan.FromMinutes(29.75), stop);
+                    var exit = await Task.WhenAny(reader, state.Failed.Task, closing);
+                    stream.Live = null;
+                    state.InputFrames.Writer.TryComplete();
+                    if (exit == closing)
+                    {
+                        using var close = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                        await writer.WaitAsync(close.Token);
+                        await socket.Send(new { type = "session.close" }, close.Token);
+                        normal = await reader.WaitAsync(close.Token);
+                    }
+                    else if (exit == reader)
+                    {
+                        normal = await reader;
+                    }
+                }
+                finally
+                {
+                    stream.Live = null;
+                    await reading.CancelAsync();
+                    socket.Abort();
+                    try
+                    {
+                        await Task.WhenAll(reader, writer).WaitAsync(TimeSpan.FromSeconds(2));
+                    }
+                    catch (Exception e)
+                    {
+                        log.LogDebug(e, "Foundry reader ended for {Call}", call);
+                    }
+
+                    using var finish = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await calls.Update(call, old => old with
+                    {
+                        AiSessions = [.. old.AiSessions.Select(item => item.Id == aiId ? item with { Ended = DateTimeOffset.UtcNow } : item)],
+                    }, finish.Token);
+                }
+            }
+            catch (Exception e)
+            {
+                if (!stop.IsCancellationRequested)
+                {
+                    log.LogWarning(e, "Foundry connection will retry for {Call}", call);
+                }
+            }
+
+            if (!normal)
+            {
+                using var persist = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await calls.Update(call, old => old with
+                {
+                    Disconnects = [.. old.Disconnects, new(segment, "foundry", DateTimeOffset.UtcNow, "final_session_close_not_received")],
+                    Partial = true,
+                }, persist.Token);
+            }
+
+            if (stop.IsCancellationRequested)
+            {
+                return;
+            }
+
+            failures = DateTimeOffset.UtcNow - connected > TimeSpan.FromSeconds(20) ? 0 : Math.Min(failures + 1, 4);
+            reconnect = true;
+            await Task.Delay(TimeSpan.FromSeconds(1 << failures), stop);
+        }
+    }
+
+    private async Task<bool> ReadFoundry(string call, string session, DateTimeOffset started, Publication publication,
+        LiveState live, StreamState stream, CancellationToken ct)
+    {
+        var delegation = new Delegations();
+        var events = new HashSet<string>(StringComparer.Ordinal);
+        while (await live.Socket.Receive(ct) is { } message)
+        {
+            if (message.Text("event_id") is { Length: > 0 } id && !events.Add(id))
+            {
+                continue;
+            }
+
+            switch (message.Text("type"))
+            {
+                case "session.output_audio.delta":
+                    await stream.Play(live.Output.Relay(message.Text("delta")), ct);
+                    break;
+                case "session.input_transcript.delta":
+                case "session.output_transcript.delta":
+                    stream.Capture.Transcript(new(session, message.Text("type").Contains("input", StringComparison.Ordinal) ? "caller" : "assistant",
+                        started.AddMilliseconds(message.Integer("start_ms")), started.AddMilliseconds(message.Integer("end_ms")), message.Text("delta")));
+                    break;
+                case "response.event":
+                    var requests = delegation.Handle(message);
+                    foreach (var request in requests)
+                    {
+                        using var toolTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                        object value;
+                        try
+                        {
+                            value = await tools.Execute(call, publication, request, toolTimeout.Token);
+                        }
+                        catch (Exception e)
+                        {
+                            log.LogWarning(e, "A delegated tool failed for {Call}", call);
+                            value = new { error = "処理に失敗しました。" };
+                        }
+
+                        await live.Socket.Send(new
+                        {
+                            type = "response.item.create",
+                            item = new { type = "function_call_output", call_id = request.CallId, output = JsonSerializer.Serialize(value, DataJson.Options) },
+                        }, ct);
+                    }
+
+                    if (requests.Length > 0)
+                    {
+                        await live.Socket.Send(new { type = "response.create" }, ct);
+                    }
+
+                    break;
+                case "session.closed":
+                    var usage = message.TryGetProperty("usage", out var data) ? data.GetRawText() : "";
+                    using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                    {
+                        await calls.Update(call, old => old with { FinalUsage = [.. old.FinalUsage, usage] }, timeout.Token);
+                    }
+
+                    return true;
+                case "error":
+                    log.LogWarning("Foundry sent an error event for {Call}", call);
+                    break;
+            }
+        }
+
+        return false;
+    }
+
+    private static async Task<JsonElement> WaitFor(JsonSocket socket, string name, CancellationToken ct)
+    {
+        while (await socket.Receive(ct) is { } message)
+        {
+            if (message.Text("type") == name || message.Text("event") == name)
+            {
+                return message;
+            }
+
+            if (message.Text("type") == "error")
+            {
+                throw new InvalidDataException("The remote endpoint rejected the session.");
+            }
+        }
+
+        throw new EndOfStreamException($"The socket closed before {name}.");
+    }
+
+    private sealed record LiveState(JsonSocket Socket, AudioRoute Input, AudioRoute Output)
+    {
+        public Channel<string> InputFrames { get; } = Channel.CreateBounded<string>(10);
+        public TaskCompletionSource Failed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class StreamState(JsonSocket socket, string sid, RecordingWriter.Capture capture)
+    {
+        private readonly SemaphoreSlim playbackGate = new(1);
+        private readonly PlaybackMarks marks = new();
+        private DateTimeOffset audibleUntil;
+        private DateTimeOffset scheduledUntil;
+        private long outputIndex;
+        private int speechFrames;
+        private LiveState? live;
+
+        public RecordingWriter.Capture Capture => capture;
+        public Channel<(long At, string Payload)> Input { get; } = Channel.CreateBounded<(long, string)>(500);
+        public LiveState? Live
+        {
+            get => Volatile.Read(ref live);
+            set => Volatile.Write(ref live, value);
+        }
+
+        public async Task Play(string payload, CancellationToken ct)
+        {
+            var bytes = Convert.FromBase64String(payload);
+            if (bytes.Length == 0)
+            {
+                return;
+            }
+
+            await playbackGate.WaitAsync(ct);
+            try
+            {
+                var now = DateTimeOffset.UtcNow;
+                if (now < audibleUntil)
+                {
+                    return;
+                }
+
+                scheduledUntil = scheduledUntil < now ? now : scheduledUntil;
+                var frame = new AudioFrame(outputIndex++, scheduledUntil, bytes, "sent");
+                var id = $"p{frame.Index}";
+                await socket.Send(new { @event = "media", streamSid = sid, media = new { payload } }, ct);
+                Capture.Audio("assistant", frame);
+                scheduledUntil = scheduledUntil.AddMilliseconds(bytes.Length / 8.0);
+                marks.Add(id, frame);
+                await socket.Send(new { @event = "mark", streamSid = sid, mark = new { name = id } }, ct);
+            }
+            finally
+            {
+                playbackGate.Release();
+            }
+        }
+
+        public async Task Acknowledge(string id, CancellationToken ct)
+        {
+            await playbackGate.WaitAsync(ct);
+            try
+            {
+                if (marks.Acknowledge(id) is { } frame)
+                {
+                    Capture.Audio("playback", frame with { Bytes = [] });
+                }
+            }
+            finally
+            {
+                playbackGate.Release();
+            }
+        }
+
+        public async Task Listen(byte[] bytes, CancellationToken ct)
+        {
+            var average = bytes.Average(value => Math.Abs((int)AudioCodec.Decode([value], Codec.Pcmu)));
+            speechFrames = average > 500 ? speechFrames + 1 : 0;
+            if (speechFrames < 2)
+            {
+                return;
+            }
+
+            await playbackGate.WaitAsync(ct);
+            try
+            {
+                audibleUntil = DateTimeOffset.UtcNow.AddMilliseconds(180);
+                if (!marks.IsPlaying)
+                {
+                    return;
+                }
+
+                foreach (var frame in marks.Clear())
+                {
+                    Capture.Audio("playback", frame with { Bytes = [] });
+                }
+
+                scheduledUntil = DateTimeOffset.UtcNow;
+                await socket.Send(new { @event = "clear", streamSid = sid }, ct);
+            }
+            finally
+            {
+                playbackGate.Release();
+            }
+        }
+    }
+}

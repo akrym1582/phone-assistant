@@ -1,0 +1,246 @@
+targetScope = 'resourceGroup'
+
+@description('Lowercase letters and digits. Used as the prefix for globally unique names.')
+@minLength(3)
+@maxLength(14)
+param prefix string
+param location string = resourceGroup().location
+param foundryAccountName string
+param foundryProject string
+param foundryResourceGroup string = resourceGroup().name
+param liveDeployment string
+param responsesDeployment string
+param entraTenantId string = tenant().tenantId
+param entraClientId string
+
+var suffix = uniqueString(subscription().id, resourceGroup().id)
+var webName = '${prefix}-phone-${suffix}'
+var storageName = '${prefix}${suffix}'
+var cosmosName = '${prefix}-${suffix}'
+var vaultResourceName = 'ph${take(prefix, 8)}${suffix}'
+var database = 'phone'
+var container = 'records'
+
+resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
+  name: take(storageName, 24)
+  location: location
+  kind: 'StorageV2'
+  sku: {
+    name: 'Standard_LRS'
+  }
+  properties: {
+    allowBlobPublicAccess: false
+    allowSharedKeyAccess: false
+    minimumTlsVersion: 'TLS1_2'
+    supportsHttpsTrafficOnly: true
+  }
+}
+
+resource blobs 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' = {
+  parent: storage
+  name: 'default'
+}
+
+resource recordings 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+  parent: blobs
+  name: 'recordings'
+  properties: {
+    publicAccess: 'None'
+  }
+}
+
+resource storageRetention 'Microsoft.Storage/storageAccounts/managementPolicies@2023-05-01' = {
+  parent: storage
+  name: 'default'
+  properties: {
+    policy: {
+      rules: [
+        {
+          enabled: true
+          name: 'expire-recordings'
+          type: 'Lifecycle'
+          definition: {
+            filters: {
+              blobTypes: [
+                'blockBlob'
+              ]
+              prefixMatch: [
+                'recordings/'
+              ]
+            }
+            actions: {
+              baseBlob: {
+                delete: {
+                  daysAfterCreationGreaterThan: 30
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+
+resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2024-05-15' = {
+  name: cosmosName
+  location: location
+  kind: 'GlobalDocumentDB'
+  properties: {
+    databaseAccountOfferType: 'Standard'
+    disableLocalAuth: true
+    locations: [
+      {
+        locationName: location
+        failoverPriority: 0
+      }
+    ]
+    capabilities: [
+      {
+        name: 'EnableServerless'
+      }
+    ]
+  }
+}
+
+resource db 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases@2024-05-15' = {
+  parent: cosmos
+  name: database
+  properties: {
+    resource: {
+      id: database
+    }
+  }
+}
+
+resource docs 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-05-15' = {
+  parent: db
+  name: container
+  properties: {
+    resource: {
+      id: container
+      defaultTtl: -1
+      partitionKey: {
+        paths: [
+          '/kind'
+        ]
+        kind: 'Hash'
+      }
+    }
+  }
+}
+
+resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
+  name: vaultResourceName
+  location: location
+  properties: {
+    tenantId: entraTenantId
+    enableRbacAuthorization: true
+    enablePurgeProtection: true
+    sku: {
+      family: 'A'
+      name: 'standard'
+    }
+  }
+}
+
+resource plan 'Microsoft.Web/serverfarms@2024-04-01' = {
+  name: '${webName}-plan'
+  location: location
+  kind: 'linux'
+  sku: {
+    name: 'B1'
+  }
+  properties: {
+    reserved: true
+  }
+}
+
+resource web 'Microsoft.Web/sites@2024-04-01' = {
+  name: webName
+  location: location
+  kind: 'app,linux'
+  identity: {
+    type: 'SystemAssigned'
+  }
+  properties: {
+    serverFarmId: plan.id
+    httpsOnly: true
+    siteConfig: {
+      alwaysOn: true
+      minTlsVersion: '1.2'
+      ftpsState: 'Disabled'
+      webSocketsEnabled: true
+      linuxFxVersion: 'DOTNETCORE|10.0'
+      http20Enabled: true
+    }
+  }
+}
+
+resource settings 'Microsoft.Web/sites/config@2024-04-01' = {
+  parent: web
+  name: 'appsettings'
+  properties: {
+    ASPNETCORE_ENVIRONMENT: 'Production'
+    Phone__PublicOrigin: 'https://${web.properties.defaultHostName}'
+    Phone__LaunchVite: 'false'
+    Phone__FoundryProject: 'https://${foundryAccountName}.services.ai.azure.com/api/projects/${foundryProject}'
+    Phone__LiveModel: liveDeployment
+    Phone__ResponsesModel: responsesDeployment
+    Phone__CosmosEndpoint: cosmos.properties.documentEndpoint
+    Phone__CosmosDatabase: database
+    Phone__CosmosContainer: container
+    Phone__BlobEndpoint: storage.properties.primaryEndpoints.blob
+    Phone__BlobContainer: recordings.name
+    Phone__EntraTenantId: entraTenantId
+    Phone__EntraClientId: entraClientId
+    Phone__EntraClientSecret: '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/entra-client-secret/)'
+    Phone__TwilioAccountSid: '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-account-sid/)'
+    Phone__TwilioAuthToken: '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-auth-token/)'
+    Phone__TwilioNumber: '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-number/)'
+  }
+}
+
+resource blobRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: recordings
+  name: guid(recordings.id, web.id, 'blob-contributor')
+  properties: {
+    principalId: web.identity.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
+  }
+}
+
+resource vaultRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: vault
+  name: guid(vault.id, web.id, 'secret-user')
+  properties: {
+    principalId: web.identity.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')
+  }
+}
+
+resource cosmosRole 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2024-05-15' = {
+  parent: cosmos
+  name: guid(cosmos.id, web.id, 'cosmos-contributor')
+  properties: {
+    principalId: web.identity.principalId
+    roleDefinitionId: '${cosmos.id}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002'
+    scope: cosmos.id
+  }
+}
+
+module foundryRole 'foundry-access.bicep' = {
+  name: '${webName}-foundry-access'
+  scope: resourceGroup(foundryResourceGroup)
+  params: {
+    accountName: foundryAccountName
+    projectName: foundryProject
+    principalId: web.identity.principalId
+  }
+}
+
+output origin string = 'https://${web.properties.defaultHostName}'
+output appName string = web.name
+output vaultName string = vault.name
