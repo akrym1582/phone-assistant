@@ -1,0 +1,264 @@
+using System.Security.Claims;
+using System.Threading.Channels;
+using Microsoft.AspNetCore.SignalR;
+
+namespace PhoneAssistant.Services;
+
+/// <summary>
+/// 部署内の待機者に着信を通知し、同じ転送に複数人が応答した場合も担当者を一人に確定します。
+/// </summary>
+/// <param name="hub">待機中のブラウザーへ通知する接続先。</param>
+/// <param name="settings">現在の登録状況を照合する公開設定。</param>
+public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService settings)
+{
+    private readonly object gate = new();
+    private readonly Dictionary<string, string> waiting = [];
+    private readonly Dictionary<string, Offer> offers = [];
+
+    /// <summary>
+    /// サインイン名が変わっても同じ担当者として扱えるよう、テナントと利用者の固定 ID を取得します。
+    /// </summary>
+    /// <param name="principal">既存のサインインから得た利用者の情報。</param>
+    /// <returns>登録に利用する固定 ID。必要な情報がなければ空。</returns>
+    internal static string? Identity(ClaimsPrincipal? principal)
+    {
+        var tenant = principal?.FindFirstValue("tid") ?? principal?.FindFirstValue("http://schemas.microsoft.com/identity/claims/tenantid");
+        var user = principal?.FindFirstValue("oid") ?? principal?.FindFirstValue("http://schemas.microsoft.com/identity/claims/objectidentifier");
+        return Guid.TryParse(tenant, out var tid) && Guid.TryParse(user, out var oid) ? $"{tid}/{oid}" : null;
+    }
+
+    /// <summary>
+    /// 開いている画面単位で待機を登録します。部署がなければ通知対象に入りません。
+    /// </summary>
+    /// <param name="connection">待機または応答を行う SignalR 接続の識別子。</param>
+    /// <param name="user">サインイン済みの担当者の登録用 ID。</param>
+    /// <param name="enabled">画面で待機を開始する場合は真。</param>
+    /// <param name="departments">管理者が現時点で登録している担当部署の一覧。</param>
+    /// <returns>この画面で通知を受けられる部署の一覧。</returns>
+    internal string[] Wait(string connection, string user, bool enabled, string[] departments)
+    {
+        lock (gate)
+        {
+            if (!enabled || departments.Length == 0)
+            {
+                waiting.Remove(connection);
+                return [];
+            }
+
+            waiting[connection] = user;
+            return departments;
+        }
+    }
+
+    /// <summary>
+    /// 通知接続が消えた画面を、次の呼び出し先から外します。
+    /// </summary>
+    /// <param name="connection">待機または応答を行う SignalR 接続の識別子。</param>
+    internal void Leave(string connection)
+    {
+        lock (gate)
+        {
+            waiting.Remove(connection);
+        }
+    }
+
+    /// <summary>
+    /// 現在公開されている部署登録を照合し、公開後の登録解除を受話にも反映します。
+    /// </summary>
+    /// <param name="user">サインイン済みの担当者の登録用 ID。</param>
+    /// <param name="ct">通話または画面の処理が終了したときに中止するトークン。</param>
+    /// <returns>所属する有効な Web 受電部署の一覧。</returns>
+    internal async Task<string[]> Departments(string user, CancellationToken ct) =>
+        [.. (await settings.Current(ct)).Settings.Departments
+            .Where(d => d.Enabled && d.WebReception && d.Operators?.Contains(user, StringComparer.OrdinalIgnoreCase) == true)
+            .Select(d => d.Id)];
+
+    /// <summary>
+    /// 対象部署の待機者を着信にひも付け、期限内に応答できる画面へ通知します。
+    /// </summary>
+    /// <param name="id">通話にひも付いた転送試行の識別子。</param>
+    /// <param name="department">転送先として確定した部署の識別子。</param>
+    /// <param name="label">着信通知に表示する部署名。</param>
+    /// <param name="purpose">転送前に確認した発信者の用件。</param>
+    /// <param name="expires">通知の応答を受け付ける期限。</param>
+    /// <param name="ct">通話または画面の処理が終了したときに中止するトークン。</param>
+    /// <returns>通知した転送試行。待機者がいなければ空。</returns>
+    internal async Task<Offer?> Invite(string id, string department, string label, string purpose, DateTimeOffset expires, CancellationToken ct)
+    {
+        var publication = await settings.Current(ct);
+        var members = publication.Settings.Departments.SingleOrDefault(d => d.Id == department && d.Enabled && d.WebReception)?.Operators ?? [];
+        var offer = new Offer(id, department, expires);
+        string[] targets;
+        lock (gate)
+        {
+            foreach (var (connection, user) in waiting)
+            {
+                if (members.Contains(user, StringComparer.OrdinalIgnoreCase) && !Busy(user))
+                {
+                    offer.Targets.Add(connection);
+                }
+            }
+
+            targets = [.. offer.Targets];
+            if (targets.Length == 0)
+            {
+                return null;
+            }
+
+            offers.Add(id, offer);
+        }
+
+        try
+        {
+            await hub.Clients.Clients(targets).SendAsync("Incoming", new { id, department = label, purpose, expires }, ct);
+            return offer;
+        }
+        catch
+        {
+            await Finish(offer);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 同じ着信と同じ利用者の競合をまとめて判定し、勝った応答だけに音声の接続権を発行します。
+    /// </summary>
+    /// <param name="id">通話にひも付いた転送試行の識別子。</param>
+    /// <param name="connection">待機または応答を行う SignalR 接続の識別子。</param>
+    /// <param name="user">サインイン済みの担当者の登録用 ID。</param>
+    /// <param name="departments">管理者が現時点で登録している担当部署の一覧。</param>
+    /// <returns>受話に成功した場合は音声チケット。それ以外は空。</returns>
+    internal string? Accept(string id, string connection, string user, string[] departments)
+    {
+        lock (gate)
+        {
+            if (!offers.TryGetValue(id, out var offer) || offer.Expires <= DateTimeOffset.UtcNow ||
+                offer.User is not null || !offer.Targets.Contains(connection) ||
+                waiting.GetValueOrDefault(connection) != user || !departments.Contains(offer.Department) || Busy(user))
+            {
+                return null;
+            }
+
+            offer.User = user;
+            return offer.Ticket = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        }
+    }
+
+    /// <summary>
+    /// 応答した本人に発行した期限付きチケットを照合し、再利用を防ぎます。
+    /// </summary>
+    /// <param name="id">通話にひも付いた転送試行の識別子。</param>
+    /// <param name="ticket">受話に成功した担当者に発行した一回限りの値。</param>
+    /// <param name="user">サインイン済みの担当者の登録用 ID。</param>
+    /// <param name="ct">通話または画面の処理が終了したときに中止するトークン。</param>
+    /// <returns>音声の接続先。期限切れや不一致なら空。</returns>
+    internal async Task<Offer?> Connect(string id, string ticket, string user, CancellationToken ct)
+    {
+        var departments = await Departments(user, ct);
+        lock (gate)
+        {
+            if (!offers.TryGetValue(id, out var offer) || offer.User != user || offer.Ticket != ticket ||
+                offer.Expires <= DateTimeOffset.UtcNow || !departments.Contains(offer.Department))
+            {
+                return null;
+            }
+
+            offer.Ticket = null;
+            return offer;
+        }
+    }
+
+    /// <summary>
+    /// 終了した着信を受付対象から外し、通知された画面と音声接続を閉じます。
+    /// </summary>
+    /// <param name="offer">通知と音声を終了する転送試行。</param>
+    /// <returns>受付を終了し、通知を取り下げるまでのタスク。</returns>
+    internal async Task Finish(Offer offer)
+    {
+        lock (gate)
+        {
+            offers.Remove(offer.Id);
+        }
+
+        offer.Closed.Cancel();
+        await Dismiss(offer);
+    }
+
+    /// <summary>着信の音声がつながったので、まだ表示している画面から応答ボタンを取り下げます。</summary>
+    /// <param name="offer">応答済み、または終了した呼び出し。</param>
+    /// <returns>応答できる着信の一覧から取り下げる通知を送るタスク。</returns>
+    internal async Task Dismiss(Offer offer)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            await hub.Clients.Clients([.. offer.Targets]).SendAsync("Dismiss", offer.Id, timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // 通知が遅れても受話の権限はすでに失効しています。
+        }
+    }
+
+    private bool Busy(string user) => offers.Values.Any(offer => offer.User == user);
+
+    /// <summary>
+    /// 同じ転送を通知、担当者選択、双方向音声の各処理で共有する状態です。
+    /// </summary>
+    /// <param name="id">この着信通知の転送試行 ID。</param>
+    /// <param name="department">発信者が確認した転送先の部署 ID。</param>
+    /// <param name="expires">音声の接続を受け付ける最終時刻。</param>
+    internal sealed class Offer(string id, string department, DateTimeOffset expires)
+    {
+        /// <summary>Gets the value used by this transfer.</summary>
+        /// <remarks>転送試行を画面の通知や音声接続と結びつける識別子。</remarks>
+        internal string Id { get; } = id;
+
+        /// <summary>Gets the value used by this transfer.</summary>
+        /// <remarks>受話時に所属を再確認するための部署 ID。</remarks>
+        internal string Department { get; } = department;
+
+        /// <summary>Gets the value used by this transfer.</summary>
+        /// <remarks>受話と音声接続を許可する最終時刻。</remarks>
+        internal DateTimeOffset Expires { get; } = expires;
+
+        /// <summary>Gets the value used by this transfer.</summary>
+        /// <remarks>この着信の通知を受けたブラウザー接続の集合。</remarks>
+        internal HashSet<string> Targets { get; } = [];
+
+        /// <summary>Gets or sets the value used by this transfer.</summary>
+        /// <remarks>応答が確定した担当者。まだ応答されていない間は空。</remarks>
+        internal string? User { get; set; }
+
+        /// <summary>Gets or sets the value used by this transfer.</summary>
+        /// <remarks>音声接続時に一度だけ使用できる秘密値。</remarks>
+        internal string? Ticket { get; set; }
+
+        /// <summary>Gets the value used by this transfer.</summary>
+        /// <remarks>ブラウザーが認証を終え、音声を受けられることを知らせる合図。</remarks>
+        internal TaskCompletionSource Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Gets the value used by this transfer.</summary>
+        /// <remarks>終話操作と通信断を区別して転送側へ伝える合図。</remarks>
+        internal TaskCompletionSource<string> End { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Gets the value used by this transfer.</summary>
+        /// <remarks>転送側から音声の送受信を停止させる通知元。</remarks>
+        internal CancellationTokenSource Closed { get; } = new();
+
+        /// <summary>Gets the value used by this transfer.</summary>
+        /// <remarks>発信者の音声をブラウザーへ渡す短い待ち行列。</remarks>
+        internal Channel<byte[]> Caller { get; } = AudioChannel();
+
+        /// <summary>Gets the value used by this transfer.</summary>
+        /// <remarks>ブラウザーから届いた音声を電話へ渡す短い待ち行列。</remarks>
+        internal Channel<byte[]> Microphone { get; } = AudioChannel();
+
+        private static Channel<byte[]> AudioChannel() => Channel.CreateBounded<byte[]>(new BoundedChannelOptions(5)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = true,
+        });
+    }
+}

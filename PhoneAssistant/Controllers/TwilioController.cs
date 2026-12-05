@@ -60,7 +60,13 @@ public sealed class TwilioController(Telephony telephony, SettingsService settin
             return Xml(new VoiceResponse());
         }
 
-        return Xml(telephony.Stream(id, pinned.Settings.Record ? pinned.Settings.Notice : "AIが応答します。"));
+        var notice = pinned.Settings.Record ? pinned.Settings.Notice : "AIが応答します。";
+        if (pinned.Settings.Record && pinned.Settings.Departments.Any(d => d.Enabled && d.WebReception))
+        {
+            notice += "担当者におつなぎした場合、その会話も録音します。";
+        }
+
+        return Xml(telephony.Stream(id, notice));
     }
 
     /// <summary>

@@ -14,5 +14,6 @@ namespace PhoneAssistant.Models;
 /// <param name="Result">呼び出し中、応答、不通などを表す現在または最終の状態。</param>
 /// <param name="Ended">転送の結果が確定した時刻。</param>
 /// <param name="Answered">部署側が電話に出たことを確認した時刻。</param>
+/// <param name="OperatorId">ブラウザーで応答した担当者の登録用 ID。</param>
 public sealed record Transfer(string Id, string Delegation, string ToolCall, string DepartmentId, string Name, string Number,
-    string Purpose, DateTimeOffset Started, string Result, DateTimeOffset? Ended = null, DateTimeOffset? Answered = null);
+    string Purpose, DateTimeOffset Started, string Result, DateTimeOffset? Ended = null, DateTimeOffset? Answered = null, string? OperatorId = null);

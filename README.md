@@ -101,3 +101,5 @@ dotnet publish PhoneAssistant -c Release -o ./publish
 ```
 
 `publish/` に ASP.NET Core と管理画面のファイルがそろいます。本番では同じ App Service が API と管理画面を配信します。
+
+ブラウザーで AI からの転送を受ける場合は、担当者登録と受電待機の手順を参照してください。 [ブラウザー受電](docs/web-operator.md)

@@ -1,3 +1,4 @@
+import { OperatorPage } from "./operator";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   Activity,
@@ -34,6 +35,7 @@ const api = generated(aspida(http));
 const routes = [
   { id: "live", name: "ライブ監視", icon: Radio },
   { id: "history", name: "受電履歴", icon: History },
+  { id: "operator", name: "受電", icon: Phone },
   { id: "departments", name: "部署", icon: Building2 },
   { id: "settings", name: "設定", icon: Settings2 },
 ] as const;
@@ -50,6 +52,7 @@ const statuses: Record<string, string> = {
   starting: "接続中",
   answering: "AI応答中",
   transferring: "転送中",
+  web_connected: "担当者と通話中",
   human_connected: "部署と通話中",
   answered: "応答あり",
   transferred: "転送完了",
@@ -167,6 +170,7 @@ export function App() {
         </header>
         {route === "live" && <Live />}
         {route === "history" && <HistoryPage />}
+        {route === "operator" && <OperatorPage />}
         {(route === "settings" || route === "departments") && (
           <Configuration
             key={route}
@@ -433,8 +437,12 @@ function HistoryPage() {
                     .map((segment, index) => (
                       <div key={segment.id}>
                         <p>
-                          応答区間 {index + 1} {localDate(segment.started)}
+                          {segment.operatorAudio ? "担当者区間" : "AI 応答区間"}{" "}
+                          {index + 1} {localDate(segment.started)}
                         </p>
+                        {segment.transcriptionStatus === "failed" && (
+                          <p>担当者区間の文字起こしに失敗しました。</p>
+                        )}
                         <audio
                           className="w-full"
                           controls
@@ -474,7 +482,11 @@ function HistoryPage() {
                           ])}
                         >
                           {localDate(item.from)} → {localDate(item.to)}{" "}
-                          {item.track === "caller" ? "発信者" : "AI"}{" "}
+                          {item.track === "caller"
+                            ? "発信者"
+                            : item.track === "operator"
+                              ? "担当者"
+                              : "AI"}{" "}
                           {ranges[item.kind] ?? item.kind}
                         </li>
                       ))}
@@ -646,7 +658,11 @@ function Transcripts({ items }: { items: Transcript[] }) {
           ])}
         >
           <span>
-            {item.speaker === "caller" ? "発信者" : "AI"}{" "}
+            {item.speaker === "caller"
+              ? "発信者"
+              : item.speaker === "operator"
+                ? "担当者"
+                : "AI"}{" "}
             <time>{localDate(item.at)}</time>
           </span>
           <p>{item.text}</p>
@@ -742,7 +758,15 @@ function Editor({
     setSaving(true);
     setError("");
     try {
-      await onSave(draft);
+      await onSave({
+        ...draft,
+        departments: draft.departments.map((department) => ({
+          ...department,
+          operators: department.operators
+            ?.map((id) => id.trim())
+            .filter(Boolean),
+        })),
+      });
     } catch (failure) {
       setError(
         axios.isAxiosError(failure)
@@ -826,12 +850,36 @@ function Editor({
                       type="tel"
                       value={dep.number}
                       placeholder="+81312345678"
-                      required={dep.enabled}
+                      required={dep.enabled && !dep.webReception}
+                      disabled={Boolean(dep.webReception)}
                       onChange={(e) =>
                         update(dep.id, { number: e.target.value })
                       }
                     />
                   </label>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={dep.webReception ?? false}
+                      onChange={(e) =>
+                        update(dep.id, { webReception: e.target.checked })
+                      }
+                    />
+                    Web 受電
+                  </label>
+                  {dep.webReception && (
+                    <label className="full">
+                      受電担当者の登録用 ID（1行につき1人）
+                      <textarea
+                        value={dep.operators?.join("\n") ?? ""}
+                        onChange={(e) =>
+                          update(dep.id, {
+                            operators: e.target.value.split("\n"),
+                          })
+                        }
+                      />
+                    </label>
+                  )}
                   <label className="full">
                     担当する業務
                     <textarea
@@ -995,7 +1043,7 @@ function Editor({
                     checked={draft.record}
                     onChange={(e) => change("record", e.target.checked)}
                   />
-                  AI応答区間を録音する
+                  AI と担当者の応答を録音する
                 </label>
                 <label>
                   保存期間（日）

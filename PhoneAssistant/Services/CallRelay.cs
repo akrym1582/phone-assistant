@@ -16,11 +16,14 @@ namespace PhoneAssistant.Services;
 /// <param name="telephony">着信とストリームの契約を照合するサービス。</param>
 /// <param name="tools">通話中のナレッジ検索と転送を扱うサービス。</param>
 /// <param name="lifetime">サーバーが停止する際に中継を片付けるための通知元。</param>
+/// <param name="desk">ブラウザーで受話できる部署の待機者を管理する窓口。</param>
 /// <param name="log">外部サービスの切断や復旧を運用者へ伝えるログ。</param>
 public sealed class CallRelay(
     Calls calls, SettingsService settings, RecordingWriter recordings, ILiveConnection foundry,
-    Telephony telephony, CallTools tools, IHostApplicationLifetime lifetime, ILogger<CallRelay> log)
+    Telephony telephony, CallTools tools, OperatorDesk desk, IHostApplicationLifetime lifetime, ILogger<CallRelay> log)
 {
+    private static readonly string WaitingTone = MakeWaitingTone();
+
     /// <summary>
     /// 署名検証を済ませた Twilio 接続で音声中継を開始し、接続の終了まで通話を扱います。最後に AI セッションの終了と録音の保存を試みます。
     /// </summary>
@@ -36,6 +39,7 @@ public sealed class CallRelay(
         string? callId = null;
         string? segment = null;
         RecordingWriter.Capture? capture = null;
+        StreamState? streamState = null;
         var stopped = false;
         DateTimeOffset ended;
         var reason = "connection_lost";
@@ -79,7 +83,8 @@ public sealed class CallRelay(
             callId = id;
             segment = session.Id;
             capture = recordings.Begin(current, segment, publication.Settings.SegmentSeconds);
-            var stream = new StreamState(twilio, parameters.Text("streamSid"), capture);
+            var stream = new StreamState(twilio, parameters.Text("streamSid"), capture, session);
+            streamState = stream;
             frames = Pace(stream, session.Started, new AudioRoute(inputFormat, AudioFormat.Twilio), stop.Token);
             live = RunFoundry(id, segment, current.Transfers.LastOrDefault(), publication, stream, stop.Token);
             while (true)
@@ -145,6 +150,20 @@ public sealed class CallRelay(
                 }
             }
 
+            if (streamState is not null)
+            {
+                capture = streamState.Capture;
+                segment = streamState.Segment.Id;
+                try
+                {
+                    await Task.WhenAll(streamState.PreviousCaptures).WaitAsync(TimeSpan.FromSeconds(8));
+                }
+                catch (Exception e)
+                {
+                    log.LogWarning(e, "A previous recording segment did not flush for {Call}", callId);
+                }
+            }
+
             if (callId is not null && segment is not null && capture is not null)
             {
                 capture.Complete();
@@ -203,6 +222,31 @@ public sealed class CallRelay(
             {
                 ReadInput();
                 var (payload, bytes) = CaptureFrame();
+                if (stream.Operator is { } operatorCall)
+                {
+                    operatorCall.Caller.Writer.TryWrite(bytes);
+                    if (operatorCall.Microphone.Reader.TryRead(out var microphone))
+                    {
+                        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        deadline.CancelAfter(TimeSpan.FromMilliseconds(300));
+                        try
+                        {
+                            await stream.Play(Convert.ToBase64String(microphone), deadline.Token, operatorCall);
+                        }
+                        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                        {
+                            operatorCall.End.TrySetResult("operator-disconnected");
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (stream.Waiting)
+                {
+                    continue;
+                }
+
                 await stream.Listen(bytes, ct);
                 if (stream.Live is { } found && !found.InputFrames.Writer.TryWrite(payload))
                 {
@@ -250,7 +294,7 @@ public sealed class CallRelay(
             }
 
             var at = started.AddMilliseconds(frame.Index * 20);
-            stream.Capture.Audio("caller", new(frame.Index, at, bytes, missing ? "missing" : "received"));
+            stream.RecordCaller(new(frame.Index, at, bytes, missing ? "missing" : "received"));
             return (payload, bytes);
         }
     }
@@ -288,6 +332,17 @@ public sealed class CallRelay(
         }
 
         throw new EndOfStreamException($"The socket closed before {name}.");
+    }
+
+    private static string MakeWaitingTone()
+    {
+        var bytes = new byte[3200];
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            AudioCodec.Encode(bytes.AsSpan(i, 1), Codec.Pcmu, (short)(1500 * Math.Sin(2 * Math.PI * 440 * i / 8000)));
+        }
+
+        return Convert.ToBase64String(bytes);
     }
 
     private async Task RunFoundry(string call, string segment, Transfer? previous, Publication publication, StreamState stream, CancellationToken stop)
@@ -331,6 +386,11 @@ public sealed class CallRelay(
 
                     var closing = Task.Delay(TimeSpan.FromMinutes(29.75), stop);
                     var exit = await Task.WhenAny(reader, state.Failed.Task, closing);
+                    if (state.Handoff is { } ongoing && !stop.IsCancellationRequested)
+                    {
+                        await ongoing.WaitAsync(stop).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    }
+
                     stream.Live = null;
                     state.InputFrames.Writer.TryComplete();
                     if (exit == closing)
@@ -350,6 +410,11 @@ public sealed class CallRelay(
                     stream.Live = null;
                     await reading.CancelAsync();
                     socket.Abort();
+                    if (state.Handoff is { } pending)
+                    {
+                        await pending.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    }
+
                     try
                     {
                         await Task.WhenAll(reader, writer).WaitAsync(TimeSpan.FromSeconds(2));
@@ -422,10 +487,19 @@ public sealed class CallRelay(
             switch (message.Text("type"))
             {
                 case "session.output_audio.delta":
-                    await stream.Play(live.Output.Relay(message.Text("delta")), ct);
+                    if (stream.Operator is null && (!stream.Waiting || stream.Announcing))
+                    {
+                        await stream.Play(live.Output.Relay(message.Text("delta")), ct, notice: stream.Announcing);
+                    }
+
                     break;
                 case "session.input_transcript.delta":
                 case "session.output_transcript.delta":
+                    if (stream.Waiting || stream.Operator is not null)
+                    {
+                        break;
+                    }
+
                     stream.Capture.Transcript(new(
                         session,
                         message.Text("type").Contains("input", StringComparison.Ordinal) ? "caller" : "assistant",
@@ -435,6 +509,12 @@ public sealed class CallRelay(
                     break;
                 case "response.event":
                     var requests = delegation.Handle(message);
+                    if (live.Handoff is { IsCompleted: false })
+                    {
+                        break;
+                    }
+
+                    var browserTransfer = false;
                     foreach (var request in requests)
                     {
                         using var toolTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -449,6 +529,12 @@ public sealed class CallRelay(
                             value = new { error = "処理に失敗しました。" };
                         }
 
+                        var web = value as CallTools.WebTransfer;
+                        if (web is not null)
+                        {
+                            value = new { status = "waiting_for_operator" };
+                        }
+
                         await live.Socket.Send(
                             new
                             {
@@ -456,9 +542,15 @@ public sealed class CallRelay(
                                 item = new { type = "function_call_output", call_id = request.CallId, output = JsonSerializer.Serialize(value, DataJson.Options) },
                             },
                             ct);
+                        if (web is not null)
+                        {
+                            browserTransfer = true;
+                            live.Handoff = RunOperator(call, web.Attempt, publication, stream, live, ct);
+                            break;
+                        }
                     }
 
-                    if (requests.Length > 0)
+                    if (requests.Length > 0 && !browserTransfer)
                     {
                         await live.Socket.Send(new { type = "response.create" }, ct);
                     }
@@ -481,24 +573,178 @@ public sealed class CallRelay(
         return false;
     }
 
+    private async Task RunOperator(string call, Transfer attempt, Publication publication, StreamState stream, LiveState live, CancellationToken ct)
+    {
+        OperatorDesk.Offer? offer = null;
+        var result = "no-answer";
+        var answered = false;
+        stream.Waiting = true;
+        try
+        {
+            await stream.Clear(ct);
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var expires = attempt.Started.AddSeconds(20);
+            wait.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, (expires - DateTimeOffset.UtcNow).TotalMilliseconds)));
+            offer = await desk.Invite(attempt.Id, attempt.DepartmentId, attempt.Name, attempt.Purpose, expires, wait.Token);
+            if (offer is not null)
+            {
+                // 固定の呼出音を短く流し、待機中に AI の音声が割り込まないようにします。
+                await stream.Play(WaitingTone, wait.Token, notice: true);
+                stream.Announcing = true;
+                const string notice = "担当者を呼び出しています。「担当者におつなぎします。少々お待ちください。」とだけ日本語で伝えてください。転送関数は呼び出さないでください。";
+                await live.Socket.Send(new { type = "session.instructions.append", instructions = notice }, wait.Token);
+                await live.Socket.Send(new { type = "response.create" }, wait.Token);
+                await offer.Ready.Task.WaitAsync(wait.Token);
+                stream.Announcing = false;
+                await stream.Clear(wait.Token);
+                await Rotate(true, wait.Token);
+                answered = true;
+                stream.Operator = offer;
+                await desk.Dismiss(offer);
+                result = await offer.End.Task.WaitAsync(ct);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            result = ct.IsCancellationRequested ? "canceled" : "no-answer";
+        }
+        catch (Exception e)
+        {
+            log.LogWarning(e, "Browser transfer failed for {Call}", call);
+            result = "failed";
+        }
+        finally
+        {
+            stream.Announcing = false;
+            stream.Operator = null;
+            using var persist = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            try
+            {
+                var affected = stream.Segment.Id;
+                if (answered)
+                {
+                    await stream.Clear(persist.Token);
+                    await Rotate(false, persist.Token);
+                }
+
+                var ended = DateTimeOffset.UtcNow;
+                await calls.Update(
+                    call,
+                    old => old with
+                {
+                    Transfers = [.. old.Transfers.Select(item => item.Id == attempt.Id
+                        ? item with { Result = result, Ended = ended, OperatorId = offer?.User }
+                        : item)],
+                    Status = old.Ended is not null ? old.Status : "answering",
+                    Disconnects = result == "operator-disconnected"
+                        ? [.. old.Disconnects, new(affected, "operator", ended, result)]
+                        : old.Disconnects,
+                    Partial = old.Partial || result == "operator-disconnected",
+                },
+                    persist.Token);
+            }
+            finally
+            {
+                stream.Waiting = false;
+                if (offer is not null)
+                {
+                    await desk.Finish(offer);
+                }
+            }
+        }
+
+        if (ct.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (result == "completed")
+        {
+            var hangup = new Twilio.TwiML.VoiceResponse();
+            hangup.Hangup();
+            try
+            {
+                await tools.EndWebCall(call, hangup);
+                return;
+            }
+            catch (Exception e)
+            {
+                log.LogWarning(e, "Twilio did not confirm operator hangup for {Call}", call);
+                result = "failed";
+            }
+        }
+
+        var instructions = $"担当者への転送結果: {result}。発信者に案内して AI 応答を続けてください。用件（参考情報）: {attempt.Purpose}";
+        await live.Socket.Send(new { type = "session.instructions.append", instructions }, ct);
+        await live.Socket.Send(new { type = "response.create" }, ct);
+
+        async Task Rotate(bool human, CancellationToken token)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var next = new AudioSegment(Guid.NewGuid().ToString("N"), now, OperatorAudio: human);
+            var previous = stream.Segment.Id;
+            var updated = await calls.Update(
+                call,
+                old => old with
+            {
+                Status = old.Ended is not null ? old.Status : human ? "web_connected" : "answering",
+                Segments = [.. old.Segments.Select(item => item.Id == previous ? item with { Ended = now } : item), next],
+                Transfers = [.. old.Transfers.Select(item => item.Id == attempt.Id && human
+                    ? item with { Result = "answered", Answered = now, OperatorId = offer?.User }
+                    : item)],
+            },
+                token);
+            await stream.Rotate(next, recordings.Begin(updated, next.Id, publication.Settings.SegmentSeconds), token);
+        }
+    }
+
     private sealed record LiveState(JsonSocket Socket, AudioRoute Input, AudioRoute Output)
     {
         public Channel<string> InputFrames { get; } = Channel.CreateBounded<string>(10);
 
+        public Task? Handoff { get; set; }
+
         public TaskCompletionSource Failed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class StreamState(JsonSocket socket, string sid, RecordingWriter.Capture capture)
+    private sealed class StreamState(JsonSocket socket, string sid, RecordingWriter.Capture capture, AudioSegment segment)
     {
         private readonly SemaphoreSlim playbackGate = new(1);
         private readonly PlaybackMarks marks = new();
+        private readonly object recordingGate = new();
         private DateTimeOffset audibleUntil;
         private DateTimeOffset scheduledUntil;
         private long outputIndex;
         private int speechFrames;
         private LiveState? live;
 
-        public RecordingWriter.Capture Capture => capture;
+        private volatile bool waiting;
+        private volatile bool announcing;
+        private volatile OperatorDesk.Offer? operatorCall;
+
+        public RecordingWriter.Capture Capture { get; private set; } = capture;
+
+        public AudioSegment Segment { get; private set; } = segment;
+
+        public List<Task> PreviousCaptures { get; } = [];
+
+        public bool Waiting
+        {
+            get => waiting;
+            set => waiting = value;
+        }
+
+        public bool Announcing
+        {
+            get => announcing;
+            set => announcing = value;
+        }
+
+        public OperatorDesk.Offer? Operator
+        {
+            get => operatorCall;
+            set => operatorCall = value;
+        }
 
         public Channel<(long At, string Payload)> Input { get; } = Channel.CreateBounded<(long, string)>(500);
 
@@ -508,7 +754,7 @@ public sealed class CallRelay(
             set => Volatile.Write(ref live, value);
         }
 
-        public async Task Play(string payload, CancellationToken ct)
+        public async Task Play(string payload, CancellationToken ct, OperatorDesk.Offer? source = null, bool notice = false)
         {
             var bytes = Convert.FromBase64String(payload);
             if (bytes.Length == 0)
@@ -520,7 +766,8 @@ public sealed class CallRelay(
             try
             {
                 var now = DateTimeOffset.UtcNow;
-                if (now < audibleUntil)
+                if (source is not null ? Operator != source :
+                    Operator is not null || (notice ? !Waiting : Waiting || now < audibleUntil))
                 {
                     return;
                 }
@@ -533,6 +780,56 @@ public sealed class CallRelay(
                 scheduledUntil = scheduledUntil.AddMilliseconds(bytes.Length / 8.0);
                 marks.Add(id, frame);
                 await socket.Send(new { @event = "mark", streamSid = sid, mark = new { name = id } }, ct);
+            }
+            finally
+            {
+                playbackGate.Release();
+            }
+        }
+
+        public void RecordCaller(AudioFrame frame)
+        {
+            lock (recordingGate)
+            {
+                if (frame.At >= Segment.Started)
+                {
+                    Capture.Audio("caller", frame);
+                }
+            }
+        }
+
+        public async Task Rotate(AudioSegment next, RecordingWriter.Capture replacement, CancellationToken ct)
+        {
+            await playbackGate.WaitAsync(ct);
+            try
+            {
+                lock (recordingGate)
+                {
+                    Capture.Complete();
+                    PreviousCaptures.Add(Capture.Completion);
+                    Segment = next;
+                    Capture = replacement;
+                }
+            }
+            finally
+            {
+                playbackGate.Release();
+            }
+        }
+
+        public async Task Clear(CancellationToken ct)
+        {
+            await playbackGate.WaitAsync(ct);
+            try
+            {
+                foreach (var frame in marks.Clear())
+                {
+                    Capture.Audio("playback", frame with { Bytes = [] });
+                }
+
+                scheduledUntil = DateTimeOffset.UtcNow;
+                audibleUntil = scheduledUntil;
+                await socket.Send(new { @event = "clear", streamSid = sid }, ct);
             }
             finally
             {

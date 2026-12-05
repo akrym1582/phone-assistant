@@ -143,7 +143,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                 foreach (var frame in assistant.Values.OrderBy(f => f.At))
                 {
                     var state = states.GetValueOrDefault(frame.Index)?.State ?? frame.State;
-                    AppendRange(ranges, frame.At, frame.At.AddMilliseconds(frame.Bytes.Length / 8.0), state, "assistant");
+                    AppendRange(ranges, frame.At, frame.At.AddMilliseconds(frame.Bytes.Length / 8.0), state, segment.OperatorAudio ? "operator" : "assistant");
                 }
 
                 await audio.Put(
@@ -167,7 +167,10 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                         ? segment with { Available = true, PlaybackRevision = revision }
                         : segment with { Available = false, PlaybackRevision = null })],
                     RecordingReady = true,
-                    Transcripts = transcripts.Count > 0 ? RecordingWriter.Merge([], [.. transcripts.OrderBy(t => t.At)]) : old.Transcripts,
+                    Transcripts = transcripts.Count > 0
+                        ? RecordingWriter.Merge([], [.. transcripts.Concat(old.Transcripts.Where(t => old.Segments.Any(segment =>
+                            segment.OperatorAudio && segment.TranscriptionStatus == "completed" && segment.Id == t.Segment))).OrderBy(t => t.At)])
+                        : old.Transcripts,
                 },
                 ct);
         }

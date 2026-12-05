@@ -113,6 +113,12 @@ public sealed class CallTools(Calls calls, Telephony telephony, ITwilioUpdates u
         },
             ct);
 
+    /// <summary>担当者が終了した着信を、既存の Twilio 通話更新経由で切断します。</summary>
+    /// <param name="call">切断する元の着信の CallSid。</param>
+    /// <param name="response">通話終了の TwiML。</param>
+    /// <returns>Twilio の通話更新が終了するまでのタスク。</returns>
+    internal Task EndWebCall(string call, Twilio.TwiML.VoiceResponse response) => updates.Update(call, response);
+
     private async Task<object> Transfer(string call, Publication publication, FunctionRequest request, JsonElement fields, CancellationToken ct)
     {
         var departmentId = fields.Text("departmentId");
@@ -149,6 +155,11 @@ public sealed class CallTools(Calls calls, Telephony telephony, ITwilioUpdates u
             return new { status = "duplicate_or_unavailable" };
         }
 
+        if (department.WebReception)
+        {
+            return new WebTransfer(reservation);
+        }
+
         try
         {
             await updates.Update(call, telephony.Dial(call, reservation));
@@ -171,4 +182,8 @@ public sealed class CallTools(Calls calls, Telephony telephony, ITwilioUpdates u
             return new { error = "転送の接続結果を確認しています。" };
         }
     }
+
+    /// <summary>電話発信の代わりに現在の音声中継で引き継ぐ転送試行です。</summary>
+    /// <param name="Attempt">担当者の応答を記録する履歴上の転送試行。</param>
+    internal sealed record WebTransfer(Transfer Attempt);
 }

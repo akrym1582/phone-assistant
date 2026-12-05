@@ -9,4 +9,6 @@ namespace PhoneAssistant.Models;
 /// <param name="Examples">どのような用件を受け付けるかを示す具体例。</param>
 /// <param name="Number">転送先の E.164 形式の番号。</param>
 /// <param name="Enabled">通話中にこの部署を候補として提示できるかどうか。</param>
-public sealed record Department(string Id, string Name, string Description, string[] Examples, string Number, bool Enabled);
+/// <param name="WebReception">有効にすると電話番号の代わりにブラウザーの待機者へ通知します。</param>
+/// <param name="Operators">待機を許可する担当者のテナント ID とユーザー ID の組。</param>
+public sealed record Department(string Id, string Name, string Description, string[] Examples, string Number, bool Enabled, bool WebReception = false, string[]? Operators = null);

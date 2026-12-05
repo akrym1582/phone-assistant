@@ -9,10 +9,13 @@ export default defineConfig({
   server: {
     port: Number(process.env.PHONE_VITE_PORT ?? 5173),
     strictPort: true,
-    proxy: Object.fromEntries(
-      ["/api", "/auth", "/signin-oidc", "/signout-callback-oidc"].map(
-        (path) => [path, backend],
+    proxy: {
+      "/operator": { target: backend, ws: true },
+      ...Object.fromEntries(
+        ["/api", "/auth", "/signin-oidc", "/signout-callback-oidc"].map(
+          (path) => [path, backend],
+        ),
       ),
-    ),
+    },
   },
 });

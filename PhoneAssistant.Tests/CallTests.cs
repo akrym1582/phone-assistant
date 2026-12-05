@@ -517,6 +517,147 @@ public sealed class CallTests
         }
     }
 
+    /// <summary>
+    /// 同じ着信に二人が応答した場合に一人だけが音声を受け、切断後に AI と録音を続けられることを検証します。
+    /// </summary>
+    /// <returns>模擬電話とブラウザーを同じ着信に接続して検証するタスク。</returns>
+    [Fact]
+    public async Task BrowserTransferAcceptsOneOperatorAndReturnsToAiOnDisconnect()
+    {
+        const string tenant = "00000000-0000-0000-0000-000000000001";
+        const string first = "00000000-0000-0000-0000-000000000002";
+        const string second = "00000000-0000-0000-0000-000000000003";
+        using var app = new PhoneFactory();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = timeout.Token;
+        var settings = app.Services.GetRequiredService<SettingsService>();
+        var input = Publication.Initial.Settings with
+        {
+            Departments = [new("sales", "営業", "見積もり対応", ["見積もり"], string.Empty, true, true, [$"{tenant}/{first}", $"{tenant}/{second}"])],
+        };
+        var publication = await settings.Publish(input, "initial", ct);
+        using var a = await OpenHub(first);
+        using var b = await OpenHub(second);
+        await SendText(a, """{"type":1,"invocationId":"ready","target":"SetWaiting","arguments":[true]}""" + '\u001e', ct);
+        await SendText(b, """{"type":1,"invocationId":"ready","target":"SetWaiting","arguments":[true]}""" + '\u001e', ct);
+        Assert.Equal("sales", (await ReadHub(a, "invocationId", "ready")).GetProperty("result")[0].GetString());
+        Assert.Equal("sales", (await ReadHub(b, "invocationId", "ready")).GetProperty("result")[0].GetString());
+
+        var calls = app.Services.GetRequiredService<Calls>();
+        await calls.Start(Id, "+819012345678", publication, ct);
+        using var twilio = await OpenMedia(app, app.Services.GetRequiredService<Telephony>().StreamToken(Id), ct);
+        var foundry = await StartFoundry(app, ct);
+        await Delegate("list", "list_departments", """{"purpose":"見積もり"}""");
+        await Delegate("transfer", "request_transfer", """{"departmentId":"sales","confirmed":true,"purpose":"見積もり"}""");
+        Assert.Contains("少々お待ちください", (await foundry.Receive("session.instructions.append", ct)).Text("instructions"));
+        var invite = (await ReadHub(a, "target", "Incoming")).GetProperty("arguments")[0].Text("id");
+        Assert.Equal(invite, (await ReadHub(b, "target", "Incoming")).GetProperty("arguments")[0].Text("id"));
+
+        var invocation = JsonSerializer.Serialize(new { type = 1, invocationId = "answer", target = "Accept", arguments = new[] { invite } }) + '\u001e';
+        await Task.WhenAll(SendText(a, invocation, ct), SendText(b, invocation, ct));
+        var answerA = (await ReadHub(a, "invocationId", "answer")).GetProperty("result");
+        var answerB = (await ReadHub(b, "invocationId", "answer")).GetProperty("result");
+        Assert.NotEqual(answerA.ValueKind, answerB.ValueKind);
+        var winner = answerA.ValueKind == JsonValueKind.String ? first : second;
+        var ticket = (answerA.ValueKind == JsonValueKind.String ? answerA : answerB).GetString();
+        Assert.NotNull(ticket);
+
+        using var browser = await OpenBrowser(winner, "/operator/audio/" + invite);
+        await SendText(browser, ticket, ct);
+        var frame = new byte[320];
+        Assert.Equal(320, (await browser.ReceiveAsync(frame.AsMemory(), ct)).Count);
+
+        using (var replay = await OpenBrowser(winner, "/operator/audio/" + invite))
+        {
+            await SendText(replay, ticket, ct);
+            var denied = await replay.ReceiveAsync(new ArraySegment<byte>(frame), ct);
+            Assert.Equal(WebSocketCloseStatus.PolicyViolation, denied.CloseStatus);
+        }
+
+        Array.Fill(frame, (byte)0x24);
+        await browser.SendAsync(frame.AsMemory(), WebSocketMessageType.Binary, true, ct);
+        string? output = null;
+        while (output?.Length != 216)
+        {
+            var message = (await twilio.Receive(ct))!.Value;
+            if (message.Text("event") == "media")
+            {
+                output = message.GetProperty("media").Text("payload");
+            }
+        }
+
+        Assert.Equal(160, Convert.FromBase64String(output).Length);
+        await browser.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "disconnect", ct);
+        Assert.Contains("operator-disconnected", (await foundry.Receive("session.instructions.append", ct)).Text("instructions"));
+        var record = (await calls.Get(Id, ct))!;
+        Assert.Equal("answering", record.Status);
+        var transfer = Assert.Single(record.Transfers);
+        Assert.Equal($"{tenant}/{winner}", transfer.OperatorId);
+        Assert.Equal("operator-disconnected", transfer.Result);
+        var segment = Assert.Single(record.Segments, segment => segment.OperatorAudio && segment.Ended is not null);
+        await twilio.Send(new { @event = "stop" }, ct);
+        _ = await foundry.Receive("session.close", ct);
+        await foundry.Send(new { type = "session.closed" }, ct);
+        while (await twilio.Receive(ct) is not null)
+        {
+            // 人の音声フレームの後続マークとクリアを読み切ってから終了を確認します。
+        }
+
+        await app.Services.GetRequiredService<RecordingRecovery>().Recover(Id, ct);
+        var restored = Assert.Single((await calls.Get(Id, ct))!.Segments, item => item.Id == segment.Id);
+        Assert.True(restored.Available);
+        var wav = await app.Services.GetRequiredService<IAudioStore>().Get(restored.PlaybackKey(Id), ct);
+        Assert.NotNull(wav);
+        Assert.True(wav.Length > 44);
+
+        async Task<WebSocket> OpenHub(string user)
+        {
+            var wire = await OpenBrowser(user, "/operator/hub");
+            await SendText(wire, """{"protocol":"json","version":1}""" + '\u001e', ct);
+            return wire;
+        }
+
+        Task<WebSocket> OpenBrowser(string user, string path)
+        {
+            var client = app.Server.CreateWebSocketClient();
+            client.ConfigureRequest = request =>
+            {
+                request.Headers["Origin"] = "http://localhost";
+                request.Headers["X-Test-Role"] = "Phone.Viewer";
+                request.Headers["X-Test-User"] = user;
+            };
+            return client.ConnectAsync(new Uri("ws://localhost" + path), ct);
+        }
+
+        async Task<JsonElement> ReadHub(WebSocket wire, string field, string value)
+        {
+            var buffer = new byte[4096];
+            while (true)
+            {
+                var message = await wire.ReceiveAsync(buffer.AsMemory(), ct);
+                Assert.Equal(WebSocketMessageType.Text, message.MessageType);
+                foreach (var json in Encoding.UTF8.GetString(buffer, 0, message.Count).Split('\u001e', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var item = Element(json);
+                    if (item.Text(field) == value)
+                    {
+                        return item;
+                    }
+                }
+            }
+        }
+
+        async Task Delegate(string id, string name, string arguments)
+        {
+            var item = new { type = "function_call", status = "completed", name, call_id = id, arguments };
+            await foundry.Send(new { type = "response.event", delegation_id = id, @event = new { type = "response.output_item.done", item } }, ct);
+            await foundry.Send(new { type = "response.event", delegation_id = id, @event = new { type = "response.completed" } }, ct);
+        }
+    }
+
+    private static Task SendText(WebSocket socket, string text, CancellationToken ct) =>
+        socket.SendAsync(Encoding.UTF8.GetBytes(text).AsMemory(), WebSocketMessageType.Text, true, ct).AsTask();
+
     private static async Task<JsonSocket> OpenMedia(PhoneFactory app, string token, CancellationToken ct)
     {
         var client = app.Server.CreateWebSocketClient();
@@ -666,7 +807,13 @@ public sealed class CallTests
             return Task.FromResult(role.Length == 0 ? AuthenticateResult.NoResult()
                 : AuthenticateResult.Success(new(
                     new ClaimsPrincipal(new ClaimsIdentity(
-                    [new(ClaimTypes.Role, role), new(ClaimTypes.Name, "Tester")], "Test")),
+                        [
+                            new(ClaimTypes.Role, role),
+                            new(ClaimTypes.Name, "Tester"),
+                            new("tid", "00000000-0000-0000-0000-000000000001"),
+                            new("oid", Request.Headers["X-Test-User"].ToString()),
+                        ],
+                        "Test")),
                     "Test")));
         }
     }

@@ -201,10 +201,12 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
         _ = TimeZoneInfo.FindSystemTimeZoneById(settings.Hours.TimeZone);
         if (settings.Departments is null || settings.Departments.Any(d => d is null || string.IsNullOrWhiteSpace(d.Id) ||
             d.Id.Length > 80 || string.IsNullOrWhiteSpace(d.Name) || string.IsNullOrWhiteSpace(d.Description) || d.Examples is null ||
-            (d.Enabled && (d.Number is null || !Regex.IsMatch(d.Number, @"^\+[1-9][0-9]{7,14}$")))) ||
+            (d.Enabled && !d.WebReception && (d.Number is null || !Regex.IsMatch(d.Number, @"^\+[1-9][0-9]{7,14}$"))) ||
+            (d.Operators?.Any(id => id is null || !Regex.IsMatch(id, @"^[0-9a-fA-F-]{36}/[0-9a-fA-F-]{36}$") ||
+                !Guid.TryParse(id[..36], out _) || !Guid.TryParse(id[37..], out _)) ?? false)) ||
             settings.Departments.Select(d => d.Id).Distinct().Count() != settings.Departments.Length)
         {
-            throw new FormatException("部署ID、名称、業務説明、有効な部署の E.164 転送先を確認してください。");
+            throw new FormatException("部署 ID、名称、業務説明、電話転送先の E.164 番号、受電担当者の登録用 ID を確認してください。");
         }
     }
 

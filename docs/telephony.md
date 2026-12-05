@@ -41,4 +41,4 @@
 
 アプリは `response.output_item.done` で受け取った関数呼び出しを、その委任の `response.completed` が届くまで保留します。失敗、未完了、キャンセルで終わった委任は破棄します。実行結果は `response.item.create` の `function_call_output` として返し、`response.create` で続行します。
 
-転送前に CallSid、委任 ID、関数呼び出し ID、転送試行 ID を履歴に保存し、同じ要求や進行中の転送があれば重ねて発信しません。転送先は Twilio の `<Dial>` で20秒間呼び出します。部署が応答したら接続時刻を記録し、その後は転送結果と終了時刻を残します。話中、無応答、失敗、キャンセルのコールバックで元の電話がつながっている場合は、案内を流して AI に復帰し、直前の用件と転送結果を引き継ぎます。通話更新の結果が不明な場合は `uncertain` として保存し、コールバックで結果を確定します。 [転送と委任の実装](../PhoneAssistant/Services/CallTools.cs) · [Twilio の Dial 仕様](https://www.twilio.com/docs/voice/twiml/dial)
+転送前に CallSid、委任 ID、関数呼び出し ID、転送試行 ID を履歴に保存し、同じ要求や進行中の転送があれば重ねて発信しません。電話番号への転送先は Twilio の `<Dial>` で20秒間呼び出します。ブラウザーへの転送では、同じ着信を維持して対象部署の待機者に通知します。 [ブラウザー受電](web-operator.md)部署が応答したら接続時刻を記録し、その後は転送結果と終了時刻を残します。話中、無応答、失敗、キャンセルのコールバックで元の電話がつながっている場合は、案内を流して AI に復帰し、直前の用件と転送結果を引き継ぎます。通話更新の結果が不明な場合は `uncertain` として保存し、コールバックで結果を確定します。 [転送と委任の実装](../PhoneAssistant/Services/CallTools.cs) · [Twilio の Dial 仕様](https://www.twilio.com/docs/voice/twiml/dial)

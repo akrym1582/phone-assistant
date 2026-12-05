@@ -6,7 +6,7 @@
 
 一件の元の着信につき、CallSid、発信元、開始・終了時刻、通話状態、着信時の設定とナレッジの版を保存します。その履歴に、録音区間、AI セッション、利用したナレッジ ID、話者別の文字起こし、転送試行と結果、切断箇所・理由を記録します。通常終了した Foundry セッションでは、取得できた最終使用量も保存します。
 
-音声の記録範囲は **AI が応答するために Twilio の音声ストリームを開いている間**です。着信時の事前案内と、部署に転送がつながった後の会話は記録範囲外です。録音の設定を無効にすると、この区間の音声は保存されません。Foundry の文字起こしは引き続き履歴に保存されるため、文字起こしの保管も含めて社内の運用方針を確認してください。 [着信処理](../PhoneAssistant/Controllers/TwilioController.cs) · [通話履歴の項目](../PhoneAssistant/Models/CallRecord.cs) · [録音の書き込み処理](../PhoneAssistant/Services/RecordingWriter.cs)
+音声の記録範囲は **Twilio の音声ストリームを開いている AI 応答とブラウザー受電の区間**です。着信時の事前案内と、電話番号に転送した後の会話は記録範囲外です。録音の設定を無効にすると、この区間の音声は保存されません。Foundry の文字起こしは引き続き履歴に保存されるため、文字起こしの保管も含めて社内の運用方針を確認してください。 [着信処理](../PhoneAssistant/Controllers/TwilioController.cs) · [通話履歴の項目](../PhoneAssistant/Models/CallRecord.cs) · [録音の書き込み処理](../PhoneAssistant/Services/RecordingWriter.cs)
 
 ## 保存内容と再生確認
 
@@ -17,7 +17,7 @@
 | AI の再生確認 | Twilio の `mark` で再生を確認した区間と、割り込みの `clear` により再生未確認となった区間を区別します。                      |
 | 文字起こし    | Foundry の発信者・AI の文字起こしの差分を時刻付きで保存します。同じセッション・話者の近接する断片を画面表示用に結合します。 |
 
-音声中継と保存は別の処理で実行します。音声は時刻・連番を持つチャンクに分け、既定では1秒ごとに保存します。復元ファイルは録音区間ごとに生成し、8 kHz ステレオ WAV の左が発信者、右が AI です。WAV には送信済みの AI 音声が含まれるため、実際の再生結果を見るときは管理画面の「保存範囲と再生確認」と照合します。一つのマーク内で発信者が聞いた長さまでは確定できません。 [録音の復元](../PhoneAssistant/Services/RecordingRecovery.cs) · [Twilio の再生確認仕様](https://www.twilio.com/docs/voice/media-streams/websocket-messages)
+音声中継と保存は別の処理で実行します。音声は時刻・連番を持つチャンクに分け、既定では1秒ごとに保存します。復元ファイルは録音区間ごとに生成し、8 kHz ステレオ WAV の左が発信者、右が AI または担当者です。WAV には送信済みの AI 音声が含まれるため、実際の再生結果を見るときは管理画面の「保存範囲と再生確認」と照合します。一つのマーク内で発信者が聞いた長さまでは確定できません。 [録音の復元](../PhoneAssistant/Services/RecordingRecovery.cs) · [Twilio の再生確認仕様](https://www.twilio.com/docs/voice/media-streams/websocket-messages)
 
 ## 切断・再起動・期限切れ
 

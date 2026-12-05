@@ -14,6 +14,7 @@ var entraConfigured = options.EntraTenantId.Length > 0 && options.EntraClientId.
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<TokenCredential>(_ => builder.Environment.IsDevelopment() ? new DefaultAzureCredential() : new ManagedIdentityCredential());
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient("OperatorSpeech").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient("Twilio").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddControllers();
 builder.Services.AddOpenApi();
@@ -36,9 +37,12 @@ builder.Services.AddSingleton<SettingsService>();
 builder.Services.AddSingleton<Telephony>();
 builder.Services.AddSingleton<ITwilioUpdates>(sp => sp.GetRequiredService<Telephony>());
 builder.Services.AddSingleton<Calls>();
+builder.Services.AddSignalR();
+builder.Services.AddSingleton<OperatorDesk>();
 builder.Services.AddSingleton<RecordingWriter>();
 builder.Services.AddSingleton<RecordingRecovery>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RecordingRecovery>());
+builder.Services.AddHostedService<OperatorTranscription>();
 builder.Services.AddTransient<CallTools>();
 builder.Services.AddTransient<CallRelay>();
 if (builder.Environment.IsDevelopment() && options.LaunchVite)
@@ -100,6 +104,17 @@ builder.Services.AddAuthorizationBuilder()
 
 var app = builder.Build();
 app.UseWebSockets();
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.StartsWithSegments("/operator") &&
+        context.Request.Headers.ContainsKey("Origin") && !OperatorMedia.ValidOrigin(context.Request))
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return;
+    }
+
+    await next(context);
+});
 app.UseAuthentication();
 app.UseAuthorization();
 app.Use(async (context, next) =>
@@ -117,6 +132,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.MapControllers();
+OperatorMedia.Map(app);
 app.MapGet("/auth/sign-in", () => entraConfigured
     ? Results.Challenge(new() { RedirectUri = "/" }, ["Entra"])
     : Results.Problem("Entra ID のアプリ登録を設定してください。", statusCode: 503)).ExcludeFromDescription();

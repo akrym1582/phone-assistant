@@ -118,6 +118,12 @@ public sealed class PhoneOptions
     public string BlobContainer { get; set; } = "recordings";
 
     /// <summary>
+    /// Gets or sets the Speech resource endpoint for operator recordings.
+    /// </summary>
+    /// <remarks>担当者区間を終話後に文字起こしする Speech リソースの HTTPS URL。空の場合は文字起こしを通常の AI 区間に限定します。</remarks>
+    public string OperatorSpeechEndpoint { get; set; } = string.Empty;
+
+    /// <summary>
     /// Gets or sets the Microsoft Entra tenant identifier.
     /// </summary>
     /// <remarks>
