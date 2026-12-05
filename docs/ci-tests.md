@@ -25,7 +25,7 @@ dotnet test PhoneAssistant.slnx --filter 'Category!=Integration'
 | `PHONE_ASSISTANT_COSMOS_CA_FILE`            | Cosmos Emulator が提示する証明書を PEM 形式で保存したファイル。                                                  |
 | `PHONE_ASSISTANT_AZURITE_CONNECTION_STRING` | Azurite の接続文字列。既定ポートと開発用資格情報を使う場合は `UseDevelopmentStorage=true`。                      |
 
-証明書は手元で起動したエミュレーターから取得し、結合テストの HTTPS クライアントだけに信頼させます。GitHub Actions では、サービスの起動を待ってから環境変数を設定します。手元で CI と同じ Cosmos DB vNext Emulator と Azurite を既定のポートで起動した場合は、次のコマンドで接続できます。vNext Emulator では SDK が要求するキーにテスト用の値を使えます。
+証明書は手元で起動したエミュレーターから取得し、結合テストの HTTPS クライアントは、指定したループバック接続先で、取得した証明書とホスト名が一致する場合だけ接続します。GitHub Actions では、サービスの起動を待ってから環境変数を設定します。手元で CI と同じ Cosmos DB vNext Emulator と Azurite を既定のポートで起動した場合は、次のコマンドで接続できます。vNext Emulator では SDK が要求するキーにテスト用の値を使えます。
 
 ```sh
 export PHONE_ASSISTANT_COSMOS_CA_FILE="$(mktemp)"

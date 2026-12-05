@@ -1,4 +1,6 @@
 using System.Data.Common;
+using System.Net.Security;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Azure.Storage.Blobs;
 using Microsoft.Azure.Cosmos;
@@ -71,12 +73,12 @@ public sealed class StorageIntegrationTests
         }
 
         var blobService = CreateBlobService();
-        using var authority = X509Certificate2.CreateFromPem(File.ReadAllText(Required("PHONE_ASSISTANT_COSMOS_CA_FILE")));
+        using var emulatorCertificate = X509Certificate2.CreateFromPem(File.ReadAllText(Required("PHONE_ASSISTANT_COSMOS_CA_FILE")));
         using var cosmos = new CosmosClient(cosmosConnection, new CosmosClientOptions
         {
             ConnectionMode = ConnectionMode.Gateway,
             LimitToEndpoint = true,
-            HttpClientFactory = () => CreateGatewayClient(authority),
+            HttpClientFactory = () => CreateGatewayClient(cosmosUri, emulatorCertificate),
         });
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var ct = deadline.Token;
@@ -114,18 +116,20 @@ public sealed class StorageIntegrationTests
             : throw new InvalidOperationException("結合テストの Azurite 接続先にはループバック URL を指定してください。");
     }
 
-    private static HttpClient CreateGatewayClient(X509Certificate2 authority)
+    private static HttpClient CreateGatewayClient(Uri endpoint, X509Certificate2 emulatorCertificate)
     {
-        var policy = new X509ChainPolicy
-        {
-            TrustMode = X509ChainTrustMode.CustomRootTrust,
-            RevocationMode = X509RevocationMode.NoCheck,
-        };
-        policy.CustomTrustStore.Add(authority);
-        return new(new SocketsHttpHandler
+        var expectedHash = emulatorCertificate.GetCertHashString(HashAlgorithmName.SHA256);
+        return new(new HttpClientHandler
         {
             UseProxy = false,
-            SslOptions = new() { CertificateChainPolicy = policy },
+            AllowAutoRedirect = false,
+
+            // エミュレーターの自己署名証明書を、この接続先に限って指紋で照合します。
+            ServerCertificateCustomValidationCallback = (request, certificate, _, errors) =>
+                request.RequestUri is { IsLoopback: true } uri &&
+                Uri.Compare(uri, endpoint, UriComponents.SchemeAndServer, UriFormat.UriEscaped, StringComparison.OrdinalIgnoreCase) == 0 &&
+                (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None &&
+                certificate?.GetCertHashString(HashAlgorithmName.SHA256) == expectedHash,
         });
     }
 
