@@ -116,8 +116,12 @@ internal sealed class OperatorTranscription(
             .Select(phrase =>
             {
                 var at = segment.Started.AddMilliseconds(phrase.Integer("offsetMilliseconds"));
-                return new Transcript(segment.Id, phrase.Integer("channel") == 0 ? "caller" : "operator", at,
-                    at.AddMilliseconds(phrase.Integer("durationMilliseconds")), phrase.Text("text"));
+                return new Transcript(
+                    segment.Id,
+                    phrase.Integer("channel") == 0 ? "caller" : "operator",
+                    at,
+                    at.AddMilliseconds(phrase.Integer("durationMilliseconds")),
+                    phrase.Text("text"));
             })];
     }
 }
