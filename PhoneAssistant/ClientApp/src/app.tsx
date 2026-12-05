@@ -222,22 +222,37 @@ function Live() {
   const [selected, setSelected] = useState<string>();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    function refresh() {
-      void mutate();
+    type LiveChange = { id: string; call: CallRecord | null };
+    let pending: LiveChange[] | undefined;
+
+    function apply(calls: CallRecord[], change: LiveChange) {
+      const next = calls.filter((call) => call.id !== change.id);
+      return change.call
+        ? [change.call, ...next].sort((a, b) =>
+            b.started.localeCompare(a.started),
+          )
+        : next;
     }
+
+    function refresh() {
+      const changes: LiveChange[] = [];
+      pending = changes;
+      void mutate().then(() => {
+        if (pending !== changes) return;
+        pending = undefined;
+        if (changes.length > 0) {
+          void mutate((calls) => changes.reduce(apply, calls ?? []), false);
+        }
+      });
+    }
+
     function applyUpdate(event: MessageEvent<string>) {
-      const change = JSON.parse(event.data) as {
-        id: string;
-        call: CallRecord | null;
-      };
-      void mutate((calls) => {
-        const next = (calls ?? []).filter((call) => call.id !== change.id);
-        return change.call
-          ? [change.call, ...next].sort((a, b) =>
-              b.started.localeCompare(a.started),
-            )
-          : next;
-      }, false);
+      const change = JSON.parse(event.data) as LiveChange;
+      if (pending) {
+        pending.push(change);
+      } else {
+        void mutate((calls) => apply(calls ?? [], change), false);
+      }
     }
     const events = new EventSource("/api/live/events");
     events.onopen = () => setConnection("接続済み");
@@ -246,6 +261,7 @@ function Live() {
     events.addEventListener("update", applyUpdate);
     const clock = setInterval(() => setNow(Date.now()), 1000);
     return () => {
+      pending = undefined;
       clearInterval(clock);
       events.removeEventListener("reset", refresh);
       events.removeEventListener("update", applyUpdate);

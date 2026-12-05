@@ -70,7 +70,7 @@ public sealed class SettingsTests
     /// </summary>
     /// <returns>障害時に公開済みの設定を維持することを検証するテストのタスク。</returns>
     [Fact]
-    public async Task PublicationFailureAndConcurrentUpdatesKeepLastPublishedVersion()
+    public async Task PublicationFailureAndStaleUpdatesKeepLastPublishedVersion()
     {
         using var files = new TestFiles();
         var publisher = new TestPublisher();
@@ -90,6 +90,39 @@ public sealed class SettingsTests
     }
 
     /// <summary>
+    /// 同じ公開版を読み取った二つの編集が同時に進んでも、公開先の参照を更新できるのは片方だけであることを確認します。
+    /// </summary>
+    /// <returns>公開の競合と確定した設定を検証するタスク。</returns>
+    [Fact]
+    public async Task ConcurrentPublicationOfTheSameVersionAllowsExactlyOneWinner()
+    {
+        using var files = new TestFiles();
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = time.Token;
+        var publisher = new ConcurrentPublisher();
+        var service = new SettingsService(files.Repository, publisher);
+        var settings = Publication.Initial.Settings;
+        var one = PublishOrConflict(settings with { Notice = "第一案" });
+        var two = PublishOrConflict(settings with { Notice = "第二案" });
+        var winner = Assert.Single((await Task.WhenAll(one, two)).OfType<Publication>());
+        var current = await service.Current(ct);
+        Assert.Equal(winner.Id, current.Id);
+        Assert.Equal(winner.Settings.Notice, current.Settings.Notice);
+
+        async Task<Publication?> PublishOrConflict(SettingsInput candidate)
+        {
+            try
+            {
+                return await service.Publish(candidate, "initial", ct);
+            }
+            catch (PublicationConflict)
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
     /// 外部サービスへ接続せず、版の公開が成功する場合と失敗する場合を再現します。
     /// </summary>
     internal sealed class TestPublisher : IAgentPublisher
@@ -106,5 +139,23 @@ public sealed class SettingsTests
         public Task<string> Publish(Prompts prompts, CancellationToken ct) => Fail
             ? Task.FromException<string>(new HttpRequestException("Test failure"))
             : Task.FromResult("1");
+    }
+
+    private sealed class ConcurrentPublisher : IAgentPublisher
+    {
+        private readonly TaskCompletionSource bothEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int count;
+
+        public async Task<string> Publish(Prompts prompts, CancellationToken ct)
+        {
+            var request = Interlocked.Increment(ref count);
+            if (request == 2)
+            {
+                bothEntered.SetResult();
+            }
+
+            await bothEntered.Task.WaitAsync(ct);
+            return request.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
     }
 }

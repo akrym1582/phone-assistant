@@ -84,6 +84,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
             List<TimeRange> ranges = [];
             List<Transcript> transcripts = [];
             HashSet<string> available = [];
+            var revision = Guid.NewGuid().ToString("N");
             foreach (var segment in call.Segments.OrderBy(segment => segment.Started))
             {
                 Dictionary<long, AudioFrame> caller = [];
@@ -145,17 +146,26 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                     AppendRange(ranges, frame.At, frame.At.AddMilliseconds(frame.Bytes.Length / 8.0), state, "assistant");
                 }
 
-                await audio.Put($"{id}/{segment.Id}/playback.wav", Wave(segment.Started, caller.Values, assistant.Values), ct);
+                await audio.Put(
+                    (segment with { PlaybackRevision = revision }).PlaybackKey(id),
+                    Wave(segment.Started, caller.Values, assistant.Values),
+                    ct);
                 available.Add(segment.Id);
             }
 
             await calls.Update(
                 id,
-                old => old with
+                old => old.RecordingReady || old.Ended != call.Ended || !old.Segments.SequenceEqual(call.Segments) ||
+                    old.DurableBatches.Count != call.DurableBatches.Count ||
+                    call.DurableBatches.Any(pair => old.DurableBatches.GetValueOrDefault(pair.Key, -1) != pair.Value)
+                    ? old
+                    : old with
                 {
                     Ranges = [.. ranges.OrderBy(range => range.From)],
                     Partial = old.Partial || ranges.Any(r => r.Kind is "missing" or "sent" or "cleared"),
-                    Segments = [.. old.Segments.Select(segment => segment with { Available = available.Contains(segment.Id) })],
+                    Segments = [.. old.Segments.Select(segment => available.Contains(segment.Id)
+                        ? segment with { Available = true, PlaybackRevision = revision }
+                        : segment with { Available = false, PlaybackRevision = null })],
                     RecordingReady = true,
                     Transcripts = transcripts.Count > 0 ? RecordingWriter.Merge([], [.. transcripts.OrderBy(t => t.At)]) : old.Transcripts,
                 },

@@ -166,12 +166,13 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     {
         Response.Headers.CacheControl = "no-store";
         if (!Telephony.IsCallId(id) || !Guid.TryParseExact(segment, "N", out _) || await calls.Get(id, ct) is not { } call ||
-            !call.Record || call.Started.AddDays(call.RetentionDays) <= DateTimeOffset.UtcNow || !call.Segments.Any(s => s.Id == segment))
+            !call.Record || !call.RecordingReady || call.Started.AddDays(call.RetentionDays) <= DateTimeOffset.UtcNow ||
+            call.Segments.SingleOrDefault(s => s.Id == segment && s.Available) is not { } recording)
         {
             return NotFound();
         }
 
-        return await audio.Get($"{id}/{segment}/playback.wav", ct) is { } wav
+        return await audio.Get(recording.PlaybackKey(id), ct) is { } wav
             ? File(wav, "audio/wav", enableRangeProcessing: true) : NotFound();
     }
 

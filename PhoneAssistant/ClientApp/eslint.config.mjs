@@ -4,7 +4,7 @@ import hooks from "eslint-plugin-react-hooks";
 import { defineConfig, globalIgnores } from "eslint/config";
 import ts from "typescript-eslint";
 export default defineConfig(
-  globalIgnores(["src/api/**", ".generated/**", "dist/**"]),
+  globalIgnores(["src/api/**", ".generated/**", "dist/**", "coverage/**"]),
   js.configs.recommended,
   ...ts.configs.recommended,
   { ...react.configs["recommended-typescript"], files: ["src/**/*.{ts,tsx}"] },

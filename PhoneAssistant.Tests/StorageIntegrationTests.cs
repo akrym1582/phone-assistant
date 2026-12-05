@@ -1,0 +1,178 @@
+using System.Data.Common;
+using System.Security.Cryptography.X509Certificates;
+using Azure.Storage.Blobs;
+using Microsoft.Azure.Cosmos;
+using Microsoft.Extensions.Logging.Abstractions;
+using PhoneAssistant.Models;
+using PhoneAssistant.Repositories;
+using PhoneAssistant.Services;
+using Xunit;
+
+namespace PhoneAssistant.Tests;
+
+/// <summary>
+/// Cosmos DB Emulator と Azurite に接続して、通話履歴と録音が一連の処理として保存できることを確認します。
+/// </summary>
+[Trait("Category", "Integration")]
+public sealed class StorageIntegrationTests
+{
+    /// <summary>
+    /// 録音の一覧と削除を通話単位で行えることを、Azurite に別々の通話のファイルを置いて確認します。
+    /// </summary>
+    /// <returns>Blob の読み書き、一覧取得、削除と一時コンテナの後片付けが終わるまでのタスク。</returns>
+    [Fact]
+    public async Task AzuriteListsAndDeletesOnlyTheSelectedCallsAudio()
+    {
+        var blobs = CreateBlobService().GetBlobContainerClient($"phone-ci-{Guid.NewGuid():N}");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        var ct = deadline.Token;
+        await blobs.CreateAsync(cancellationToken: ct);
+        try
+        {
+            var audio = new BlobAudio(blobs);
+            const string selected = "call-a/segment/playback.wav";
+            const string other = "call-b/segment/playback.wav";
+            var original = "RIFF"u8.ToArray();
+            await audio.Put(selected, original, ct);
+            await audio.Put(other, original, ct);
+
+            List<string> matches = [];
+            await foreach (var key in audio.List("call-a/", ct))
+            {
+                matches.Add(key);
+                await audio.Delete(key, ct);
+            }
+
+            Assert.Equal(selected, Assert.Single(matches));
+            Assert.Null(await audio.Get(selected, ct));
+            Assert.Equal(original, await audio.Get(other, ct));
+        }
+        finally
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await blobs.DeleteIfExistsAsync(cancellationToken: cleanup.Token);
+        }
+    }
+
+    /// <summary>
+    /// 公開設定を Cosmos に保存し、Blob へ書いた音声から WAV を復元して読み出せることを確認します。
+    /// </summary>
+    /// <returns>結合テストの実行と一時ストレージの削除が終わるまでのタスク。</returns>
+    [Fact]
+    public async Task PublishedSettingsAndRecoveredRecordingRoundTripThroughEmulators()
+    {
+        var cosmosConnection = Required("PHONE_ASSISTANT_COSMOS_CONNECTION_STRING");
+        var cosmosSettings = new DbConnectionStringBuilder { ConnectionString = cosmosConnection };
+        if (!cosmosSettings.TryGetValue("AccountEndpoint", out var endpoint) ||
+            !Uri.TryCreate(endpoint.ToString(), UriKind.Absolute, out var cosmosUri) ||
+            !cosmosUri.IsLoopback || cosmosUri.Scheme != Uri.UriSchemeHttps)
+        {
+            throw new InvalidOperationException("結合テストの Cosmos 接続先にはループバックの HTTPS URL を指定してください。");
+        }
+
+        var blobService = CreateBlobService();
+        using var authority = X509Certificate2.CreateFromPem(File.ReadAllText(Required("PHONE_ASSISTANT_COSMOS_CA_FILE")));
+        using var cosmos = new CosmosClient(cosmosConnection, new CosmosClientOptions
+        {
+            ConnectionMode = ConnectionMode.Gateway,
+            LimitToEndpoint = true,
+            HttpClientFactory = () => CreateGatewayClient(authority),
+        });
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        var ct = deadline.Token;
+        var resourceName = $"phone-ci-{Guid.NewGuid():N}";
+        var database = (await cosmos.CreateDatabaseAsync(resourceName, cancellationToken: ct)).Database;
+        try
+        {
+            var container = (await database.CreateContainerAsync(new ContainerProperties("records", "/kind"), cancellationToken: ct)).Container;
+            var blobs = blobService.GetBlobContainerClient(resourceName);
+            await blobs.CreateAsync(cancellationToken: ct);
+            try
+            {
+                await VerifyStorage(new CosmosRecords(container), new BlobAudio(blobs), ct);
+            }
+            finally
+            {
+                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await blobs.DeleteIfExistsAsync(cancellationToken: cleanup.Token);
+            }
+        }
+        finally
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await database.DeleteAsync(cancellationToken: cleanup.Token);
+        }
+    }
+
+    private static BlobServiceClient CreateBlobService()
+    {
+        var client = new BlobServiceClient(
+            Required("PHONE_ASSISTANT_AZURITE_CONNECTION_STRING"),
+            new BlobClientOptions(BlobClientOptions.ServiceVersion.V2023_11_03));
+        return client.Uri.IsLoopback
+            ? client
+            : throw new InvalidOperationException("結合テストの Azurite 接続先にはループバック URL を指定してください。");
+    }
+
+    private static HttpClient CreateGatewayClient(X509Certificate2 authority)
+    {
+        var policy = new X509ChainPolicy
+        {
+            TrustMode = X509ChainTrustMode.CustomRootTrust,
+            RevocationMode = X509RevocationMode.NoCheck,
+        };
+        policy.CustomTrustStore.Add(authority);
+        return new(new SocketsHttpHandler
+        {
+            UseProxy = false,
+            SslOptions = new() { CertificateChainPolicy = policy },
+        });
+    }
+
+    private static async Task VerifyStorage(IRecords records, IAudioStore audio, CancellationToken ct)
+    {
+        var settings = new SettingsService(records, new SettingsTests.TestPublisher());
+        var calls = new Calls(records);
+        var writer = new RecordingWriter(calls, records, audio, NullLogger<RecordingWriter>.Instance);
+        using var recovery = new RecordingRecovery(calls, records, audio, NullLogger<RecordingRecovery>.Instance);
+
+        var published = await settings.Publish(Publication.Initial.Settings, "initial", ct);
+        Assert.Equal(published.Id, (await settings.Current(ct)).Id);
+
+        const string callId = "CA0123456789abcdef0123456789abcdef";
+        var call = await calls.Start(callId, "+815000000101", published, ct);
+        var segment = new AudioSegment(Guid.NewGuid().ToString("N"), call.Started, call.Started.AddMilliseconds(20));
+        var capture = writer.Begin(call, segment.Id, published.Settings.SegmentSeconds);
+        capture.Audio("caller", new(0, call.Started, FrameBuffer.Silence, "received"));
+        capture.Transcript(new(segment.Id, "caller", call.Started, call.Started, "結合テストの発話"));
+        capture.Complete();
+        await capture.Completion.WaitAsync(ct);
+
+        await calls.Update(callId, old => old with { Ended = segment.Ended, Segments = [segment], Status = "completed" }, ct);
+        await recovery.Recover(callId, ct);
+
+        List<CallRecord> history = [];
+        await foreach (var record in calls.List(ct))
+        {
+            history.Add(record);
+        }
+
+        var recovered = Assert.Single(history);
+        Assert.Equal(callId, recovered.Id);
+        Assert.Equal(published.Id, recovered.PublicationId);
+        Assert.Equal("completed", recovered.Status);
+        Assert.True(recovered.RecordingReady);
+        Assert.Equal("結合テストの発話", Assert.Single(recovered.Transcripts).Text);
+        var interval = Assert.Single(recovered.Segments);
+        Assert.True(interval.Available);
+        var wav = await audio.Get(interval.PlaybackKey(callId), ct);
+        Assert.NotNull(wav);
+        Assert.Equal("RIFF"u8.ToArray(), wav[..4]);
+        Assert.Equal(44 + (160 * 4), wav.Length);
+    }
+
+    private static string Required(string name) =>
+        Environment.GetEnvironmentVariable(name) is { Length: > 0 } value
+            ? value
+            : throw new InvalidOperationException($"結合テストには環境変数 {name} が必要です。");
+}

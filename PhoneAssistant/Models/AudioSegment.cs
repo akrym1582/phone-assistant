@@ -7,4 +7,20 @@ namespace PhoneAssistant.Models;
 /// <param name="Started">接続が始まった時刻。</param>
 /// <param name="Ended">接続が終了した時刻。未確定なら空です。</param>
 /// <param name="Available">この区間の再生ファイルを管理画面から取得できるかどうか。</param>
-public sealed record AudioSegment(string Id, DateTimeOffset Started, DateTimeOffset? Ended = null, bool Available = false);
+/// <param name="PlaybackRevision">公開した WAV の識別子。従来のファイル名を使う録音では省略します。</param>
+public sealed record AudioSegment(
+    string Id,
+    DateTimeOffset Started,
+    DateTimeOffset? Ended = null,
+    bool Available = false,
+    string? PlaybackRevision = null)
+{
+    /// <summary>
+    /// 履歴が指す再生ファイルのキーを取得します。復元処理が重なっても、別の処理が確定済みのファイルを上書きしません。
+    /// </summary>
+    /// <param name="callId">この区間を含む元の着信の CallSid。</param>
+    /// <returns>録音ストア内で再生ファイルを特定するキー。</returns>
+    public string PlaybackKey(string callId) => PlaybackRevision is null
+        ? $"{callId}/{Id}/playback.wav"
+        : $"{callId}/{Id}/playback-{PlaybackRevision}.wav";
+}

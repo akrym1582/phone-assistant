@@ -64,3 +64,9 @@ PhoneAssistant/ClientApp/dist/
 TestResults/
 
 PhoneAssistant/ClientApp/src/api/
+PhoneAssistant/ClientApp/coverage/
+
+# Local admin demo output and tool dependencies
+/.artifacts/admin-demo/
+/tools/admin-demo/node_modules/
+/docs/images/admin/logs/

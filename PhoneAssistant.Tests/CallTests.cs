@@ -183,16 +183,9 @@ public sealed class CallTests
     {
         using var app = new PhoneFactory();
         using var http = app.CreateClient();
-        var calls = app.Services.GetRequiredService<Calls>();
-        await calls.Start(Id, "+819012345678", Publication.Initial, TestContext.Token);
-        await calls.Update(
-            Id,
-            old => old with
-            {
-                Status = "transferring",
-                Transfers = [new("attempt", "d", "t", "sales", "営業", "+81312345678", "見積もり", DateTimeOffset.UtcNow, "dialing")],
-            },
-            TestContext.Token);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var calls = await StartTransfer(app, ct);
         var response = await SignedPost(http, "/twilio/dial-result?attempt=attempt", new()
         {
             ["CallSid"] = Id,
@@ -201,7 +194,15 @@ public sealed class CallTests
         });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("<Stream", await response.Content.ReadAsStringAsync());
-        Assert.Equal("starting", (await calls.Get(Id, TestContext.Token))!.Status);
+        Assert.Equal("starting", (await calls.Get(Id, ct))!.Status);
+
+        using var twilio = await OpenMedia(app, app.Services.GetRequiredService<Telephony>().StreamToken(Id), ct);
+        var foundry = await StartFoundry(app, ct);
+        var context = (await foundry.Receive("session.instructions.append", ct)).Text("instructions");
+        Assert.Contains(status, context);
+        Assert.Contains("営業", context);
+        Assert.Contains("見積もり", context);
+        await EndMedia(twilio, foundry, ct);
     }
 
     /// <summary>
@@ -233,24 +234,8 @@ public sealed class CallTests
         Assert.Contains("<Say", twiml);
         Assert.Contains("<Connect>", twiml);
         Assert.Contains("wss://example.test/twilio/media", twiml);
-        var client = app.Server.CreateWebSocketClient();
-        client.ConfigureRequest = request => request.Headers["X-Twilio-Signature"] = Signature("/twilio/media", []);
-        using var twilio = new JsonSocket(await client.ConnectAsync(new Uri("ws://localhost/twilio/media"), ct));
-        var telephony = app.Services.GetRequiredService<Telephony>();
-        await twilio.Send(
-            new
-            {
-                @event = "start",
-                start = new
-                {
-                    streamSid = "MZtest",
-                    accountSid = PhoneFactory.Account,
-                    callSid = Id,
-                    mediaFormat = new { encoding = "audio/x-mulaw", sampleRate = 8000, channels = 1 },
-                    customParameters = new { token = telephony.StreamToken(Id) },
-                },
-            },
-            ct);
+        var token = app.Services.GetRequiredService<Telephony>().StreamToken(Id);
+        using var twilio = await OpenMedia(app, token, ct);
         var raw = Convert.ToBase64String(Enumerable.Repeat((byte)0xE8, 160).ToArray());
         for (var n = 0; n < 15; n++)
         {
@@ -292,6 +277,299 @@ public sealed class CallTests
         Assert.Single(record.FinalUsage);
     }
 
+    /// <summary>
+    /// 署名のない着信や検証に失敗した通知から通話履歴と外部接続が作られないことを確認します。
+    /// </summary>
+    /// <param name="signature">署名が欠落している場合、または一致しない値。</param>
+    /// <returns>拒否された着信を検証するタスク。</returns>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("d3Jvbmc=")]
+    public async Task IncomingRejectsInvalidSignatureWithoutStartingACall(string? signature)
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/twilio/incoming")
+        {
+            Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["CallSid"] = Id,
+                ["AccountSid"] = PhoneFactory.Account,
+                ["To"] = PhoneFactory.Number,
+            }),
+        };
+        if (signature is not null)
+        {
+            request.Headers.Add("X-Twilio-Signature", signature);
+        }
+
+        using var response = await http.SendAsync(request, TestContext.Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Null(await app.Services.GetRequiredService<Calls>().Get(Id, TestContext.Token));
+        Assert.False(app.Foundry.Connections.Reader.TryRead(out _));
+    }
+
+    /// <summary>
+    /// Twilio の署名検証に失敗した要求を WebSocket に切り替えないことを確認します。
+    /// </summary>
+    /// <returns>音声接続の開始を拒否した応答を検証するタスク。</returns>
+    [Fact]
+    public async Task MediaRejectsAnInvalidHandshakeSignature()
+    {
+        using var app = new PhoneFactory();
+        var client = app.Server.CreateWebSocketClient();
+        client.ConfigureRequest = request => request.Headers["X-Twilio-Signature"] = "d3Jvbmc=";
+        var rejected = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => client.ConnectAsync(new Uri("ws://localhost/twilio/media"), TestContext.Token));
+        Assert.Contains("401", rejected.Message);
+        Assert.False(app.Foundry.Connections.Reader.TryRead(out _));
+    }
+
+    /// <summary>
+    /// 正しく署名されても音声接続の照合値が一致しない場合は、既存の履歴にセッションを追加しないことを確認します。
+    /// </summary>
+    /// <returns>署名付きの音声接続が拒否されることを検証するタスク。</returns>
+    [Fact]
+    public async Task MediaRejectsAnInvalidStreamToken()
+    {
+        using var app = new PhoneFactory();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = timeout.Token;
+        var calls = app.Services.GetRequiredService<Calls>();
+        await calls.Start(Id, "+819012345678", Publication.Initial, ct);
+        using var twilio = await OpenMedia(app, "wrong-token", ct);
+        Assert.Null(await twilio.Receive(ct));
+        var call = (await calls.Get(Id, ct))!;
+        Assert.Equal("starting", call.Status);
+        Assert.Empty(call.Segments);
+        Assert.False(app.Foundry.Connections.Reader.TryRead(out _));
+    }
+
+    /// <summary>
+    /// 部署が応答した通知と元の通話が終了した通知が、同じ転送試行に正しく反映されることを確認します。
+    /// </summary>
+    /// <returns>部署の応答と終了処理を検証するタスク。</returns>
+    [Fact]
+    public async Task AnsweredTransferIsFinishedBySignedCallbacks()
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        var ct = TestContext.Token;
+        var calls = await StartTransfer(app, ct);
+        using var answered = await SignedPost(http, $"/twilio/dial-status?call={Id}&attempt=attempt", new()
+        {
+            ["AccountSid"] = PhoneFactory.Account,
+            ["CallStatus"] = "in-progress",
+        });
+        Assert.Equal(HttpStatusCode.NoContent, answered.StatusCode);
+        var connected = (await calls.Get(Id, ct))!;
+        Assert.Equal("human_connected", connected.Status);
+        Assert.NotNull(Assert.Single(connected.Transfers).Answered);
+
+        using var ended = await SignedPost(http, "/twilio/status", new()
+        {
+            ["AccountSid"] = PhoneFactory.Account,
+            ["CallSid"] = Id,
+            ["CallStatus"] = "completed",
+        });
+        Assert.Equal(HttpStatusCode.NoContent, ended.StatusCode);
+        Assert.NotNull((await calls.Get(Id, ct))!.Ended);
+
+        using var result = await SignedPost(http, "/twilio/dial-result?attempt=attempt", new()
+        {
+            ["AccountSid"] = PhoneFactory.Account,
+            ["CallSid"] = Id,
+            ["DialCallStatus"] = "completed",
+        });
+        Assert.Contains("<Hangup", await result.Content.ReadAsStringAsync(ct));
+        var finished = (await calls.Get(Id, ct))!;
+        Assert.Equal("transferred", finished.Status);
+        var transfer = Assert.Single(finished.Transfers);
+        Assert.Equal("completed", transfer.Result);
+        Assert.NotNull(transfer.Ended);
+        Assert.False(app.Foundry.Connections.Reader.TryRead(out _));
+    }
+
+    /// <summary>
+    /// 電話の音声による割り込みを実際の WebSocket で流し、クリア後のマークが再生済みとして残らないことを確認します。
+    /// </summary>
+    /// <returns>音声イベントと録音の確認状態を検証するタスク。</returns>
+    [Fact]
+    public async Task CallerSpeechClearsPlaybackAndLateMarkStaysUnconfirmed()
+    {
+        using var app = new PhoneFactory();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var calls = app.Services.GetRequiredService<Calls>();
+        var settings = await app.Services.GetRequiredService<SettingsService>().Publish(Publication.Initial.Settings, "initial", ct);
+        await calls.Start(Id, "+819012345678", settings, ct);
+        using var twilio = await OpenMedia(app, app.Services.GetRequiredService<Telephony>().StreamToken(Id), ct);
+        var foundry = await StartFoundry(app, ct);
+        var speech = Convert.ToBase64String(new byte[160]);
+        await foundry.Send(new { type = "session.output_audio.delta", delta = speech }, ct);
+        Assert.Equal("media", (await twilio.Receive(ct))!.Value.Text("event"));
+        var mark = (await twilio.Receive(ct))!.Value.GetProperty("mark").Text("name");
+
+        for (var i = 0; i < 45; i++)
+        {
+            await twilio.Send(new { @event = "media", media = new { timestamp = i * 20, payload = speech } }, ct);
+        }
+
+        Assert.Equal("clear", (await twilio.Receive(ct))!.Value.Text("event"));
+        await twilio.Send(new { @event = "mark", mark = new { name = mark } }, ct);
+        await EndMedia(twilio, foundry, ct);
+        await app.Services.GetRequiredService<RecordingRecovery>().Recover(Id, ct);
+        var record = (await calls.Get(Id, ct))!;
+        Assert.Contains(record.Ranges, range => range.Track == "assistant" && range.Kind == "cleared");
+        Assert.DoesNotContain(record.Ranges, range => range.Track == "assistant" && range.Kind == "played");
+    }
+
+    /// <summary>
+    /// 通話更新が結果不明になっても、同じ要求や別の要求による追加発信を抑止することを確認します。
+    /// </summary>
+    /// <returns>確定通知までの発信回数と転送履歴を検証するタスク。</returns>
+    [Fact]
+    public async Task UncertainTransferDoesNotDialAgain()
+    {
+        using var files = new TestFiles();
+        var calls = new Calls(files.Repository);
+        var updates = new FakeUpdates { Failure = new TimeoutException() };
+        var tools = new CallTools(calls, new Telephony(new() { PublicOrigin = "https://example.test" }), updates);
+        var publication = Publication.Initial with
+        {
+            Settings = Publication.Initial.Settings with
+            {
+                Departments = [new("sales", "営業", "見積もり", [], "+81312345678", true)],
+            },
+        };
+        var ct = TestContext.Token;
+        await calls.Start(Id, "+819012345678", publication, ct);
+        await tools.Execute(Id, publication, new("lookup", "list", "list_departments", """{"purpose":"見積もり"}"""), ct);
+        var request = new FunctionRequest("confirm", "transfer", "request_transfer", """{"departmentId":"sales","confirmed":true,"purpose":"見積もり"}""");
+        await tools.Execute(Id, publication, request, ct);
+        await tools.Execute(Id, publication, request, ct);
+        await tools.Execute(Id, publication, request with { CallId = "second-request" }, ct);
+        var attempt = Assert.Single((await calls.Get(Id, ct))!.Transfers);
+        Assert.Equal("uncertain", attempt.Result);
+        Assert.Equal(1, updates.Count);
+        var resolved = await tools.Complete(Id, attempt.Id, "busy", ct);
+        Assert.Equal("busy", Assert.Single(resolved.Transfers).Result);
+        Assert.Equal("starting", resolved.Status);
+    }
+
+    /// <summary>
+    /// 認可、保存期限、録音区間の所属をすべて満たす場合だけ WAV を取得できることを確認します。
+    /// </summary>
+    /// <param name="role">要求元のテスト用権限。未認証の場合は空です。</param>
+    /// <param name="kind">録音期限または区間の所属を変える試験条件。</param>
+    /// <param name="expected">録音 API が返すべき状態コード。</param>
+    /// <returns>録音へのアクセスを検証するタスク。</returns>
+    [Theory]
+    [InlineData(null, "valid", HttpStatusCode.Unauthorized)]
+    [InlineData("External", "valid", HttpStatusCode.Forbidden)]
+    [InlineData("Phone.Viewer", "expired", HttpStatusCode.NotFound)]
+    [InlineData("Phone.Viewer", "other-call", HttpStatusCode.NotFound)]
+    [InlineData("Phone.Viewer", "unready", HttpStatusCode.NotFound)]
+    [InlineData("Phone.Viewer", "valid", HttpStatusCode.OK)]
+    [InlineData("Phone.Viewer", "versioned", HttpStatusCode.OK)]
+    public async Task RecordingRequiresAnAuthorizedUnexpiredSegment(string? role, string kind, HttpStatusCode expected)
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        const string otherId = "CA99999999999999999999999999999999";
+        var legacy = new AudioSegment(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, Available: true);
+        var segment = kind == "versioned" ? legacy with { PlaybackRevision = "new-revision" } : legacy;
+        var when = kind == "expired" ? DateTimeOffset.UtcNow.AddDays(-31) : DateTimeOffset.UtcNow;
+        var records = app.Services.GetRequiredService<IRecords>();
+        var audio = app.Services.GetRequiredService<IAudioStore>();
+        var ct = TestContext.Token;
+        var owner = kind == "other-call" ? otherId : Id;
+        var call = new CallRecord(Id, "+819012345678", when, "initial", "initial")
+        {
+            RecordingReady = kind != "unready",
+            Segments = owner == Id ? [segment] : [],
+        };
+        await records.Update<CallRecord>("call", Id, _ => call, ct);
+        if (owner != Id)
+        {
+            await records.Update<CallRecord>("call", owner, _ => call with { Id = owner, Segments = [segment] }, ct);
+        }
+
+        var wav = "RIFFtest"u8.ToArray();
+        await audio.Put(segment.PlaybackKey(owner), wav, ct);
+        if (segment.PlaybackRevision is not null)
+        {
+            await audio.Put(legacy.PlaybackKey(owner), "RIFF-old"u8.ToArray(), ct);
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/calls/{Id}/recordings/{segment.Id}");
+        if (role is not null)
+        {
+            request.Headers.Add("X-Test-Role", role);
+        }
+
+        using var response = await http.SendAsync(request, ct);
+        Assert.Equal(expected, response.StatusCode);
+        if (expected == HttpStatusCode.OK)
+        {
+            Assert.Equal("audio/wav", response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(wav, await response.Content.ReadAsByteArrayAsync(ct));
+        }
+    }
+
+    private static async Task<JsonSocket> OpenMedia(PhoneFactory app, string token, CancellationToken ct)
+    {
+        var client = app.Server.CreateWebSocketClient();
+        client.ConfigureRequest = request => request.Headers["X-Twilio-Signature"] = Signature("/twilio/media", []);
+        var twilio = new JsonSocket(await client.ConnectAsync(new Uri("ws://localhost/twilio/media"), ct));
+        await twilio.Send(
+            new
+            {
+                @event = "start",
+                start = new
+                {
+                    streamSid = "MZtest",
+                    accountSid = PhoneFactory.Account,
+                    callSid = Id,
+                    mediaFormat = new { encoding = "audio/x-mulaw", sampleRate = 8000, channels = 1 },
+                    customParameters = new { token = token },
+                },
+            },
+            ct);
+        return twilio;
+    }
+
+    private static async Task<Connection> StartFoundry(PhoneFactory app, CancellationToken ct)
+    {
+        var foundry = await app.Foundry.Connections.Reader.ReadAsync(ct);
+        await foundry.Send(new { type = "session.started", session = new { audio = new { format = new { type = "audio/pcmu", rate = 8000 } } } }, ct);
+        return foundry;
+    }
+
+    private static async Task EndMedia(JsonSocket twilio, Connection foundry, CancellationToken ct)
+    {
+        await twilio.Send(new { @event = "stop" }, ct);
+        _ = await foundry.Receive("session.close", ct);
+        await foundry.Send(new { type = "session.closed" }, ct);
+        Assert.Null(await twilio.Receive(ct));
+    }
+
+    private static async Task<Calls> StartTransfer(PhoneFactory app, CancellationToken ct)
+    {
+        var calls = app.Services.GetRequiredService<Calls>();
+        var publication = await app.Services.GetRequiredService<SettingsService>().Publish(Publication.Initial.Settings, "initial", ct);
+        await calls.Start(Id, "+819012345678", publication, ct);
+        await calls.Update(
+            Id,
+            old => old with
+            {
+                Status = "transferring",
+                Transfers = [new("attempt", "d", "t", "sales", "営業", "+81312345678", "見積もり", DateTimeOffset.UtcNow, "dialing")],
+            },
+            ct);
+        return calls;
+    }
+
     private static JsonElement Element(string raw)
     {
         using var parsed = JsonDocument.Parse(raw);
@@ -313,6 +591,8 @@ public sealed class CallTests
 
     private sealed class FakeUpdates : ITwilioUpdates
     {
+        public Exception? Failure { get; init; }
+
         public int Count { get; private set; }
 
         public string Twiml { get; private set; } = string.Empty;
@@ -321,7 +601,7 @@ public sealed class CallTests
         {
             Count++;
             Twiml = response.ToString();
-            return Task.CompletedTask;
+            return Failure is null ? Task.CompletedTask : Task.FromException(Failure);
         }
     }
 

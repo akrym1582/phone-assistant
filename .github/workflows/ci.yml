@@ -2,19 +2,21 @@ name: Build and test
 on:
   push:
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   verify:
+    name: Unit and build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: "10.0.x"
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: "24"
           cache: npm
           cache-dependency-path: PhoneAssistant/ClientApp/package-lock.json
       - run: dotnet build -c Release -warnaserror
@@ -25,10 +27,21 @@ jobs:
           npm run typecheck
           npm run lint
           npm run format:check
-          npm test
+          npm test -- --coverage
           npm run build
         working-directory: PhoneAssistant/ClientApp
-      - run: dotnet test -c Release --no-build --collect:"XPlat Code Coverage" --results-directory TestResults
+      - name: Report React coverage
+        working-directory: PhoneAssistant/ClientApp
+        run: |
+          node -e 'const fs = require("node:fs"); const { total } = require("./coverage/coverage-summary.json"); for (const metric of ["lines", "branches"]) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- React ${metric} coverage: ${total[metric].pct}%\n`);'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: react-coverage
+          path: PhoneAssistant/ClientApp/coverage/coverage-summary.json
+      - name: Run .NET unit and mocked service tests
+        run: >-
+          dotnet test PhoneAssistant.slnx -c Release --no-build --filter 'Category!=Integration'
+          --logger "trx;LogFileName=unit.trx" --collect:"XPlat Code Coverage" --results-directory TestResults
       - name: Report line and branch coverage
         run: |
           python3 - <<'PY'
@@ -43,6 +56,61 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: coverage
-          path: TestResults/**/coverage.cobertura.xml
+          path: |
+            TestResults/**/coverage.cobertura.xml
+            TestResults/unit.trx
       - run: dotnet publish PhoneAssistant -c Release --no-restore
       - run: az bicep build --file infra/main.bicep --stdout > /dev/null
+
+  storage-integration:
+    name: Storage integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      cosmos:
+        image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator@sha256:2f6b341767e9fb963c06d104da68b10984b467990abc7a2149d5ae162d19046d
+        env:
+          PROTOCOL: https
+          ENABLE_EXPLORER: "false"
+          ENABLE_TELEMETRY: "false"
+        ports:
+          - "127.0.0.1:8081:8081"
+      azurite:
+        image: mcr.microsoft.com/azure-storage/azurite@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec
+        ports:
+          - "127.0.0.1:10000:10000"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Wait for storage emulators
+        shell: bash
+        run: |
+          cosmos_ca="$RUNNER_TEMP/cosmos-emulator.pem"
+          for attempt in {1..90}; do
+            if timeout 2 openssl s_client -connect 127.0.0.1:8081 -servername localhost </dev/null 2>/dev/null |
+              openssl x509 -out "$cosmos_ca" 2>/dev/null &&
+              curl --noproxy '*' --cacert "$cosmos_ca" --max-time 2 -fsS https://localhost:8081/ >/dev/null 2>&1 &&
+              curl --noproxy '*' --max-time 2 -sS -o /dev/null http://127.0.0.1:10000/; then
+              {
+                printf 'PHONE_ASSISTANT_COSMOS_CA_FILE=%s\n' "$cosmos_ca"
+                printf 'PHONE_ASSISTANT_COSMOS_CONNECTION_STRING=AccountEndpoint=https://localhost:8081/;AccountKey=%s\n' "$(openssl rand -base64 48)"
+                printf 'PHONE_ASSISTANT_AZURITE_CONNECTION_STRING=UseDevelopmentStorage=true\n'
+              } >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::Cosmos DB Emulator or Azurite did not become ready."
+          exit 1
+      - name: Test Azure storage adapters against the emulators
+        run: >-
+          dotnet test PhoneAssistant.slnx -c Release -warnaserror --filter 'Category=Integration'
+          --logger "trx;LogFileName=storage.trx" --results-directory TestResults/storage
+      - name: Save storage test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: storage-test-results
+          path: TestResults/storage/*.trx

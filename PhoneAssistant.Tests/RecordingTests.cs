@@ -51,9 +51,10 @@ public sealed class RecordingTests
         Assert.Equal(partial, result.Partial);
         Assert.Contains(result.Ranges, r => r.Track == "assistant" && r.Kind == mark);
         Assert.Equal(gap, result.Ranges.Any(r => r.Kind == "missing"));
-        var before = await store.Get(Id + "/segment/playback.wav", TestContext.Token);
+        var playback = Assert.Single(result.Segments).PlaybackKey(Id);
+        var before = await store.Get(playback, TestContext.Token);
         await worker.Recover(Id, TestContext.Token);
-        Assert.Equal(before, await store.Get(Id + "/segment/playback.wav", TestContext.Token));
+        Assert.Equal(before, await store.Get(playback, TestContext.Token));
         Assert.Equal(44 + (320 * 4), before!.Length);
     }
 
@@ -89,11 +90,116 @@ public sealed class RecordingTests
         Assert.Equal(2, keys.Count);
     }
 
+    /// <summary>
+    /// 復元の開始時に未保存だったチャンクが後から確定した場合、再処理で再生ファイルを公開できることを確認します。
+    /// </summary>
+    /// <returns>遅延保存と二回目の復元結果を検証するタスク。</returns>
+    [Fact]
+    public async Task DurableChunkArrivingAfterFirstRecoveryIsEventuallyPlayable()
+    {
+        using var test = new TestFiles();
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = time.Token;
+        var store = test.Repository;
+        var audio = new BlockedAudio(store, "-caller.json");
+        var calls = new Calls(store);
+        const string id = "CA00000000000000000000000000000003";
+        const string segment = "segment";
+        var call = await calls.Start(id, "+819012345678", Publication.Initial, ct);
+        var writer = new RecordingWriter(calls, store, audio, NullLogger<RecordingWriter>.Instance);
+        using var recovery = new RecordingRecovery(calls, store, audio, NullLogger<RecordingRecovery>.Instance);
+        var capture = writer.Begin(call, segment, 1);
+        capture.Audio("caller", new(0, call.Started, new byte[160], "received"));
+        capture.Complete();
+        await audio.Entered.Task.WaitAsync(ct);
+
+        // 保存完了待ちを打ち切った時点で、通話の終了は先に記録されます。
+        var ended = call.Started.AddMilliseconds(20);
+        await calls.Update(id, old => old with { Ended = ended, Segments = [new(segment, call.Started, ended)] }, ct);
+        await recovery.Recover(id, ct);
+        audio.Release.TrySetResult();
+        await capture.Completion.WaitAsync(ct);
+
+        Assert.NotNull(await store.Get(id + "/segment/00000000-caller.json", ct));
+        Assert.False((await calls.Get(id, ct))!.RecordingReady);
+        await recovery.Recover(id, ct);
+        var recovered = (await calls.Get(id, ct))!;
+        Assert.True(recovered.RecordingReady);
+        var interval = Assert.Single(recovered.Segments);
+        Assert.True(interval.Available);
+        Assert.NotNull(await store.Get(interval.PlaybackKey(id), ct));
+    }
+
+    /// <summary>
+    /// WAV の書き込み中に新しいチャンクが確定した場合、古い復元結果が履歴に公開されないことを確認します。
+    /// </summary>
+    /// <returns>並行する保存と復元の公開順を検証するタスク。</returns>
+    [Fact]
+    public async Task RecoveryDoesNotPublishAWavFromAnOutdatedBatch()
+    {
+        using var files = new TestFiles();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        var store = files.Repository;
+        var audio = new BlockedAudio(store, ".wav");
+        var calls = new Calls(store);
+        var call = await calls.Start(Id, "+819012345678", Publication.Initial, ct);
+        var start = call.Started;
+        var ended = start.AddMilliseconds(40);
+        await Write(store, "caller", 0, [new(0, start, new byte[160], "received")]);
+        var finished = await calls.Update(
+            Id,
+            old => old with { Ended = ended, Segments = [new("segment", start, ended)], DurableBatches = new() { ["segment"] = 0 } },
+            ct);
+        using var recovery = new RecordingRecovery(calls, store, audio, NullLogger<RecordingRecovery>.Instance);
+        var first = recovery.Recover(Id, ct);
+        await audio.Entered.Task.WaitAsync(ct);
+
+        // 先頭のチャンクを含む WAV が保存される前に、末尾のチャンクを確定させます。
+        await Write(store, "caller", 1, [new(1, start.AddMilliseconds(20), new byte[160], "received")]);
+        await calls.Update(Id, old => old with { DurableBatches = new() { ["segment"] = 1 } }, ct);
+        audio.Release.SetResult();
+        await first;
+        var afterRace = (await calls.Get(Id, ct))!;
+        Assert.False(afterRace.RecordingReady);
+        Assert.Equal(finished.Segments, afterRace.Segments);
+
+        await recovery.Recover(Id, ct);
+        var recovered = (await calls.Get(Id, ct))!;
+        Assert.True(recovered.RecordingReady);
+        var interval = Assert.Single(recovered.Segments);
+        Assert.True(interval.Available);
+        Assert.Equal(44 + (320 * 4), (await store.Get(interval.PlaybackKey(Id), ct))!.Length);
+    }
+
     private static Task Write(IAudioStore store, string track, int index, AudioFrame[] frames) =>
         store.Put(
             $"{Id}/segment/{index:D8}-{track}.json",
             JsonSerializer.SerializeToUtf8Bytes(new AudioChunk("segment", track, index, frames), DataJson.Options),
             TestContext.Token);
+
+    private sealed class BlockedAudio(IAudioStore inner, string suffix) : IAudioStore
+    {
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task Put(string key, byte[] data, CancellationToken ct)
+        {
+            if (key.EndsWith(suffix, StringComparison.Ordinal) && Entered.TrySetResult())
+            {
+                await Release.Task.WaitAsync(ct);
+            }
+
+            await inner.Put(key, data, ct);
+        }
+
+        public Task<byte[]?> Get(string key, CancellationToken ct) => inner.Get(key, ct);
+
+        public IAsyncEnumerable<string> List(string prefix, CancellationToken ct) => inner.List(prefix, ct);
+
+        public Task Delete(string key, CancellationToken ct) => inner.Delete(key, ct);
+    }
 
     private sealed class FlakyAudio(IAudioStore inner, bool failOnce) : IAudioStore
     {

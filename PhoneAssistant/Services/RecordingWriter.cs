@@ -154,8 +154,9 @@ public sealed class RecordingWriter(
                     call,
                     old => old.DurableBatches.GetValueOrDefault(segment, -1) >= batch ? old : old with
                     {
-                        Transcripts = Merge(old.Transcripts, transcriptions),
+                        Transcripts = old.Ended is null ? Merge(old.Transcripts, transcriptions) : old.Transcripts,
                         DurableBatches = new(old.DurableBatches) { [segment] = batch },
+                        RecordingReady = false,
                         Partial = old.Partial || events.Any(e => e.Frame?.State == "missing"),
                     },
                     timeout.Token);

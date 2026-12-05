@@ -80,7 +80,7 @@ dotnet run --project PhoneAssistant
 
 ```sh
 dotnet build -warnaserror
-dotnet test --collect:"XPlat Code Coverage"
+dotnet test --filter 'Category!=Integration' --collect:"XPlat Code Coverage"
 cd PhoneAssistant/ClientApp
 npm run generate
 npm run typecheck
@@ -90,7 +90,9 @@ npm test
 npm run build
 ```
 
-本体とテストに StyleCop が適用され、XML ドキュメントが生成されます。管理画面には React と Hooks を含む ESLint と Prettier が適用されます。React のユニットテストは Vitest と React Testing Library を使い、外部サービスに接続せずに実行できます。整形をファイルに反映する場合は `npm run format` を実行します。型検査は TypeScript 7 を使い、ESLint のパーサー用には互換性のある TypeScript 6 を別途用意しています。
+本体とテストに StyleCop が適用され、XML ドキュメントが生成されます。管理画面には React と Hooks を含む ESLint と Prettier が適用されます。React のユニットテストは Vitest と React Testing Library を使い、外部サービスに接続せずに実行できます。`npm test -- --coverage` で生成 API クライアントを除いた行・分岐のカバレッジを計測できます。整形をファイルに反映する場合は `npm run format` を実行します。型検査は TypeScript 7 を使い、ESLint のパーサー用には互換性のある TypeScript 6 を別途用意しています。
+
+GitHub Actions の手動起動と、Cosmos DB Emulator・Azurite を使った結合テストの実行方法は [CI とストレージ結合テスト](docs/ci-tests.md) を参照してください。
 
 ### 配信用にビルドする
 

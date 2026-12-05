@@ -260,6 +260,56 @@ describe("設定と部署", () => {
 });
 
 describe("ライブ監視", () => {
+  it("再接続時に差分が先に届いても終了した通話を消す", async () => {
+    const replacement = {
+      ...call,
+      id: "CA99999999999999999999999999999999",
+      from: "+819099998888",
+    };
+    mockApi({
+      "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
+      "GET /api/live": { data: [call] },
+    });
+    const fallback = request.getMockImplementation()!;
+    let releaseSnapshot!: () => void;
+    const snapshotReleased = new Promise<void>((resolve) => {
+      releaseSnapshot = resolve;
+    });
+    let pauseSnapshot = false;
+    let refreshStarted = false;
+    request.mockImplementation(async (config) => {
+      if (config.url === "/api/live" && pauseSnapshot) {
+        refreshStarted = true;
+        await snapshotReleased;
+        return {
+          config,
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          data: [replacement],
+        };
+      }
+      return fallback(config);
+    });
+
+    openPage();
+    await screen.findByRole("button", { name: /819011112222/ });
+    const stream = TestEventSource.connections[0];
+    pauseSnapshot = true;
+    act(() => stream.dispatchEvent(new Event("reset")));
+    expect(refreshStarted).toBe(true);
+    act(() =>
+      stream.update(replacement.id, { ...replacement, status: "transferring" }),
+    );
+    await act(async () => releaseSnapshot());
+    expect(
+      await screen.findByRole("button", { name: /819099998888.*転送中/ }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /819011112222/ }),
+    ).not.toBeInTheDocument();
+  });
+
   it("SSE で通話を追加・更新・削除し、再接続で一覧を取得し直す", async () => {
     let snapshot: CallRecord[] = [];
     mockApi({

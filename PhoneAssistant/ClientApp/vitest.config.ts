@@ -5,5 +5,10 @@ export default defineConfig({
   plugins: [react()],
   test: {
     environment: "jsdom",
+    coverage: {
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/api/**", "src/__tests__/**"],
+      reporter: ["text", "json-summary"],
+    },
   },
 });
