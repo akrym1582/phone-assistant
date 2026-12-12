@@ -110,6 +110,10 @@ internal static class OperatorMedia
             try
             {
                 await socket.SendAsync(pcm.AsMemory(), WebSocketMessageType.Binary, true, deadline.Token);
+                if (offer.Captions.Reader.TryRead(out var caption))
+                {
+                    await socket.SendAsync(caption.AsMemory(), WebSocketMessageType.Text, true, deadline.Token);
+                }
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {

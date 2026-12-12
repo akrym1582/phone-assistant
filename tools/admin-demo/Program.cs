@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Azure.Core;
 using Azure.Storage.Blobs;
 using Microsoft.Azure.Cosmos;
 using PhoneAssistant.Controllers;
@@ -24,6 +25,8 @@ builder.WebHost.UseUrls(origin);
 
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<OperatorDesk>();
+builder.Services.AddSingleton<TokenCredential, DemoSpeechCredential>();
+builder.Services.AddSingleton<OperatorLiveCaptions>();
 builder.Services.AddControllers().AddApplicationPart(typeof(AdminController).Assembly);
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy("View", p => p.RequireAuthenticatedUser().RequireRole("Phone.Viewer", "Phone.Editor"))
@@ -221,4 +224,13 @@ sealed class DemoFoundry : ILiveConnection
 {
     public Task<JsonSocket> Connect(string version, CancellationToken ct) =>
         Task.FromException<JsonSocket>(new InvalidOperationException("The screenshot fixture has no external voice session."));
+}
+
+sealed class DemoSpeechCredential : TokenCredential
+{
+    public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+        throw new InvalidOperationException("The screenshot fixture uses simulated captions.");
+
+    public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+        ValueTask.FromException<AccessToken>(new InvalidOperationException("The screenshot fixture uses simulated captions."));
 }

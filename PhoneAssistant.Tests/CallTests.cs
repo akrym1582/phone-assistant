@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading.Channels;
+using Azure.Core;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -520,19 +521,26 @@ public sealed class CallTests
     /// <summary>
     /// 同じ着信に二人が応答した場合に一人だけが音声を受け、切断後に AI と録音を続けられることを検証します。
     /// </summary>
+    /// <param name="record">その着信で録音するかどうか。</param>
+    /// <param name="liveCaptions">認証に失敗する模擬 Speech リソースを設定するかどうか。</param>
+    /// <param name="captionStatus">音声と併せて担当者に通知する字幕の状態。</param>
     /// <returns>模擬電話とブラウザーを同じ着信に接続して検証するタスク。</returns>
-    [Fact]
-    public async Task BrowserTransferAcceptsOneOperatorAndReturnsToAiOnDisconnect()
+    [Theory]
+    [InlineData(true, false, "unconfigured")]
+    [InlineData(true, true, "error")]
+    [InlineData(false, true, "unrecorded")]
+    public async Task BrowserTransferAcceptsOneOperatorAndReturnsToAiOnDisconnect(bool record, bool liveCaptions, string captionStatus)
     {
         const string tenant = "00000000-0000-0000-0000-000000000001";
         const string first = "00000000-0000-0000-0000-000000000002";
         const string second = "00000000-0000-0000-0000-000000000003";
-        using var app = new PhoneFactory();
+        using var app = new PhoneFactory { ConfigureLiveCaptions = liveCaptions };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var ct = timeout.Token;
         var settings = app.Services.GetRequiredService<SettingsService>();
         var input = Publication.Initial.Settings with
         {
+            Record = record,
             Departments = [new("sales", "営業", "見積もり対応", ["見積もり"], string.Empty, true, true, [$"{tenant}/{first}", $"{tenant}/{second}"])],
         };
         var publication = await settings.Publish(input, "initial", ct);
@@ -565,7 +573,23 @@ public sealed class CallTests
         using var browser = await OpenBrowser(winner, "/operator/audio/" + invite);
         await SendText(browser, ticket, ct);
         var frame = new byte[320];
-        Assert.Equal(320, (await browser.ReceiveAsync(frame.AsMemory(), ct)).Count);
+        var audio = await browser.ReceiveAsync(frame.AsMemory(), ct);
+        Assert.Equal(WebSocketMessageType.Binary, audio.MessageType);
+        Assert.Equal(320, audio.Count);
+        ValueWebSocketReceiveResult captions;
+        do
+        {
+            captions = await browser.ReceiveAsync(frame.AsMemory(), ct);
+            Assert.NotEqual(WebSocketMessageType.Close, captions.MessageType);
+        }
+        while (captions.MessageType != WebSocketMessageType.Text);
+        using (var message = JsonDocument.Parse(frame.AsMemory(0, captions.Count)))
+        {
+            Assert.Equal("captionStatus", message.RootElement.Text("type"));
+            Assert.Equal(captionStatus, message.RootElement.Text("status"));
+        }
+
+        Assert.Equal(record && liveCaptions, app.SpeechCredential.Requested);
 
         using (var replay = await OpenBrowser(winner, "/operator/audio/" + invite))
         {
@@ -589,18 +613,24 @@ public sealed class CallTests
         Assert.Equal(160, Convert.FromBase64String(output).Length);
         await browser.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "disconnect", ct);
         Assert.Contains("operator-disconnected", (await foundry.Receive("session.instructions.append", ct)).Text("instructions"));
-        var record = (await calls.Get(Id, ct))!;
-        Assert.Equal("answering", record.Status);
-        var transfer = Assert.Single(record.Transfers);
+        var saved = (await calls.Get(Id, ct))!;
+        Assert.Equal("answering", saved.Status);
+        var transfer = Assert.Single(saved.Transfers);
         Assert.Equal($"{tenant}/{winner}", transfer.OperatorId);
         Assert.Equal("operator-disconnected", transfer.Result);
-        var segment = Assert.Single(record.Segments, segment => segment.OperatorAudio && segment.Ended is not null);
+        var segment = Assert.Single(saved.Segments, segment => segment.OperatorAudio && segment.Ended is not null);
         await twilio.Send(new { @event = "stop" }, ct);
         _ = await foundry.Receive("session.close", ct);
         await foundry.Send(new { type = "session.closed" }, ct);
         while (await twilio.Receive(ct) is not null)
         {
             // 人の音声フレームの後続マークとクリアを読み切ってから終了を確認します。
+        }
+
+        if (!record)
+        {
+            Assert.False(segment.Available);
+            return;
         }
 
         await app.Services.GetRequiredService<RecordingRecovery>().Recover(Id, ct);
@@ -755,6 +785,10 @@ public sealed class CallTests
 
         public FakeFoundry Foundry { get; } = new();
 
+        public bool ConfigureLiveCaptions { get; init; }
+
+        public UnavailableSpeechCredential SpeechCredential { get; } = new();
+
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment("Testing");
@@ -774,7 +808,15 @@ public sealed class CallTests
                     TwilioAccountSid = Account,
                     TwilioAuthToken = Token,
                     TwilioNumber = Number,
+                    OperatorSpeechEndpoint = ConfigureLiveCaptions ? "https://speech-example.cognitiveservices.azure.com/" : string.Empty,
+                    OperatorSpeechResourceId = ConfigureLiveCaptions ? "/subscriptions/test/resourceGroups/test/providers/Microsoft.CognitiveServices/accounts/speech-example" : string.Empty,
                 });
+                if (ConfigureLiveCaptions)
+                {
+                    services.RemoveAll<TokenCredential>();
+                    services.AddSingleton<TokenCredential>(SpeechCredential);
+                }
+
                 var repository = files.Repository;
                 services.RemoveAll<IRecords>();
                 services.RemoveAll<IAudioStore>();
@@ -795,6 +837,20 @@ public sealed class CallTests
             {
                 files.Dispose();
             }
+        }
+    }
+
+    private sealed class UnavailableSpeechCredential : TokenCredential
+    {
+        public bool Requested { get; private set; }
+
+        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Test Speech credential is unavailable");
+
+        public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken)
+        {
+            Requested = true;
+            return ValueTask.FromException<AccessToken>(new InvalidOperationException("Test Speech credential is unavailable"));
         }
     }
 
