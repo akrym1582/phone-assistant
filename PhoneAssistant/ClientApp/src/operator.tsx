@@ -1,7 +1,13 @@
 import { HubConnectionBuilder, HttpTransportType } from "@microsoft/signalr";
 import { useEffect, useRef, useState } from "react";
 import type { HubConnection } from "@microsoft/signalr";
-import workletUrl from "./operator-worklet?worker&url";
+import { openAudio } from "./operator-audio";
+import type { AudioSession } from "./operator-audio";
+import {
+  emptyCaptions,
+  OperatorMonitor,
+  updateCaptions,
+} from "./operator-monitor";
 import { Button } from "./components/ui/button";
 
 type Invitation = {
@@ -13,42 +19,14 @@ type Invitation = {
 
 type Profile = { id: string; departments: string[] };
 
-async function openAudio() {
-  const context = new AudioContext();
-  let microphone: MediaStream | undefined;
-  try {
-    await context.resume();
-    microphone = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, channelCount: 1 },
-    });
-    await context.audioWorklet.addModule(workletUrl);
-    const node = new AudioWorkletNode(context, "telephone-audio");
-    context.createMediaStreamSource(microphone).connect(node);
-    node.connect(context.destination);
-    const stream = microphone;
-    return {
-      node,
-      close() {
-        stream.getTracks().forEach((track) => track.stop());
-        node.disconnect();
-        void context.close();
-      },
-    };
-  } catch (error) {
-    microphone?.getTracks().forEach((track) => track.stop());
-    void context.close();
-    throw error;
-  }
-}
-
-type AudioSession = Awaited<ReturnType<typeof openAudio>>;
-
 export function OperatorPage() {
   const [profile, setProfile] = useState<Profile>();
   const [waiting, setWaiting] = useState(false);
   const [working, setWorking] = useState(false);
-  const [active, setActive] = useState(false);
+  const [active, setActive] = useState<AudioSession | null>(null);
   const [muted, setMuted] = useState(false);
+  const [captions, setCaptions] = useState(emptyCaptions);
+  const mutedRef = useRef(false);
   const [invites, setInvites] = useState<Invitation[]>([]);
   const [message, setMessage] = useState("");
   const hubRef = useRef<HubConnection | null>(null);
@@ -196,19 +174,34 @@ export function OperatorPage() {
       const wire = new WebSocket(url);
       wire.binaryType = "arraybuffer";
       socketRef.current = wire;
+      setCaptions(emptyCaptions);
       wire.onopen = () => wire.send(ticket);
-      wire.onmessage = (event: MessageEvent<ArrayBuffer>) => {
+      let connected = false;
+      wire.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {
+        if (socketRef.current !== wire) return;
+        if (typeof event.data === "string") {
+          try {
+            const payload: unknown = JSON.parse(event.data);
+            setCaptions((previous) => updateCaptions(previous, payload));
+          } catch {
+            // 通話音声には影響させず、読めない字幕を無視します。
+          }
+          return;
+        }
         if (
           event.data instanceof ArrayBuffer &&
           event.data.byteLength === 320
         ) {
-          setActive(true);
+          if (!connected) {
+            connected = true;
+            setActive(session);
+          }
           session.node.port.postMessage(event.data, [event.data]);
         }
       };
       session.node.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
         if (wire.readyState === WebSocket.OPEN && wire.bufferedAmount < 1600) {
-          wire.send(data);
+          wire.send(mutedRef.current ? new ArrayBuffer(320) : data);
         }
       };
       wire.onclose = () => {
@@ -216,7 +209,10 @@ export function OperatorPage() {
         socketRef.current = null;
         session.node.port.onmessage = null;
         session.node.port.postMessage(null);
-        setActive(false);
+        setActive(null);
+        setCaptions(emptyCaptions);
+        session.setMuted(false);
+        mutedRef.current = false;
         setMuted(false);
         setMessage("音声接続が終了しました。");
         if (!wantedRef.current) {
@@ -235,12 +231,9 @@ export function OperatorPage() {
     const session = audioRef.current;
     const wire = socketRef.current;
     if (!session || !wire) return;
-    session.node.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
-      if (wire.readyState === WebSocket.OPEN && wire.bufferedAmount < 1600) {
-        wire.send(muted ? data : new ArrayBuffer(320));
-      }
-    };
-    setMuted(!muted);
+    mutedRef.current = !mutedRef.current;
+    session.setMuted(mutedRef.current);
+    setMuted(mutedRef.current);
   }
 
   return (
@@ -277,14 +270,22 @@ export function OperatorPage() {
       </label>
       {message && <p role="status">{message}</p>}
       {active ? (
-        <div>
-          <p>通話中</p>
-          <Button type="button" aria-pressed={muted} onClick={toggleMute}>
-            {muted ? "ミュート解除" : "ミュート"}
-          </Button>{" "}
-          <Button type="button" onClick={() => socketRef.current?.send("end")}>
-            終話
-          </Button>
+        <div className="operator-call">
+          <div className="operator-call-header">
+            <h2>通話中</h2>
+            <div className="operator-call-actions">
+              <Button type="button" aria-pressed={muted} onClick={toggleMute}>
+                {muted ? "ミュート解除" : "ミュート"}
+              </Button>{" "}
+              <Button
+                type="button"
+                onClick={() => socketRef.current?.send("end")}
+              >
+                終話
+              </Button>
+            </div>
+          </div>
+          <OperatorMonitor session={active} captions={captions} />
         </div>
       ) : (
         invites.map((invite) => (
