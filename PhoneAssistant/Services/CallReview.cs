@@ -9,12 +9,13 @@ namespace PhoneAssistant.Services;
 /// <param name="calls">処理権と結果を保持する履歴。</param>
 /// <param name="settings">着信時の宛先の取得元。</param>
 /// <param name="options">モデルと送信元の構成。</param>
-/// <param name="credential">サービス用の資格情報。</param>
+/// <param name="credential">Foundry の資格情報。</param>
+/// <param name="graphCredential">メール送信専用のシステム割り当てマネージド ID。</param>
 /// <param name="clients">外部通信の生成元。</param>
 /// <param name="log">通話内容を含めない障害記録。</param>
 public sealed class CallReview(
     Calls calls, SettingsService settings, PhoneOptions options, TokenCredential credential,
-    IHttpClientFactory clients, ILogger<CallReview> log) : BackgroundService
+    [FromKeyedServices("Graph")] TokenCredential graphCredential, IHttpClientFactory clients, ILogger<CallReview> log) : BackgroundService
 {
     /// <summary>同じ着信に対する競合を防ぎ、終了した通話だけを処理します。</summary>
     /// <param name="call">走査時点の履歴。</param>
@@ -141,6 +142,9 @@ public sealed class CallReview(
         }
     }
 
+    private static async Task<AuthenticationHeaderValue> Auth(TokenCredential source, string scope, CancellationToken ct) =>
+        new("Bearer", (await source.GetTokenAsync(new([scope]), ct)).Token);
+
     private static bool Ready(CallRecord call)
     {
         var now = DateTimeOffset.UtcNow;
@@ -155,7 +159,7 @@ public sealed class CallReview(
     {
         var endpoint = new Uri(new Uri(options.FoundryProject), "/openai/v1/responses");
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
-        request.Headers.Authorization = await Auth("https://cognitiveservices.azure.com/.default", ct);
+        request.Headers.Authorization = await Auth(credential, "https://cognitiveservices.azure.com/.default", ct);
         request.Content = JsonContent.Create(new
         {
             model = options.ResponsesModel,
@@ -218,7 +222,7 @@ public sealed class CallReview(
             """;
         var endpoint = $"https://graph.microsoft.com/v1.0/users/{Uri.EscapeDataString(sender)}/sendMail";
         var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
-        request.Headers.Authorization = await Auth("https://graph.microsoft.com/.default", ct);
+        request.Headers.Authorization = await Auth(graphCredential, "https://graph.microsoft.com/.default", ct);
         request.Headers.Add("client-request-id", key);
         request.Content = JsonContent.Create(new
         {
@@ -231,7 +235,4 @@ public sealed class CallReview(
         });
         return request;
     }
-
-    private async Task<AuthenticationHeaderValue> Auth(string scope, CancellationToken ct) =>
-        new("Bearer", (await credential.GetTokenAsync(new([scope]), ct)).Token);
 }

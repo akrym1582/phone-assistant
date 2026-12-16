@@ -65,7 +65,7 @@ public sealed class ReviewTests
             FoundryProject = "https://sample.services.ai.azure.com/api/projects/test",
             EmailSender = sender,
         };
-        var review = new CallReview(calls, settings, options, new Credential(), http, NullLogger<CallReview>.Instance);
+        var review = new CallReview(calls, settings, options, new Credential("analysis"), new Credential("graph"), http, NullLogger<CallReview>.Instance);
         var ended = await calls.Update(
             call.Id,
             old => old with
@@ -81,6 +81,7 @@ public sealed class ReviewTests
         await Task.WhenAll(review.Process(analyzed!, ct), review.Process(analyzed!, ct));
         await review.Process(ended, ct);
         Assert.Equal("accepted", (await calls.Get(call.Id, ct))?.MailState);
+        Assert.Equal("Bearer graph", http.Authorization);
         var expected = sender.Length == 0 ? Owner.Email : sender;
         Assert.Equal($"https://graph.microsoft.com/v1.0/users/{expected}/sendMail", Uri.UnescapeDataString(http.Endpoint!));
         Assert.Equal(Owner.Email, Assert.Single(http.Recipients));
@@ -89,9 +90,9 @@ public sealed class ReviewTests
         Assert.Equal("insufficient", (await calls.Get(silent.Id, ct))?.AnalysisState);
     }
 
-    private sealed class Credential : TokenCredential
+    private sealed class Credential(string token) : TokenCredential
     {
-        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) => new("fake", DateTimeOffset.MaxValue);
+        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) => new(token, DateTimeOffset.MaxValue);
 
         public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
             ValueTask.FromResult(GetToken(requestContext, cancellationToken));
@@ -99,6 +100,8 @@ public sealed class ReviewTests
 
     private sealed class Transport : HttpMessageHandler, IHttpClientFactory
     {
+        public string? Authorization { get; private set; }
+
         public string? Endpoint { get; private set; }
 
         public List<string> Recipients { get; } = [];
@@ -116,6 +119,7 @@ public sealed class ReviewTests
             else if (request.Method == HttpMethod.Post)
             {
                 var body = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken);
+                Authorization = request.Headers.Authorization?.ToString();
                 Endpoint = request.RequestUri.AbsoluteUri;
                 Recipients.Add(body.GetProperty("message").GetProperty("toRecipients")[0].GetProperty("emailAddress").Text("address"));
                 return new HttpResponseMessage(HttpStatusCode.Accepted);

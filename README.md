@@ -30,7 +30,7 @@
 ### 分析とメールの環境設定
 
 - 分析には `Phone__FoundryProject` と同じアカウントの OpenAI v1 Responses API と `Phone__ResponsesModel` を使います。実行 ID にアカウントでの推論権限（Cognitive Services OpenAI User など）を付与し、JSON モード対応モデルを指定します。
-- メールは Microsoft Graph の `POST /v1.0/users/{送信元}/sendMail` で送ります。App Service のマネージド ID に Graph のアプリケーション権限 `Mail.Send` を付与し、Exchange Online で送信対象のメールボックスに権限を限定してください。管理画面のサインイン権限とは別です。
+- メールは Microsoft Graph の `POST /v1.0/users/{送信元}/sendMail` で送ります。Graph 認証は Development を含む全環境でシステム割り当てマネージド ID を使用します。ローカルの Azure CLI サインインでは送信できません。App Service のシステム割り当てマネージド ID に Graph のアプリケーション権限 `Mail.Send` を付与し、Exchange Online で送信対象のメールボックスに権限を限定してください。管理画面のサインイン権限とは別です。
 - 固定の送信元を使う場合は `Phone__EmailSender`（appsettings の `Phone.EmailSender`）に送信元メールボックスの UPN を設定します。空なら個人別設定の報告先を送信元にも使います。この場合は宛先本人のメールアドレスが送信可能な Microsoft 365 メールボックスの UPN と一致する必要があります。外部宛ては固定の送信元を指定してください。詳細リンクには `Phone__PublicOrigin` を使います。
 - 終了後に録音復元と文字起こしを最大5分待ち、分析は最大3回試みます。分析できない場合も本人宛てに着信情報を送ります。宛先は着信時の公開版に固定されます。メールには要約・折り返し・応対結果を含め、録音やリスク判定は添付しません。「送信受付済」は Graph が要求を受け付けた状態です。結果不明時には自動再送せず、運用担当者がサービス側の履歴を確認してください。
 

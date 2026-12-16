@@ -15,6 +15,7 @@ var options = builder.Configuration.GetSection("Phone").Get<PhoneOptions>() ?? n
 var entraConfigured = options.EntraTenantId.Length > 0 && options.EntraClientId.Length > 0 && options.EntraClientSecret.Length > 0;
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<TokenCredential>(_ => builder.Environment.IsDevelopment() ? new DefaultAzureCredential() : new ManagedIdentityCredential());
+builder.Services.AddKeyedSingleton<TokenCredential>("Graph", (_, _) => new ManagedIdentityCredential(ManagedIdentityId.SystemAssigned));
 builder.Services.AddHttpClient();
 builder.Services.AddHttpClient("Graph").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient("OperatorSpeech").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
