@@ -52,7 +52,7 @@ public sealed class CallTools(Calls calls, Telephony telephony, ITwilioUpdates u
 
                 return new { recorded = ids };
             case "list_departments":
-                var departments = publication.Settings.Departments.Where(d => d.Enabled).ToArray();
+                var departments = publication.Settings.Departments.Where(d => d.Enabled && !NttCpaas.IsHistoryId(call)).ToArray();
                 foreach (var candidate in departments)
                 {
                     candidates[candidate.Id] = request.Delegation;

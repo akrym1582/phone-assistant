@@ -157,7 +157,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     /// <returns>対象の詳しい履歴。存在しない場合は 404 応答。</returns>
     [HttpGet("calls/{id}")]
     public async Task<ActionResult<CallRecord>> Detail(string id, CancellationToken ct) =>
-        Telephony.IsCallId(id) && await calls.Get(id, ct) is { } call ? call : NotFound();
+        (Telephony.IsCallId(id) || NttCpaas.IsHistoryId(id)) && await calls.Get(id, ct) is { } call ? call : NotFound();
 
     /// <summary>
     /// 指定された通話の録音区間をブラウザーで再生できる形で返します。録音が有効で、保存期間内に復元した区間だけを配信します。
@@ -171,7 +171,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     public async Task<IActionResult> Recording(string id, string segment, CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
-        if (!Telephony.IsCallId(id) || !Guid.TryParseExact(segment, "N", out _) || await calls.Get(id, ct) is not { } call ||
+        if (!(Telephony.IsCallId(id) || NttCpaas.IsHistoryId(id)) || !Guid.TryParseExact(segment, "N", out _) || await calls.Get(id, ct) is not { } call ||
             !call.Record || !call.RecordingReady || call.Started.AddDays(call.RetentionDays) <= DateTimeOffset.UtcNow ||
             call.Segments.SingleOrDefault(s => s.Id == segment && s.Available) is not { } recording)
         {

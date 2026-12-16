@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Net.WebSockets;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -685,8 +686,130 @@ public sealed class CallTests
         }
     }
 
+    /// <summary>設定がそろった事業者だけで受電し、両方ある場合は既存の Twilio を優先します。</summary>
+    [Fact]
+    public void NttSelectionRequiresCompleteSettings()
+    {
+        using var app = new PhoneFactory();
+        var options = app.Services.GetRequiredService<PhoneOptions>();
+        var ntt = app.Services.GetRequiredService<NttCpaas>();
+        ConfigureNtt(options);
+        Assert.False(ntt.Enabled);
+        options.TwilioAuthToken = string.Empty;
+        Assert.True(ntt.Enabled);
+        options.NttCpaasApiKey = string.Empty;
+        Assert.False(ntt.Enabled);
+    }
+
+    /// <summary>公開前の着信は受付不可の案内を流して切断し、AI へ接続しません。</summary>
+    /// <returns>案内と切断の要求を確認するタスク。</returns>
+    [Fact]
+    public async Task NttHangsUpBeforeFirstPublication()
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        var options = app.Services.GetRequiredService<PhoneOptions>();
+        ConfigureNtt(options);
+        options.TwilioAccountSid = string.Empty;
+        http.DefaultRequestHeaders.Authorization = new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("phone:secret")));
+        foreach (var type in new[] { "CALL_RECEIVED", "CALL_ESTABLISHED", "SAY_FINISHED", "CALL_FINISHED" })
+        {
+            var properties = new { call = new { id = "abc", to = PhoneFactory.Number }, playedCompletely = true };
+            using var response = await http.PostAsJsonAsync("/ntt/events", new { type, callId = "abc", properties }, TestContext.Token);
+            response.EnsureSuccessStatusCode();
+            if (type == "CALL_ESTABLISHED")
+            {
+                Assert.Equal("現在お電話に応答できません。", app.Ntt.Body.Text("text"));
+            }
+        }
+
+        Assert.Equal(new[] { "answer", "say", "hangup" }, app.Ntt.Actions);
+        var call = await app.Services.GetRequiredService<Calls>().Get("NTabc", TestContext.Token);
+        Assert.Equal("unavailable", call?.Status);
+        Assert.NotNull(call?.Ended);
+    }
+
+    /// <summary>NTT の再送を含む通知から音声の往復まで模擬し、API キーの送り先と音声接続の照合を確認します。</summary>
+    /// <returns>模擬通話が終了するまでのタスク。</returns>
+    [Fact]
+    public async Task NttAnswersOnceAndStreamsBinaryAudio()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        var options = app.Services.GetRequiredService<PhoneOptions>();
+        ConfigureNtt(options);
+        options.TwilioAccountSid = string.Empty;
+        await app.Services.GetRequiredService<SettingsService>().Publish(Publication.Initial.Settings, "initial", ct);
+        Task<HttpResponseMessage> Notify(string type, string number = "81311112222") =>
+            http.PostAsJsonAsync(
+                "/ntt/events",
+                new
+                {
+                    type,
+                    callId = "abc",
+                    properties = new { call = new { id = "abc", to = number, from = "819000000000" }, playedCompletely = true },
+                },
+                ct);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Notify("CALL_RECEIVED")).StatusCode);
+        http.DefaultRequestHeaders.Authorization = new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("phone:secret")));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Notify("CALL_RECEIVED", "0")).StatusCode);
+        foreach (var type in new[] { "CALL_RECEIVED", "CALL_ESTABLISHED", "SAY_FINISHED" })
+        {
+            (await Notify(type)).EnsureSuccessStatusCode();
+            (await Notify(type)).EnsureSuccessStatusCode();
+        }
+
+        Assert.Equal(new[] { "answer", "say", "connect" }, app.Ntt.Actions);
+        var data = app.Ntt.Body.GetProperty("callRequest").GetProperty("customData");
+        var client = app.Server.CreateWebSocketClient();
+        var uri = new Uri("ws://localhost/ntt/media");
+        async Task<WebSocket> Open(string token)
+        {
+            var socket = await client.ConnectAsync(uri, ct);
+            var hello = new Dictionary<string, string>
+            {
+                ["event"] = "websocket:connected",
+                ["content-type"] = "audio/l16;rate=8000",
+                ["token"] = token,
+                ["historyId"] = data.Text("historyId"),
+            };
+            await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(hello).AsMemory(), WebSocketMessageType.Text, true, ct);
+            return socket;
+        }
+
+        var buffer = new byte[320];
+        using var rejected = await Open("invalid");
+        Assert.Equal(WebSocketMessageType.Close, (await rejected.ReceiveAsync(buffer.AsMemory(), ct)).MessageType);
+        Assert.False(app.Foundry.Connections.Reader.TryRead(out _));
+        using var media = await Open(data.Text("token"));
+        var foundry = await StartFoundry(app, ct);
+        await foundry.Send(new { type = "session.output_audio.delta", delta = Convert.ToBase64String(new byte[160]) }, ct);
+        var frame = await media.ReceiveAsync(buffer.AsMemory(), ct);
+        Assert.Equal(WebSocketMessageType.Binary, frame.MessageType);
+        Assert.Equal(320, frame.Count);
+        await media.SendAsync(buffer.AsMemory(), WebSocketMessageType.Binary, true, ct);
+        var input = await foundry.Receive("session.input_audio.append", ct);
+        Assert.Equal(new byte[160], Convert.FromBase64String(input.Text("audio")));
+        await media.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", ct);
+        _ = await foundry.Receive("session.close", ct);
+        await foundry.Send(new { type = "session.closed" }, ct);
+        Assert.Equal(WebSocketMessageType.Close, (await media.ReceiveAsync(buffer.AsMemory(), ct)).MessageType);
+    }
+
     private static Task SendText(WebSocket socket, string text, CancellationToken ct) =>
         socket.SendAsync(Encoding.UTF8.GetBytes(text).AsMemory(), WebSocketMessageType.Text, true, ct).AsTask();
+
+    private static void ConfigureNtt(PhoneOptions options)
+    {
+        options.NttCpaasBaseUrl = "https://ntt.test";
+        options.NttCpaasApiKey = "key";
+        options.NttCpaasWebhookSecret = "secret";
+        options.NttCpaasWebsocketEndpointConfigId = "endpoint";
+        options.NttCpaasNumber = PhoneFactory.Number;
+    }
 
     private static async Task<JsonSocket> OpenMedia(PhoneFactory app, string token, CancellationToken ct)
     {
@@ -760,6 +883,22 @@ public sealed class CallTests
         return http.SendAsync(request);
     }
 
+    private sealed class NttHandler : HttpMessageHandler
+    {
+        public List<string> Actions { get; } = [];
+
+        public JsonElement Body { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal("App key", request.Headers.Authorization?.ToString());
+            Assert.StartsWith("https://ntt.test/calls/1/calls/abc/", request.RequestUri!.AbsoluteUri);
+            Actions.Add(request.RequestUri.Segments.Last());
+            Body = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken);
+            return new(HttpStatusCode.OK);
+        }
+    }
+
     private sealed class FakeUpdates : ITwilioUpdates
     {
         public Exception? Failure { get; init; }
@@ -783,6 +922,8 @@ public sealed class CallTests
         public const string Number = "+81311112222";
         private readonly TestFiles files = new();
 
+        public NttHandler Ntt { get; } = new();
+
         public FakeFoundry Foundry { get; } = new();
 
         public bool ConfigureLiveCaptions { get; init; }
@@ -801,6 +942,7 @@ public sealed class CallTests
             }));
             builder.ConfigureTestServices(services =>
             {
+                services.AddHttpClient("NttCpaas").ConfigurePrimaryHttpMessageHandler(() => Ntt);
                 services.RemoveAll<PhoneOptions>();
                 services.AddSingleton(new PhoneOptions
                 {

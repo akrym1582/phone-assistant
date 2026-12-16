@@ -15,6 +15,7 @@ builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<TokenCredential>(_ => builder.Environment.IsDevelopment() ? new DefaultAzureCredential() : new ManagedIdentityCredential());
 builder.Services.AddHttpClient();
 builder.Services.AddHttpClient("OperatorSpeech").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient("NttCpaas").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient("Twilio").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddControllers();
 builder.Services.AddOpenApi();
@@ -35,6 +36,7 @@ builder.Services.AddSingleton<ILiveConnection>(sp => sp.GetRequiredService<Found
 builder.Services.AddSingleton<IAgentPublisher>(sp => sp.GetRequiredService<Foundry>());
 builder.Services.AddSingleton<SettingsService>();
 builder.Services.AddSingleton<Telephony>();
+builder.Services.AddSingleton<NttCpaas>();
 builder.Services.AddSingleton<ITwilioUpdates>(sp => sp.GetRequiredService<Telephony>());
 builder.Services.AddSingleton<Calls>();
 builder.Services.AddSignalR();
