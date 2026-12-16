@@ -143,7 +143,29 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
     /// <param name="ct">保存と外部サービスへの発行を中止するためのトークン。</param>
     /// <returns>公開された設定、ナレッジ、音声エージェントの版。</returns>
     /// <exception cref="PublicationConflict">ほかの編集者が先に公開した場合。</exception>
-    public async Task<Publication> Publish(SettingsInput settings, string expected, CancellationToken ct)
+    public async Task<Publication> Publish(SettingsInput settings, string expected, CancellationToken ct) =>
+        (await PublishWithPrior(settings, expected, ct)).Next;
+
+    /// <summary>国内番号を国際形式に揃え、不明な番号は照合対象から外します。</summary>
+    /// <param name="input">着信情報または設定画面の番号。</param>
+    /// <returns>国際形式に変換できない場合は null。</returns>
+    internal static string? NormalizeNumber(string? input)
+    {
+        var value = Regex.Replace(input ?? string.Empty, @"[ ()-]", string.Empty);
+        if (Regex.IsMatch(value, @"^0[1-9][0-9]{8,9}\z"))
+        {
+            value = "+81" + value[1..];
+        }
+
+        return Regex.IsMatch(value, @"^\+[1-9][0-9]{7,14}\z") ? value : null;
+    }
+
+    /// <summary>監査で版の取り違えが起きないよう、競合確認に使った設定も返します。</summary>
+    /// <param name="settings">公開する設定。</param>
+    /// <param name="expected">編集開始時の公開版。</param>
+    /// <param name="ct">公開の中止要求。</param>
+    /// <returns>更新前の設定と新しい公開版。</returns>
+    internal async Task<(SettingsInput Prior, Publication Next)> PublishWithPrior(SettingsInput settings, string expected, CancellationToken ct)
     {
         var prior = await Current(ct);
         if (prior.Id != expected)
@@ -190,21 +212,7 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
             old => (old?.PublicationId ?? "initial") == expected
             ? new(id) : throw new PublicationConflict(),
             ct);
-        return next;
-    }
-
-    /// <summary>国内番号を国際形式に揃え、不明な番号は照合対象から外します。</summary>
-    /// <param name="input">着信情報または設定画面の番号。</param>
-    /// <returns>国際形式に変換できない場合は null。</returns>
-    internal static string? NormalizeNumber(string? input)
-    {
-        var value = Regex.Replace(input ?? string.Empty, @"[ ()-]", string.Empty);
-        if (Regex.IsMatch(value, @"^0[1-9][0-9]{8,9}\z"))
-        {
-            value = "+81" + value[1..];
-        }
-
-        return Regex.IsMatch(value, @"^\+[1-9][0-9]{7,14}\z") ? value : null;
+        return (prior.Settings, next);
     }
 
     private static Prompts Customize(Prompts common, Person person) => common with

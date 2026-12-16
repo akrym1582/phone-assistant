@@ -1,3 +1,5 @@
+import { Audit } from "./audit";
+import { KnowledgeSource, type DraftSource } from "./knowledge-source";
 import { Dashboard } from "./dashboard";
 import { Reception } from "./reception";
 import { lazy, Suspense } from "react";
@@ -49,6 +51,7 @@ const routes = [
   { id: "departments", name: "部署", icon: Building2 },
   { id: "people", name: "個人別設定", icon: Users },
   { id: "knowledge", name: "ナレッジ", icon: BookOpen },
+  { id: "audit", name: "操作監査ログ", icon: ShieldCheck },
   { id: "settings", name: "設定", icon: Settings2 },
 ] as const;
 type Route = (typeof routes)[number]["id"];
@@ -94,6 +97,7 @@ export function App() {
   const identity = useSWR("identity", () => api.api.identity.$get(), {
     shouldRetryOnError: false,
   });
+  const [source, setSource] = useState<DraftSource>();
   const [route, setRoute] = useState<Route>(
     () =>
       routes.find((item) => "#" + item.id === location.hash.split("/")[0])
@@ -102,6 +106,7 @@ export function App() {
 
   useEffect(() => {
     function update() {
+      if (location.hash !== "#knowledge") setSource(undefined);
       setRoute(
         routes.find((item) => "#" + item.id === location.hash.split("/")[0])
           ?.id ?? "live",
@@ -152,16 +157,18 @@ export function App() {
           </span>
         </div>
         <nav aria-label="管理メニュー">
-          {routes.map(({ id, name, icon: Icon }) => (
-            <a
-              key={id}
-              href={"#" + id}
-              aria-current={id === route ? "page" : undefined}
-            >
-              <Icon size={19} />
-              {name}
-            </a>
-          ))}
+          {routes
+            .filter((item) => item.id !== "audit" || identity.data?.canEdit)
+            .map(({ id, name, icon: Icon }) => (
+              <a
+                key={id}
+                href={"#" + id}
+                aria-current={id === route ? "page" : undefined}
+              >
+                <Icon size={19} />
+                {name}
+              </a>
+            ))}
         </nav>
         <div className="account">
           <span>{identity.data.name}</span>
@@ -189,7 +196,26 @@ export function App() {
           <Dashboard load={() => api.api.dashboard.$get()} />
         )}
         {route === "live" && <Live />}
-        {route === "history" && <HistoryPage />}
+        {route === "history" && (
+          <HistoryPage
+            create={
+              identity.data.canEdit
+                ? (draft) => {
+                    setSource(draft);
+                    location.hash = "knowledge";
+                  }
+                : undefined
+            }
+          />
+        )}
+        {route === "audit" &&
+          (identity.data.canEdit ? (
+            <Audit
+              load={(before) => api.api.audit.$get({ query: { before } })}
+            />
+          ) : (
+            <p role="alert">操作監査ログの閲覧には編集権限が必要です。</p>
+          ))}
         {route === "operator" && <OperatorPage />}
         {(route === "settings" ||
           route === "people" ||
@@ -197,6 +223,12 @@ export function App() {
           route === "departments") && (
           <Configuration
             key={route}
+            source={
+              route === "knowledge" && identity.data.canEdit
+                ? source
+                : undefined
+            }
+            clearSource={() => setSource(undefined)}
             mode={route}
             editable={identity.data.canEdit === true}
           />
@@ -407,12 +439,13 @@ function Risk({
     </span>
   );
 }
-function HistoryPage() {
+function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
   const [id, setId] = useState<string | undefined>(
     () => /^#history\/(CA[a-f0-9]{32})$/i.exec(location.hash)?.[1],
   );
   const [offset, setOffset] = useState(0);
   const [filters, setFilters] = useState({
+    q: "",
     number: "",
     status: "",
     department: "",
@@ -426,6 +459,7 @@ function HistoryPage() {
     () =>
       api.api.calls.$get({
         query: {
+          q: filters.q || undefined,
           number: filters.number || undefined,
           status: filters.status || undefined,
           person: filters.person || undefined,
@@ -621,6 +655,7 @@ function HistoryPage() {
                 <Transcripts items={call.transcripts ?? []} />
               </div>
             </section>
+            {create && <KnowledgeSource call={call} create={create} />}
             <Transfers items={call.transfers ?? []} />
           </>
         )}
@@ -634,6 +669,7 @@ function HistoryPage() {
     const value = (name: string) => String(form.get(name) ?? "");
     setOffset(0);
     setFilters({
+      q: value("q").trim(),
       number: value("number"),
       status: value("status"),
       department: value("department"),
@@ -646,6 +682,15 @@ function HistoryPage() {
   return (
     <div className="stack">
       <form className="panel filters" onSubmit={submit}>
+        <label>
+          全文検索
+          <input
+            name="q"
+            maxLength={200}
+            defaultValue={filters.q}
+            placeholder="文字起こし・要約（空白で AND）"
+          />
+        </label>
         <label>
           担当者
           <input name="person" defaultValue={filters.person} />
@@ -836,11 +881,15 @@ function Transfers({ items }: { items: NonNullable<CallRecord["transfers"]> }) {
 }
 
 function Configuration({
+  source,
+  clearSource,
   mode,
   editable,
 }: {
+  source?: DraftSource;
   mode: "knowledge" | "people" | "departments" | "settings";
   editable: boolean;
+  clearSource: () => void;
 }) {
   const current = useSWR("settings", () => api.api.settings.$get());
   if (current.error) return <p role="alert">設定を取得できませんでした。</p>;
@@ -849,6 +898,8 @@ function Configuration({
   return (
     <Editor
       key={publication.id}
+      clearSource={clearSource}
+      source={source}
       initial={publication.settings}
       version={publication.id}
       agent={publication.agentVersion}
@@ -867,6 +918,8 @@ function Configuration({
 }
 
 function Editor({
+  source,
+  clearSource,
   initial,
   version,
   agent,
@@ -877,8 +930,10 @@ function Editor({
   initial: SettingsInput;
   version: string;
   agent: string;
+  source?: DraftSource;
   mode: "knowledge" | "people" | "departments" | "settings";
   editable: boolean;
+  clearSource: () => void;
   onSave: (settings: SettingsInput) => Promise<void>;
 }) {
   const [draft, setDraft] = useState(initial);
@@ -934,6 +989,8 @@ function Editor({
     return (
       <Suspense fallback={<p>読み込み中…</p>}>
         <KnowledgePage
+          clearSource={clearSource}
+          source={source}
           csv={draft.knowledgeCsv}
           dirty={draft.knowledgeCsv !== initial.knowledgeCsv}
           editable={editable}

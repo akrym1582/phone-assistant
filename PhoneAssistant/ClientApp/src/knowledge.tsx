@@ -1,3 +1,4 @@
+import type { DraftSource } from "./knowledge-source";
 import { useMemo, useState, type FormEvent } from "react";
 import { Plus } from "lucide-react";
 import { parse } from "csv-parse/browser/esm/sync";
@@ -49,6 +50,8 @@ function readCsv(csv: string) {
 type Entry = NonNullable<ReturnType<typeof readCsv>>["items"][number];
 
 export default function KnowledgePage({
+  source,
+  clearSource,
   csv,
   dirty,
   editable,
@@ -57,6 +60,8 @@ export default function KnowledgePage({
   onPublish,
   onChange,
 }: {
+  source?: DraftSource;
+  clearSource: () => void;
   csv: string;
   dirty: boolean;
   editable: boolean;
@@ -70,7 +75,18 @@ export default function KnowledgePage({
   const [category, setCategory] = useState("");
   const [page, setPage] = useState(0);
   const [edit, setEdit] = useState<{ original?: Entry; value: Entry } | null>(
-    null,
+    () =>
+      source && data && editable
+        ? {
+            value: {
+              row: Array(data.header.length).fill(""),
+              id: "",
+              category: "",
+              keywords: "",
+              ...source,
+            },
+          }
+        : null,
   );
   const [problem, setProblem] = useState("");
   if (!data)
@@ -103,6 +119,7 @@ export default function KnowledgePage({
       return;
     }
     onChange(next);
+    clearSource();
     setEdit(null);
     setProblem("");
     setCategory("");
@@ -153,6 +170,11 @@ export default function KnowledgePage({
           <div className="section-head">
             <h2>{edit.original ? "ナレッジの編集" : "ナレッジの追加"}</h2>
           </div>
+          {source && !edit.original && (
+            <p className="message">
+              通話から取り込んだ内容です。氏名・連絡先・個別の契約情報を削除し、回答の正確性を確認してください。
+            </p>
+          )}
           <div className="message form-grid">
             {fields.map((field) => {
               const props = {
@@ -194,6 +216,7 @@ export default function KnowledgePage({
               type="button"
               variant="outline"
               onClick={() => {
+                clearSource();
                 setEdit(null);
                 setProblem("");
               }}

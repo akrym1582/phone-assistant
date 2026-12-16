@@ -159,6 +159,7 @@ if (app.Environment.IsDevelopment() && app.Configuration.GetValue<bool>("Phone:L
     });
 }
 
+app.Use(AdminAudit.Record);
 app.UseAuthorization();
 app.Use(async (context, next) =>
 {

@@ -130,6 +130,8 @@ public sealed class CallTests
     /// <param name="status">期待する HTTP ステータス。</param>
     /// <returns>管理 API の認可を検証するテストのタスク。</returns>
     [Theory]
+    [InlineData("Phone.Viewer", "/api/audit", HttpStatusCode.Forbidden)]
+    [InlineData(null, "/api/audit", HttpStatusCode.Unauthorized)]
     [InlineData(null, "/api/live", HttpStatusCode.Unauthorized)]
     [InlineData(null, "/api/live/events", HttpStatusCode.Unauthorized)]
     [InlineData("External", "/api/settings", HttpStatusCode.Forbidden)]
@@ -684,6 +686,69 @@ public sealed class CallTests
             await foundry.Send(new { type = "response.event", delegation_id = id, @event = new { type = "response.output_item.done", item } }, ct);
             await foundry.Send(new { type = "response.event", delegation_id = id, @event = new { type = "response.completed" } }, ct);
         }
+    }
+
+    /// <summary>文字起こしと要約を横断して検索し、監査に機密情報が残らないことを確認します。</summary>
+    /// <returns>認証済みの管理 API を使うテスト。</returns>
+    [Fact]
+    public async Task SearchAndAudit()
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        var ct = TestContext.Token;
+        var now = DateTimeOffset.UtcNow;
+        var call = new CallRecord(Id, "+815000000104", now, "v1", "v1")
+        {
+            Transcripts = [new("s", "caller", now, now, "ＡＢＣの納期は？")],
+            Assessment = new("低", "通常", "確認", "見積依頼", "顧客", "不要"),
+        };
+        await app.Services.GetRequiredService<IRecords>().Update<CallRecord>("call", Id, _ => call, ct);
+        http.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Viewer");
+        http.DefaultRequestHeaders.Add("X-Test-User", "viewer-id");
+        var found = await http.GetFromJsonAsync<JsonElement>("/api/calls?q=abc%20見積", ct);
+        Assert.Equal(1, found.GetProperty("total").GetInt32());
+        var missing = await http.GetFromJsonAsync<JsonElement>("/api/calls?q=納期%20返品", ct);
+        Assert.Equal(0, missing.GetProperty("total").GetInt32());
+        Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/api/calls/" + Id, ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.GetAsync("/api/audit", ct)).StatusCode);
+        http.DefaultRequestHeaders.Remove("X-Test-Role");
+        http.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Editor");
+        var entries = await http.GetFromJsonAsync<AuditEntry[]>("/api/audit", ct);
+        Assert.NotNull(entries);
+        Assert.Equal(403, entries[0].Status);
+        Assert.Equal(Id, entries[1].Target);
+        Assert.Equal("viewer-id", entries[1].ActorId);
+        Assert.Equal("History", entries[2].Action);
+        Assert.Null(entries[2].Target);
+        var older = await http.GetFromJsonAsync<AuditEntry[]>("/api/audit?before=" + entries[1].Id, ct);
+        Assert.Equal(entries[2..], older);
+    }
+
+    /// <summary>設定の値を記録せず、変更された項目と公開版を監査できることを確認します。</summary>
+    /// <returns>初回公開と競合時の監査を検証するタスク。</returns>
+    [Fact]
+    public async Task AuditPublication()
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        http.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Editor");
+        http.DefaultRequestHeaders.Add("X-Phone-Admin", "1");
+        var ct = TestContext.Token;
+        var body = new
+        {
+            expected = "initial",
+            settings = Publication.Initial.Settings with { KnowledgeCsv = "id,category,question,answer,keywords\n1,受付,何時から？,9時から,時間\n" },
+        };
+        var published = await http.PutAsJsonAsync("/api/settings", body, ct);
+        published.EnsureSuccessStatusCode();
+        var result = await published.Content.ReadFromJsonAsync<JsonElement>(ct);
+        Assert.Equal(HttpStatusCode.Conflict, (await http.PutAsJsonAsync("/api/settings", body, ct)).StatusCode);
+        var entries = await http.GetFromJsonAsync<AuditEntry[]>("/api/audit", ct);
+        Assert.NotNull(entries);
+        Assert.Equal(409, entries[0].Status);
+        Assert.Empty(entries[0].Changes);
+        Assert.Equal(result.GetProperty("id").GetString(), entries[1].Target);
+        Assert.Equal("knowledgeCsv", Assert.Single(entries[1].Changes));
     }
 
     /// <summary>番号制限を先に適用し、許可した番号だけに休業案内を返します。</summary>

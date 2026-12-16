@@ -44,7 +44,7 @@ public sealed class CosmosRecords(Container container) : IRecords
                 return value;
             }
 
-            var ttl = value is CallRecord call ? call.TimeToLive : -1;
+            var ttl = value is CallRecord call ? call.TimeToLive : value is AuditEntry ? AuditEntry.RetentionDays * 86400 : -1;
             using var body = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new Document<T>(id, kind, ttl, value), DataJson.Options));
             using var written = exists
                 ? await container.ReplaceItemStreamAsync(body, id, new(kind), new() { IfMatchEtag = read.Headers.ETag }, ct)
@@ -63,20 +63,15 @@ public sealed class CosmosRecords(Container container) : IRecords
     }
 
     /// <inheritdoc/>
-    public async IAsyncEnumerable<T> List<T>(string kind, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    public IAsyncEnumerable<T> List<T>(string kind, CancellationToken ct) =>
+        Query<T>(kind, new QueryDefinition("SELECT c.data FROM c"), ct);
+
+    /// <inheritdoc/>
+    public async Task<AuditEntry[]> AuditPage(string before, CancellationToken ct)
     {
-        using var iterator = container.GetItemQueryStreamIterator(
-            new QueryDefinition("SELECT c.data FROM c"), requestOptions: new() { PartitionKey = new(kind) });
-        while (iterator.HasMoreResults)
-        {
-            using var response = await iterator.ReadNextAsync(ct);
-            response.EnsureSuccessStatusCode();
-            using var json = await JsonDocument.ParseAsync(response.Content, cancellationToken: ct);
-            foreach (var item in json.RootElement.GetProperty("Documents").EnumerateArray())
-            {
-                yield return item.GetProperty("data").Deserialize<T>(DataJson.Options)!;
-            }
-        }
+        var query = new QueryDefinition("SELECT TOP 50 c.data FROM c WHERE c.id < @before ORDER BY c.id DESC")
+            .WithParameter("@before", before);
+        return await Query<AuditEntry>("audit", query, ct).ToArrayAsync(ct);
     }
 
     /// <inheritdoc/>
@@ -86,6 +81,21 @@ public sealed class CosmosRecords(Container container) : IRecords
         if (response.StatusCode != HttpStatusCode.NotFound)
         {
             response.EnsureSuccessStatusCode();
+        }
+    }
+
+    private async IAsyncEnumerable<T> Query<T>(string kind, QueryDefinition query, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        using var iterator = container.GetItemQueryStreamIterator(query, requestOptions: new() { PartitionKey = new(kind) });
+        while (iterator.HasMoreResults)
+        {
+            using var response = await iterator.ReadNextAsync(ct);
+            response.EnsureSuccessStatusCode();
+            using var json = await JsonDocument.ParseAsync(response.Content, cancellationToken: ct);
+            foreach (var item in json.RootElement.GetProperty("Documents").EnumerateArray())
+            {
+                yield return item.GetProperty("data").Deserialize<T>(DataJson.Options)!;
+            }
         }
     }
 

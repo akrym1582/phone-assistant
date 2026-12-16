@@ -2,7 +2,7 @@
 
 [画面仕様とスクリーンショット](admin-screens.md)
 
-## ダッシュボード・受電履歴・AI 通話要約・着信制限と休業日
+## ダッシュボード・受電履歴・AI 通話要約・ナレッジ化支援・操作監査ログ・着信制限と休業日
 
 Node.js 24 以上、日本語フォント、Chromium を用意し、リポジトリのルートで実行します。ブラウザーのパスは環境に合わせて変更してください。
 
@@ -14,7 +14,7 @@ PHONE_DEMO_BROWSER=/usr/bin/chromium PHONE_DEMO_SCREENSHOTS=docs/images/admin \
   node tools/admin-demo/capture-reception.mjs
 ```
 
-Playwright がビルド済みの管理画面を 1440 × 900 で開き、`dashboard.png`、`summary-list.png`、`ai-summary.png`、`reception.png` を上書きします。出力先の指定を省くと `.artifacts/admin-demo` に保存します。API 応答はスクリプト内の固定データです。外部サービスへの接続、設定の公開、AI 分析、メール送信は行いません。
+Playwright がビルド済みの管理画面を 1440 × 900 で開き、`dashboard.png`、`summary-list.png`、`ai-summary.png`、`knowledge-draft.png`、`audit.png`、`reception.png` を上書きします。出力先の指定を省くと `.artifacts/admin-demo` に保存します。API 応答はスクリプト内の固定データです。外部サービスへの接続、設定の公開、AI 分析、メール送信は行いません。
 
 ## 模擬ホストを使う画面
 

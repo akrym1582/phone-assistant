@@ -1,3 +1,5 @@
+using PhoneAssistant.Models;
+
 namespace PhoneAssistant.Repositories;
 
 /// <summary>
@@ -35,6 +37,12 @@ public interface IRecords
     /// <param name="ct">列挙を中止するためのトークン。</param>
     /// <returns>順序を保証しない非同期の文書一覧。</returns>
     IAsyncEnumerable<T> List<T>(string kind, CancellationToken ct);
+
+    /// <summary>新しい操作が追加されても前のページと重複しないよう ID 順に取得します。</summary>
+    /// <param name="before">この ID より古い記録を返すための境界。</param>
+    /// <param name="ct">読み込みの中止要求。</param>
+    /// <returns>新しい順に最大50件の監査記録。</returns>
+    Task<AuditEntry[]> AuditPage(string before, CancellationToken ct);
 
     /// <summary>
     /// 期限切れなどで不要になった文書を削除します。同じ削除を再試行しても、すでに消えていれば完了として扱います。

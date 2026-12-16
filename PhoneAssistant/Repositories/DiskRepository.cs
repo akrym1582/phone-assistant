@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using PhoneAssistant.Models;
 
 namespace PhoneAssistant.Repositories;
 
@@ -59,6 +60,26 @@ public sealed class DiskRepository(IWebHostEnvironment env) : IRecords, IAudioSt
                 yield return item;
             }
         }
+    }
+
+    /// <inheritdoc/>
+    public async Task<AuditEntry[]> AuditPage(string before, CancellationToken ct)
+    {
+        var cutoff = DateTimeOffset.UtcNow.AddDays(-AuditEntry.RetentionDays);
+        List<AuditEntry> entries = [];
+        await foreach (var entry in List<AuditEntry>("audit", ct))
+        {
+            if (entry.At <= cutoff)
+            {
+                await Delete("audit", entry.Id, ct);
+            }
+            else if (string.CompareOrdinal(entry.Id, before) < 0)
+            {
+                entries.Add(entry);
+            }
+        }
+
+        return [.. entries.OrderByDescending(item => item.Id, StringComparer.Ordinal).Take(50)];
     }
 
     /// <inheritdoc/>

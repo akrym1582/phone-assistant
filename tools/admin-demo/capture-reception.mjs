@@ -42,6 +42,22 @@ const fixtures = {
   "/api/calls": { total: 1, items: [call] },
   ["/api/calls/" + call.id]: {
     ...call,
+    transcripts: [
+      {
+        segment: "demo",
+        speaker: "caller",
+        at: call.started,
+        until: call.started,
+        text: "見積書の納期を確認するにはどうすればよいですか？",
+      },
+      {
+        segment: "demo",
+        speaker: "assistant",
+        at: call.ended,
+        until: call.ended,
+        text: "担当者が確認のうえ、折り返しご連絡します。",
+      },
+    ],
     assessment: {
       summary: call.summary,
       caller: "山田様",
@@ -51,6 +67,32 @@ const fixtures = {
       advice: "納期を確認し、本日午後に折り返してください。",
     },
   },
+  "/api/audit": [
+    {
+      id: "3",
+      at: "2026-05-15T10:45:00+09:00",
+      actor: "デモ管理者",
+      action: "Publish",
+      changes: ["knowledgeCsv"],
+      target: "demo-v2",
+      status: 200,
+    },
+    {
+      id: "2",
+      at: "2026-05-15T10:40:00+09:00",
+      actor: "デモ管理者",
+      action: "Detail",
+      target: call.id,
+      status: 200,
+    },
+    {
+      id: "1",
+      at: "2026-05-15T10:39:00+09:00",
+      actor: "デモ管理者",
+      action: "History",
+      status: 200,
+    },
+  ],
   "/api/settings": {
     id: "demo",
     agentVersion: "v1",
@@ -109,15 +151,27 @@ try {
     ["dashboard", "dashboard", "日別の着信"],
     ["history", "summary-list", "受電一覧"],
     ["history/" + call.id, "ai-summary", "AI 通話要約"],
+    ["knowledge", "knowledge-draft", "ナレッジの追加"],
+    ["audit", "audit", "管理操作の記録"],
     ["settings", "reception", "着信許可・拒否"],
   ]) {
     if (name === "ai-summary")
       await page.getByRole("button", { name: "開く" }).click();
-    else await page.goto("http://127.0.0.1/#" + hash);
+    else if (hash === "knowledge") {
+      await page.getByText("ナレッジ化支援").click();
+      await page.getByText("ナレッジの下書きを作成").click();
+      await page.getByLabel(/ID（必須/).fill("estimate-delivery");
+    } else await page.goto("http://127.0.0.1/#" + hash);
     const target = page.getByRole("heading", { name: heading });
     await target.waitFor({ timeout: 5000 });
     if (hash.startsWith("history"))
-      await page.getByText(call.summary).waitFor({ timeout: 5000 });
+      await page.getByText(call.summary, { exact: true }).waitFor({ timeout: 5000 });
+    if (hash === "history") {
+      await page.getByLabel("全文検索").fill("見積書 納期");
+      await page.getByText("絞り込む").click();
+      await page.getByText(call.summary, { exact: true }).waitFor();
+    }
+    if (hash === "audit") await page.getByText("設定公開").waitFor();
     if (hash === "settings")
       await target.evaluate((el) => el.closest("section").scrollIntoView());
     await page.evaluate(() => document.fonts.ready);
