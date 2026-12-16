@@ -105,7 +105,7 @@ export function Dashboard({ load }: { load: () => Promise<DailyCalls[]> }) {
                 </time>
                 <div className="flex-1 rounded bg-slate-100">
                   <div
-                    className="h-3 rounded bg-teal-600"
+                    className="h-3 rounded bg-blue-600"
                     style={{
                       width: (Number(day.total ?? 0) * 100) / peak + "%",
                     }}

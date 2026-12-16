@@ -4,10 +4,10 @@
   font-family:
     "Hiragino Sans", "Yu Gothic", "Noto Sans JP", system-ui, sans-serif;
   color: #16293b;
-  background: #f4f7f8;
+  background: #f4f7fc;
   font-synthesis: none;
-  --primary: #14776b;
-  --border: #dce5e9;
+  --primary: #1d4ed8;
+  --border: #dce4f1;
   --muted: #506474;
 }
 
@@ -43,7 +43,7 @@ button:disabled {
   cursor: default;
 }
 :focus-visible {
-  outline: 2px solid #148b7d;
+  outline: 2px solid #2563eb;
   outline-offset: 3px;
 }
 
@@ -59,8 +59,8 @@ button:disabled {
   display: flex;
   flex-direction: column;
   padding: 26px 17px 18px;
-  background: #102330;
-  color: #eff8fa;
+  background: #102342;
+  color: #eff6ff;
 }
 .brand {
   display: flex;
@@ -73,7 +73,7 @@ button:disabled {
 .brand small {
   display: block;
   font-size: 0.72rem;
-  color: #a9c3ca;
+  color: #adc4e6;
   margin-top: 0.3rem;
   font-weight: 500;
 }
@@ -83,7 +83,7 @@ button:disabled {
   display: grid;
   place-items: center;
   border-radius: 0.7rem;
-  background: #1b766b;
+  background: #2563eb;
   color: #fff;
   flex: none;
 }
@@ -97,28 +97,28 @@ button:disabled {
   gap: 0.75rem;
   padding: 11px 12px;
   border-radius: 0.6rem;
-  color: #c8dce1;
+  color: #d1dff5;
   font-size: 0.9rem;
 }
 .sidebar nav a:hover {
-  background: #1b3442;
+  background: #19355c;
 }
 .sidebar nav a[aria-current] {
-  color: #eefefa;
-  background: #214b4d;
+  color: #f8fbff;
+  background: #214e91;
   font-weight: 690;
 }
 .account {
   margin-top: auto;
   padding: 0.8rem 0.55rem 0;
-  border-top: 1px solid #344955;
+  border-top: 1px solid #32496c;
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 0.5rem;
 }
 .account span {
-  color: #c8dce1;
+  color: #d1dff5;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -129,7 +129,7 @@ button:disabled {
   border-radius: 0.5rem;
 }
 .account button:hover {
-  background: #214b4d;
+  background: #214e91;
 }
 
 .workspace {
@@ -149,8 +149,8 @@ button:disabled {
   height: 48px;
   display: grid;
   place-items: center;
-  background: #dfefeb;
-  color: #176e63;
+  background: #dbeafe;
+  color: #1d4ed8;
   border-radius: 0.8rem;
 }
 .panel {
@@ -236,8 +236,8 @@ button:disabled {
   width: 58px;
   height: 58px;
   border-radius: 1rem;
-  background: #eaf2f3;
-  color: #398179;
+  background: #e7effc;
+  color: #315fad;
   margin-bottom: 0.25rem;
 }
 .empty p {
@@ -255,8 +255,8 @@ button:disabled {
   white-space: nowrap;
 }
 .status.good {
-  color: #166758;
-  background: #e2f3ec;
+  color: #1e40af;
+  background: #e5efff;
 }
 .status.alert {
   color: #8c4a15;
@@ -282,7 +282,7 @@ button:disabled {
 }
 .call-list button:hover,
 .call-list button.active-call {
-  background: #edf6f4;
+  background: #eff6ff;
 }
 .call-content {
   padding: 0.5rem 1rem 1rem;
@@ -305,7 +305,7 @@ button:disabled {
   list-style: none;
 }
 .transcripts li {
-  background: #f1f6f7;
+  background: #f1f5fb;
   padding: 0.65rem 0.75rem;
   border-radius: 0.55rem;
 }
@@ -428,7 +428,7 @@ tr:last-child td {
   display: grid;
   place-items: center;
   padding: 16px;
-  background: #ebf2f3;
+  background: #eaf1fc;
 }
 .login-card {
   display: grid;
@@ -439,7 +439,7 @@ tr:last-child td {
   border: 1px solid var(--border);
   border-radius: 1rem;
   background: #fff;
-  box-shadow: 0 12px 36px #1d40471a;
+  box-shadow: 0 12px 36px #1e3a8a1a;
 }
 .login-card p {
   color: var(--muted);
@@ -630,7 +630,7 @@ tr:last-child td {
   width: 100%;
   height: 3.25rem;
   margin-top: 0.25rem;
-  background: #eef7f8;
+  background: #eff6ff;
   border: 1px solid var(--border);
   border-radius: 0.4rem;
 }
