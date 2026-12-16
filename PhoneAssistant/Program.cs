@@ -39,6 +39,7 @@ builder.Services.AddSingleton<ITwilioUpdates>(sp => sp.GetRequiredService<Teleph
 builder.Services.AddSingleton<Calls>();
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<OperatorDesk>();
+builder.Services.AddSingleton<OperatorLiveCaptions>();
 builder.Services.AddSingleton<RecordingWriter>();
 builder.Services.AddSingleton<RecordingRecovery>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RecordingRecovery>());
