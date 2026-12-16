@@ -7,7 +7,7 @@ using PhoneAssistant.Repositories;
 namespace PhoneAssistant.Services;
 
 /// <summary>
-/// 1 通話の Twilio 音声と、同じ通話中に開く Foundry セッションを結びつけます。AI の接続だけが途切れても、発信者の回線と録音は同じ着信として扱います。
+/// 1 通話の 電話音声と、同じ通話中に開く Foundry セッションを結びつけます。AI の接続だけが途切れても、発信者の回線と録音は同じ着信として扱います。
 /// </summary>
 /// <param name="calls">通話状態と接続区間を履歴に反映するサービス。</param>
 /// <param name="settings">着信時に固定された運用設定の取得元。</param>
@@ -25,14 +25,15 @@ public sealed class CallRelay(
     private static readonly string WaitingTone = MakeWaitingTone();
 
     /// <summary>
-    /// 署名検証を済ませた Twilio 接続で音声中継を開始し、接続の終了まで通話を扱います。最後に AI セッションの終了と録音の保存を試みます。
+    /// 署名検証を済ませた 電話接続で音声中継を開始し、接続の終了まで通話を扱います。最後に AI セッションの終了と録音の保存を試みます。
     /// </summary>
-    /// <param name="webSocket">Twilio との WebSocket 接続。</param>
+    /// <param name="webSocket">電話事業者との WebSocket 接続。</param>
     /// <param name="request">接続要求を終了させるためのトークン。</param>
+    /// <param name="ntt">NTT の接続だけで使用する認証元。省略時は Twilio。</param>
     /// <returns>中継と後片付けが終わるまでのタスク。</returns>
-    public async Task Run(WebSocket webSocket, CancellationToken request)
+    public async Task Run(WebSocket webSocket, CancellationToken request, NttCpaas? ntt = null)
     {
-        using var twilio = new JsonSocket(webSocket);
+        using var phone = new JsonSocket(webSocket);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(request, lifetime.ApplicationStopping);
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
         startup.CancelAfter(TimeSpan.FromSeconds(10));
@@ -47,17 +48,41 @@ public sealed class CallRelay(
         Task? live = null;
         try
         {
-            var start = await WaitFor(twilio, "start", startup.Token);
-            var parameters = start.GetProperty("start");
-            var id = parameters.Text("callSid");
-            if (!Telephony.IsCallId(id) || !telephony.Owns(parameters.Text("accountSid")) ||
-                !telephony.CanStream(id, parameters.GetProperty("customParameters").Text("token")))
+            string id;
+            string sid;
+            AudioFormat inputFormat;
+            NttAudio? audio = null;
+            if (ntt is not null)
             {
-                return;
+                if (await phone.Receive(startup.Token) is not { } connected ||
+                    connected.Text("event") != "websocket:connected" ||
+                    connected.Text("content-type") != "audio/l16;rate=8000" ||
+                    !ntt.CanStream(connected.Text("historyId"), connected.Text("token")))
+                {
+                    return;
+                }
+
+                id = connected.Text("historyId");
+                sid = id;
+                audio = new(webSocket);
+                inputFormat = AudioFormat.Twilio;
+            }
+            else
+            {
+                var start = await WaitFor(phone, "start", startup.Token);
+                var parameters = start.GetProperty("start");
+                id = parameters.Text("callSid");
+                if (!Telephony.IsCallId(id) || !telephony.Owns(parameters.Text("accountSid")) ||
+                    !telephony.CanStream(id, parameters.GetProperty("customParameters").Text("token")))
+                {
+                    return;
+                }
+
+                sid = parameters.Text("streamSid");
+                var format = parameters.GetProperty("mediaFormat");
+                inputFormat = AudioFormat.Parse(format.Text("encoding"), format.Integer("sampleRate"), format.Integer("channels"));
             }
 
-            var format = parameters.GetProperty("mediaFormat");
-            var inputFormat = AudioFormat.Parse(format.Text("encoding"), format.Integer("sampleRate"), format.Integer("channels"));
             var initial = await calls.Get(id, startup.Token);
             if (initial is null || initial.Ended is not null)
             {
@@ -68,7 +93,7 @@ public sealed class CallRelay(
             var session = new AudioSegment(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow);
             var current = await calls.Update(
                 id,
-                old => old.Ended is not null || old.Status != "starting" ? old : old with
+                old => old.Ended is not null || old.Status != (ntt is null ? "starting" : "ntt_connecting") ? old : old with
                 {
                     Segments = [.. old.Segments, session],
                     Status = "answering",
@@ -83,13 +108,20 @@ public sealed class CallRelay(
             callId = id;
             segment = session.Id;
             capture = recordings.Begin(current, segment, publication.Settings.SegmentSeconds);
-            var stream = new StreamState(twilio, parameters.Text("streamSid"), capture, session);
+            var stream = new StreamState(phone, sid, capture, session, audio);
             streamState = stream;
             frames = Pace(stream, session.Started, new AudioRoute(inputFormat, AudioFormat.Twilio), stop.Token);
             live = RunFoundry(id, segment, current.Transfers.LastOrDefault(), publication, stream, stop.Token);
+            if (audio is not null)
+            {
+                await audio.Receive(stream.Input.Writer, stop.Token);
+                stopped = true;
+                return;
+            }
+
             while (true)
             {
-                var next = await twilio.Receive(stop.Token);
+                var next = await phone.Receive(stop.Token);
                 if (next is null)
                 {
                     break;
@@ -124,7 +156,7 @@ public sealed class CallRelay(
         }
         catch (Exception e)
         {
-            log.LogWarning(e, "Twilio media connection ended for {Call}", callId);
+            log.LogWarning(e, "Phone media connection ended for {Call}", callId);
         }
         finally
         {
@@ -186,7 +218,7 @@ public sealed class CallRelay(
                     return old with
                     {
                         Segments = [.. old.Segments.Select(s => s.Id == segment ? s with { Ended = ended } : s)],
-                        Disconnects = stopped ? old.Disconnects : [.. old.Disconnects, new(segment, "twilio", ended, reason)],
+                        Disconnects = stopped ? old.Disconnects : [.. old.Disconnects, new(segment, ntt is null ? "twilio" : "ntt", ended, reason)],
                         Partial = old.Partial || !stopped || capture.Dropped,
                         Ended = last && !transferring ? old.Ended ?? ended : old.Ended,
                         Status = last && !transferring && old.Ended is null ? (stopped ? "completed" : "interrupted") : old.Status,
@@ -205,7 +237,7 @@ public sealed class CallRelay(
                 }
                 catch (Exception e) when (e is WebSocketException or OperationCanceledException)
                 {
-                    log.LogDebug(e, "Could not acknowledge Twilio stream closure");
+                    log.LogDebug(e, "Could not acknowledge phone stream closure");
                 }
             }
         }
@@ -707,7 +739,7 @@ public sealed class CallRelay(
         public TaskCompletionSource Failed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    private sealed class StreamState(JsonSocket socket, string sid, RecordingWriter.Capture capture, AudioSegment segment)
+    private sealed class StreamState(JsonSocket socket, string sid, RecordingWriter.Capture capture, AudioSegment segment, NttAudio? audio)
     {
         private readonly SemaphoreSlim playbackGate = new(1);
         private readonly PlaybackMarks marks = new();
@@ -774,6 +806,14 @@ public sealed class CallRelay(
 
                 scheduledUntil = scheduledUntil < now ? now : scheduledUntil;
                 var frame = new AudioFrame(outputIndex++, scheduledUntil, bytes, "sent");
+                if (audio is not null)
+                {
+                    await audio.Send(bytes, ct);
+                    Capture.Audio("assistant", frame);
+                    scheduledUntil = scheduledUntil.AddMilliseconds(bytes.Length / 8.0);
+                    return;
+                }
+
                 var id = $"p{frame.Index}";
                 await socket.Send(new { @event = "media", streamSid = sid, media = new { payload } }, ct);
                 Capture.Audio("assistant", frame);
@@ -829,6 +869,12 @@ public sealed class CallRelay(
 
                 scheduledUntil = DateTimeOffset.UtcNow;
                 audibleUntil = scheduledUntil;
+                if (audio is not null)
+                {
+                    audio.Clear();
+                    return;
+                }
+
                 await socket.Send(new { @event = "clear", streamSid = sid }, ct);
             }
             finally
@@ -866,6 +912,7 @@ public sealed class CallRelay(
             try
             {
                 audibleUntil = DateTimeOffset.UtcNow.AddMilliseconds(180);
+                audio?.Clear();
                 if (!marks.IsPlaying)
                 {
                     return;

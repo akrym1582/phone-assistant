@@ -154,4 +154,24 @@ public sealed class PhoneOptions
     /// 開発環境で ASP.NET Core の起動に合わせて Vite を立ち上げるかどうかを取得または設定します。
     /// </remarks>
     public bool LaunchVite { get; set; } = true;
+
+    /// <summary>Gets or sets the NTT CPaaS ApiKey.</summary>
+    /// <remarks>Calls API へ送る秘密値です。App 接頭辞は付けません。</remarks>
+    public string NttCpaasApiKey { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the NTT CPaaS BaseUrl.</summary>
+    /// <remarks>契約先の HTTPS オリジンです。通知内の URL へ資格情報を転送しません。</remarks>
+    public string NttCpaasBaseUrl { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the NTT CPaaS Number.</summary>
+    /// <remarks>着信を受け付ける国番号付きの電話番号です。</remarks>
+    public string NttCpaasNumber { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the NTT CPaaS WebhookSecret.</summary>
+    /// <remarks>通知の Basic 認証に使用する専用パスワードです。</remarks>
+    public string NttCpaasWebhookSecret { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the NTT CPaaS WebsocketEndpointConfigId.</summary>
+    /// <remarks>8 kHz で登録した WebSocket エンドポイントの ID です。</remarks>
+    public string NttCpaasWebsocketEndpointConfigId { get; set; } = string.Empty;
 }
