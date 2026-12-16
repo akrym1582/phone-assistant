@@ -1,0 +1,161 @@
+using System.Text.Json;
+using PhoneAssistant.Models;
+using PhoneAssistant.Repositories;
+
+namespace PhoneAssistant.Services;
+
+/// <summary>受電キーのない対話端末で、公開済みの応対設定を音声で試します。</summary>
+/// <param name="options">テストモードの判定に使う起動設定。</param>
+/// <param name="settings">公開済みのエージェントとナレッジ。</param>
+/// <param name="foundry">音声セッションの接続先。</param>
+internal sealed class ConsoleConversation(PhoneOptions options, SettingsService settings, ILiveConnection foundry) : BackgroundService
+{
+    /// <inheritdoc/>
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        if (!options.ConsoleMode || Console.IsInputRedirected)
+        {
+            return;
+        }
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            Console.WriteLine("AI 会話テスト（受電停止中） Enter で開始、Ctrl+C で終了");
+            try
+            {
+                await WaitForEnter(stoppingToken);
+                if (string.IsNullOrWhiteSpace(options.FoundryProject))
+                {
+                    Console.WriteLine("Phone:FoundryProject、LiveModel、ResponsesModel を設定して再起動してください。");
+                    continue;
+                }
+
+                var publication = await settings.Current(stoppingToken);
+                if (string.IsNullOrEmpty(publication.AgentVersion))
+                {
+                    Console.WriteLine("初期設定を Foundry に公開して会話を始めるには Y を押してください。他のキーで戻ります。");
+                    if (await ReadKey(stoppingToken) != ConsoleKey.Y)
+                    {
+                        continue;
+                    }
+
+                    publication = await settings.Publish(publication.Settings, publication.Id, stoppingToken);
+                }
+
+                await Talk(publication, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (DllNotFoundException)
+            {
+                Console.WriteLine("SDL2 の音声ライブラリをインストールしてください。");
+            }
+            catch (Exception e)
+            {
+                Console.WriteLine($"会話テストを終了しました。{e.Message}");
+            }
+        }
+    }
+
+    private static async Task<ConsoleKey> ReadKey(CancellationToken ct)
+    {
+        while (!Console.KeyAvailable)
+        {
+            await Task.Delay(100, ct);
+        }
+
+        return Console.ReadKey(true).Key;
+    }
+
+    private static async Task WaitForEnter(CancellationToken ct)
+    {
+        while (await ReadKey(ct) != ConsoleKey.Enter)
+        {
+            ct.ThrowIfCancellationRequested();
+        }
+    }
+
+    private static async Task Capture(ConsoleAudio audio, JsonSocket socket, AudioRoute input, CancellationToken ct)
+    {
+        var frame = new byte[640];
+        while (!ct.IsCancellationRequested)
+        {
+            if (audio.Read(frame))
+            {
+                await socket.Send(new { type = "session.input_audio.append", audio = Convert.ToBase64String(input.Transform(frame)) }, ct);
+            }
+            else
+            {
+                await Task.Delay(5, ct);
+            }
+        }
+    }
+
+    private static async Task Listen(ConsoleAudio audio, JsonSocket socket, AudioRoute output, Publication publication, CancellationToken ct)
+    {
+        var delegation = new Delegations();
+        while (await socket.Receive(ct) is { } message)
+        {
+            switch (message.Text("type"))
+            {
+                case "session.output_audio.delta":
+                    audio.Play(output.Transform(Convert.FromBase64String(message.Text("delta"))));
+                    break;
+                case "response.event":
+                    var requests = delegation.Handle(message);
+                    foreach (var request in requests)
+                    {
+                        using var args = JsonDocument.Parse(request.Arguments);
+                        object result = request.Name switch
+                        {
+                            "search_knowledge" => new { candidates = SettingsService.Search(publication.Knowledge, args.RootElement.Text("query")) },
+                            "record_knowledge_use" => new { recorded = Array.Empty<string>() },
+                            _ => new { error = "テスト中は転送できません。" },
+                        };
+                        var item = new { type = "function_call_output", call_id = request.CallId, output = JsonSerializer.Serialize(result, DataJson.Options) };
+                        await socket.Send(new { type = "response.item.create", item }, ct);
+                    }
+
+                    if (requests.Length > 0)
+                    {
+                        await socket.Send(new { type = "response.create" }, ct);
+                    }
+
+                    break;
+                case "error":
+                    throw new InvalidOperationException("Foundry が音声要求を拒否しました。");
+                case "session.closed":
+                    return;
+            }
+        }
+    }
+
+    private async Task Talk(Publication publication, CancellationToken ct)
+    {
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        startup.CancelAfter(TimeSpan.FromSeconds(20));
+        using var socket = await foundry.Connect(publication.AgentVersion, startup.Token);
+        var started = await CallRelay.WaitFor(socket, "session.started", startup.Token);
+        var format = started.GetProperty("session").GetProperty("audio").GetProperty("format");
+        var remote = AudioFormat.Parse(format.Text("type"), format.Integer("rate"), format.Integer("channels", 1));
+        var local = new AudioFormat(Codec.Pcm16, 16000, 1);
+        using var audio = new ConsoleAudio();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Console.WriteLine("会話中です。Enter でマイクとスピーカーを停止します。");
+        var input = Capture(audio, socket, new(local, remote), stop.Token);
+        var output = Listen(audio, socket, new(remote, local), publication, stop.Token);
+        var end = WaitForEnter(stop.Token);
+        await Task.WhenAny(input, output, end);
+        await stop.CancelAsync();
+        try
+        {
+            await Task.WhenAll(input, output, end);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            // 先に終わった方向に合わせて、反対側の入出力も終了します。
+        }
+    }
+}

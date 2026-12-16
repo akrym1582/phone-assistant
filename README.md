@@ -41,6 +41,8 @@
 
 [YAML の初期テンプレート](PhoneAssistant/prompts.yaml) には `system`、`greeting`、`routing`、`fallback` の4項目があります。それぞれ、全体の応対方針、最初の挨拶、転送の判断、回答が見つからないときの応対を指定します。
 
+管理画面の **ナレッジ** で質問や回答を検索し、カテゴリで絞り込めます。編集者は「ナレッジを追加」または各項目の「編集」「削除」で下書きを変更し、**公開する** を押すと次の着信から反映されます。画面を移動する前に公開してください。一括登録は **設定 → プロンプトとナレッジ** の `knowledge.csv` から行います。
+
 [ナレッジ CSV の初期テンプレート](PhoneAssistant/knowledge.csv) は UTF-8 で保存します。たとえば、次の行を追加すると、受付時間を尋ねられた際に検索できる資料になります。
 
 ```csv
@@ -112,6 +114,17 @@ dotnet run --project PhoneAssistant
 ブラウザーで `http://localhost:5173` を開くと Vite の管理画面にアクセスできます。ASP.NET Core は `http://localhost:5080` で動作し、開発画面が API とライブ通知を転送します。通常は管理画面の操作に Entra 設定とロールが必要です。ローカルの Web リダイレクト URI は `http://localhost:5173/signin-oidc` です。外部からの電話をローカル環境で試す場合は、WebSocket を通せる公開 HTTPS オリジンが別途必要です。
 
 環境設定は `Phone__<項目名>` の環境変数で渡せます。ソース中の設定ファイルへ秘密値を書き込まないでください。Cosmos と Blob の接続先を省略した開発環境では、データを `PhoneAssistant/App_Data` に保存します。実際の着信や顧客データを開発用の保存先へ持ち込まないでください。
+
+### コンソールで AI と会話する
+
+`Phone__TwilioAuthToken` と `Phone__NttCpaasApiKey` を両方空にして起動すると、電話とブラウザーの受電が停止し、対話端末から会話できます。管理画面を使わずに試すには次の手順で起動します。
+
+1. マイクとスピーカーがある PC に SDL2 を用意します。Ubuntu は `libsdl2-2.0-0`、macOS は `brew install sdl2`、Windows は実行環境と同じアーキテクチャの `SDL2.dll` を PATH の通った場所に置きます。
+2. `Phone__FoundryProject` にプロジェクト URL、`Phone__LiveModel` と `Phone__ResponsesModel` にデプロイ名を設定します。開発環境では `az login` などで Foundry にアクセスできるアカウントにサインインします。
+3. リポジトリ直下で `dotnet run --project PhoneAssistant -- --Phone:LaunchVite=false` を実行します。Enter で開始します。初回は Y で初期プロンプトとナレッジを公開します。公開済みの場合はその版を使います。
+4. 既定のマイクに話しかけると、既定のスピーカーから AI が応答します。Enter で会話を終了し、Ctrl+C でアプリを終了します。
+
+音声は Foundry に送信されます。テスト会話ではナレッジ検索を使えます。アプリの履歴、録音、部署転送、報告メールは対象外です。標準入力をリダイレクトした起動ではマイクは開きません。
 
 ### サインインを省略して全権限で試す
 

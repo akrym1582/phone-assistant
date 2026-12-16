@@ -720,6 +720,25 @@ public sealed class CallTests
         Assert.Equal(allowed, response.User.IsInRole("Phone.Editor"));
     }
 
+    /// <summary>電話キーが両方空なら、権限を持つ利用者も受電待機に接続できません。</summary>
+    /// <returns>テストモードの切り替えと受電経路を確認するタスク。</returns>
+    [Fact]
+    public async Task ConsoleModeDisablesReception()
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        var options = app.Services.GetRequiredService<PhoneOptions>();
+        Assert.False(options.ConsoleMode);
+        options.TwilioAuthToken = " ";
+        Assert.True(options.ConsoleMode);
+        Assert.False(app.Services.GetRequiredService<Telephony>().Configured);
+        Assert.False(app.Services.GetRequiredService<NttCpaas>().Enabled);
+        using var response = await http.PostAsync("/operator/hub/negotiate", null, TestContext.Token);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        options.NttCpaasApiKey = "test";
+        Assert.False(options.ConsoleMode);
+    }
+
     /// <summary>設定がそろった事業者だけで受電し、両方ある場合は既存の Twilio を優先します。</summary>
     [Fact]
     public void NttSelectionRequiresCompleteSettings()

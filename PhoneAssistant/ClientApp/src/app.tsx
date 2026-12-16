@@ -1,7 +1,9 @@
+import { lazy, Suspense } from "react";
 import { People } from "./people";
 import { OperatorPage } from "./operator";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
+  BookOpen,
   Users,
   Activity,
   ArrowLeft,
@@ -34,12 +36,15 @@ import { Button } from "./components/ui/button";
 
 const http = axios.create({ headers: { "X-Phone-Admin": "1" } });
 const api = generated(aspida(http));
+const KnowledgePage = lazy(() => import("./knowledge"));
+
 const routes = [
   { id: "live", name: "ライブ監視", icon: Radio },
   { id: "history", name: "受電履歴", icon: History },
   { id: "operator", name: "受電", icon: Phone },
   { id: "departments", name: "部署", icon: Building2 },
   { id: "people", name: "個人別設定", icon: Users },
+  { id: "knowledge", name: "ナレッジ", icon: BookOpen },
   { id: "settings", name: "設定", icon: Settings2 },
 ] as const;
 type Route = (typeof routes)[number]["id"];
@@ -179,6 +184,7 @@ export function App() {
         {route === "operator" && <OperatorPage />}
         {(route === "settings" ||
           route === "people" ||
+          route === "knowledge" ||
           route === "departments") && (
           <Configuration
             key={route}
@@ -806,7 +812,7 @@ function Configuration({
   mode,
   editable,
 }: {
-  mode: "people" | "departments" | "settings";
+  mode: "knowledge" | "people" | "departments" | "settings";
   editable: boolean;
 }) {
   const current = useSWR("settings", () => api.api.settings.$get());
@@ -844,7 +850,7 @@ function Editor({
   initial: SettingsInput;
   version: string;
   agent: string;
-  mode: "people" | "departments" | "settings";
+  mode: "knowledge" | "people" | "departments" | "settings";
   editable: boolean;
   onSave: (settings: SettingsInput) => Promise<void>;
 }) {
@@ -868,6 +874,10 @@ function Editor({
     setSaving(true);
     setError("");
     try {
+      if (mode === "knowledge") {
+        await onSave(draft);
+        return;
+      }
       await onSave({
         ...draft,
         departments: draft.departments.map((department) => ({
@@ -886,6 +896,21 @@ function Editor({
     } finally {
       setSaving(false);
     }
+  }
+  if (mode === "knowledge") {
+    return (
+      <Suspense fallback={<p>読み込み中…</p>}>
+        <KnowledgePage
+          csv={draft.knowledgeCsv}
+          dirty={draft.knowledgeCsv !== initial.knowledgeCsv}
+          editable={editable}
+          saving={saving}
+          error={error}
+          onPublish={save}
+          onChange={(csv) => change("knowledgeCsv", csv)}
+        />
+      </Suspense>
+    );
   }
   return (
     <form className="stack" onSubmit={save}>

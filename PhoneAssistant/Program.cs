@@ -49,6 +49,7 @@ builder.Services.AddSingleton<RecordingRecovery>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RecordingRecovery>());
 builder.Services.AddHostedService<OperatorTranscription>();
 builder.Services.AddHostedService<CallReview>();
+builder.Services.AddHostedService<ConsoleConversation>();
 builder.Services.AddTransient<CallTools>();
 builder.Services.AddTransient<CallRelay>();
 if (builder.Environment.IsDevelopment() && options.LaunchVite)
@@ -112,6 +113,13 @@ var app = builder.Build();
 app.UseWebSockets();
 app.Use(async (context, next) =>
 {
+    if (context.Request.Path.StartsWithSegments("/operator") &&
+        context.RequestServices.GetRequiredService<PhoneOptions>().ConsoleMode)
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return;
+    }
+
     if (context.Request.Path.StartsWithSegments("/operator") &&
         context.Request.Headers.ContainsKey("Origin") && !OperatorMedia.ValidOrigin(context.Request))
     {
