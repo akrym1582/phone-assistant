@@ -46,8 +46,11 @@ public sealed class ReviewTests
 
     /// <summary>着信時の宛先を守り、再実行しても報告を二重に送らないことを確認します。</summary>
     /// <returns>模擬送信と履歴の確認を待つタスク。</returns>
-    [Fact]
-    public async Task ReportIsPinnedAndSentOnce()
+    /// <param name="sender">送信元の設定。空なら本人のメールボックスを使います。</param>
+    [Theory]
+    [InlineData("sender@example.com")]
+    [InlineData("")]
+    public async Task ReportIsPinnedAndSentOnce(string sender)
     {
         using var files = new TestFiles();
         using var http = new Transport();
@@ -60,8 +63,7 @@ public sealed class ReviewTests
         var options = new PhoneOptions
         {
             FoundryProject = "https://sample.services.ai.azure.com/api/projects/test",
-            EmailEndpoint = "https://sample.communication.azure.com",
-            EmailSender = "sender@example.com",
+            EmailSender = sender,
         };
         var review = new CallReview(calls, settings, options, new Credential(), http, NullLogger<CallReview>.Instance);
         var ended = await calls.Update(
@@ -78,7 +80,9 @@ public sealed class ReviewTests
         Assert.Equal("高", analyzed?.Assessment?.Risk);
         await Task.WhenAll(review.Process(analyzed!, ct), review.Process(analyzed!, ct));
         await review.Process(ended, ct);
-        Assert.Equal("sent", (await calls.Get(call.Id, ct))?.MailState);
+        Assert.Equal("accepted", (await calls.Get(call.Id, ct))?.MailState);
+        var expected = sender.Length == 0 ? Owner.Email : sender;
+        Assert.Equal($"https://graph.microsoft.com/v1.0/users/{expected}/sendMail", Uri.UnescapeDataString(http.Endpoint!));
         Assert.Equal(Owner.Email, Assert.Single(http.Recipients));
         var silent = await calls.Start("silent", "other", version, ct);
         await review.Process(await calls.Update(silent.Id, old => old with { Ended = DateTimeOffset.UtcNow, RecordingReady = true }, ct), ct);
@@ -95,6 +99,8 @@ public sealed class ReviewTests
 
     private sealed class Transport : HttpMessageHandler, IHttpClientFactory
     {
+        public string? Endpoint { get; private set; }
+
         public List<string> Recipients { get; } = [];
 
         public HttpClient CreateClient(string name) => new(this, false);
@@ -110,8 +116,9 @@ public sealed class ReviewTests
             else if (request.Method == HttpMethod.Post)
             {
                 var body = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken);
-                Recipients.Add(body.GetProperty("recipients").GetProperty("to")[0].Text("address"));
-                result = new { id = request.Headers.GetValues("Operation-Id").Single() };
+                Endpoint = request.RequestUri.AbsoluteUri;
+                Recipients.Add(body.GetProperty("message").GetProperty("toRecipients")[0].GetProperty("emailAddress").Text("address"));
+                return new HttpResponseMessage(HttpStatusCode.Accepted);
             }
 
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(result) };

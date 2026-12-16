@@ -93,6 +93,28 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         return result.OrderByDescending(c => c.Started).ToArray();
     }
 
+    /// <summary>本日を含む過去30日分の着信を、保存中の全履歴から集計します。</summary>
+    /// <param name="ct">集計の中止通知。</param>
+    /// <returns>着信のない日を含む日付順の集計。</returns>
+    [HttpGet("dashboard")]
+    public async Task<DailyCalls[]> Dashboard(CancellationToken ct)
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById((await settings.Current(ct)).Settings.Hours.TimeZone);
+        DateOnly LocalDay(DateTimeOffset time) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(time, zone).DateTime);
+        var today = LocalDay(DateTimeOffset.UtcNow);
+        var days = Enumerable.Range(-29, 30).Select(offset => new DailyCalls(today.AddDays(offset))).ToArray();
+        await foreach (var call in calls.List(ct))
+        {
+            var index = LocalDay(call.Started).DayNumber - days[0].Date.DayNumber;
+            if (index >= 0 && index < days.Length)
+            {
+                days[index] = days[index].Add(call);
+            }
+        }
+
+        return days;
+    }
+
     /// <summary>
     /// 進行中の通話の変更を SSE として送ります。再接続時は最初にリセットを通知して、クライアントが古い一覧を使い続けないようにします。
     /// </summary>

@@ -63,14 +63,21 @@ public sealed class NttCpaasController(NttCpaas ntt, SettingsService settings, C
         {
             if (type == "CALL_RECEIVED" && await Advance("starting", "ntt_answering"))
             {
+                var pinned = await settings.Get(current.PublicationId, ct);
+                if (Reception.Blocked(pinned.Settings, current.From))
+                {
+                    await calls.Update(id, Reception.Reject, ct);
+                    await ntt.Send(id, "hangup", new { }, ct);
+                    return Ok();
+                }
+
                 await ntt.Send(id, "answer", new { }, ct);
             }
             else if (type == "CALL_ESTABLISHED" && await Advance("ntt_answering", "ntt_notice"))
             {
                 var pinned = await settings.Get(current.PublicationId, ct);
-                var text = string.IsNullOrEmpty(pinned.AgentVersion) ? "現在お電話に応答できません。" :
-                    !SettingsService.IsOpen(pinned.Settings.Hours, current.Started) ? pinned.Settings.ClosedMessage :
-                    pinned.Settings.Record ? pinned.Settings.Notice : "AIが応答します。";
+                var text = Reception.Closed(pinned, current.Started)?.Message ??
+                    (pinned.Settings.Record ? pinned.Settings.Notice : "AIが応答します。");
                 await ntt.Send(id, "say", new { text, language = "ja" }, ct);
             }
             else if (type == "SAY_FINISHED" && await Advance("ntt_notice", "ntt_connecting"))
@@ -78,11 +85,10 @@ public sealed class NttCpaasController(NttCpaas ntt, SettingsService settings, C
                 var pinned = await settings.Get(current.PublicationId, ct);
                 var played = properties.ValueKind == JsonValueKind.Object &&
                     properties.TryGetProperty("playedCompletely", out var result) && result.ValueKind == JsonValueKind.True;
-                if (!played || string.IsNullOrEmpty(pinned.AgentVersion) ||
-                    !SettingsService.IsOpen(pinned.Settings.Hours, current.Started))
+                var closed = Reception.Closed(pinned, current.Started);
+                if (!played || closed.HasValue)
                 {
-                    await Finish(!played ? "failed" :
-                        string.IsNullOrEmpty(pinned.AgentVersion) ? "unavailable" : "after_hours");
+                    await Finish(played ? closed!.Value.Status : "failed");
                     await ntt.Send(id, "hangup", new { }, ct);
                 }
                 else

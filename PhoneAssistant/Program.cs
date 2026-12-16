@@ -16,6 +16,7 @@ var entraConfigured = options.EntraTenantId.Length > 0 && options.EntraClientId.
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<TokenCredential>(_ => builder.Environment.IsDevelopment() ? new DefaultAzureCredential() : new ManagedIdentityCredential());
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient("Graph").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient("OperatorSpeech").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient("NttCpaas").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient("Twilio").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
@@ -176,7 +177,7 @@ app.MapControllers();
 OperatorMedia.Map(app);
 app.MapGet("/report/{id}", (string id, HttpContext context) =>
 {
-    if (!Telephony.IsCallId(id))
+    if (!Telephony.IsCallId(id) && !NttCpaas.IsHistoryId(id))
     {
         return Results.NotFound();
     }

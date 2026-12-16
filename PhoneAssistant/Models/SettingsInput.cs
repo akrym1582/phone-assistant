@@ -19,4 +19,16 @@ public sealed record SettingsInput(
     /// <summary>Gets the People value.</summary>
     /// <remarks>未登録なら共通応対のみ。</remarks>
     public Person[] People { get; init; } = [];
+
+    /// <summary>Gets the allowed callers.</summary>
+    /// <remarks>空なら拒否対象以外をすべて受け付けます。</remarks>
+    public string[] AllowedNumbers { get; init; } = [];
+
+    /// <summary>Gets the blocked callers.</summary>
+    /// <remarks>応答前に拒否する発信元です。</remarks>
+    public string[] BlockedNumbers { get; init; } = [];
+
+    /// <summary>Gets the closure periods.</summary>
+    /// <remarks>営業時間と同じタイムゾーンで判定します。</remarks>
+    public Closure[] Closures { get; init; } = [];
 }

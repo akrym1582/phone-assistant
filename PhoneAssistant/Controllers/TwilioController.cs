@@ -38,19 +38,27 @@ public sealed class TwilioController(Telephony telephony, SettingsService settin
         var call = await calls.Start(id, form.GetValueOrDefault("From", string.Empty), current, ct, form.GetValueOrDefault("ForwardedFrom"));
         var pinned = call.PublicationId == current.Id ? current : await settings.Get(call.PublicationId, ct);
         await recordings.Register(call, ct);
-        if (!SettingsService.IsOpen(pinned.Settings.Hours, call.Started) || string.IsNullOrEmpty(pinned.AgentVersion))
+        if (Reception.Blocked(pinned.Settings, call.From))
+        {
+            await calls.Update(id, Reception.Reject, ct);
+            var rejected = new VoiceResponse();
+            rejected.Reject();
+            return Xml(rejected);
+        }
+
+        if (Reception.Closed(pinned, call.Started) is { } closed)
         {
             await calls.Update(
                 id,
                 old => old.Ended is not null ? old : old with
                 {
-                    Status = string.IsNullOrEmpty(pinned.AgentVersion) ? "unavailable" : "after_hours",
+                    Status = closed.Status,
                     Ended = DateTimeOffset.UtcNow,
                     RecordingReady = true,
                 },
                 ct);
             var response = new VoiceResponse();
-            response.Say(string.IsNullOrEmpty(pinned.AgentVersion) ? "現在お電話に応答できません。" : pinned.Settings.ClosedMessage, language: Say.LanguageEnum.JaJp);
+            response.Say(closed.Message, language: Say.LanguageEnum.JaJp);
             response.Hangup();
             return Xml(response);
         }

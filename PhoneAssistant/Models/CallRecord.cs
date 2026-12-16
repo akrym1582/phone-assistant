@@ -41,7 +41,7 @@ public sealed record CallRecord(string Id, string From, DateTimeOffset Started, 
     public string? ReviewId { get; init; }
 
     /// <summary>Gets the email operation identifier.</summary>
-    /// <remarks>送信後の照会に使い、応答が途切れても再送を防ぎます。</remarks>
+    /// <remarks>送信開始時に記録し、応答が途切れても再送を防ぎます。</remarks>
     public string? MailOperation { get; init; }
 
     /// <summary>Gets the Attempts value.</summary>

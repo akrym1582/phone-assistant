@@ -26,6 +26,7 @@ flowchart LR
     Twilio -->|確認済みの転送| Department["担当部署"]
     Admin["社内の管理画面"] <-->|"管理 API / SSE"| App
     Admin -->|サインイン| Entra["Microsoft Entra ID"]
+    App -->|通話報告| Graph["Microsoft Graph sendMail"]
     App --> Cosmos["Cosmos DB"]
     App --> Blob["非公開 Blob Storage"]
     Vault["Key Vault"] -->|資格情報の参照| App
