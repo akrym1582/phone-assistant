@@ -154,10 +154,34 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
         var prompts = ParsePrompts(settings.PromptsYaml);
         var knowledge = ParseKnowledge(settings.KnowledgeCsv);
         Validate(settings);
+        var numbers = new HashSet<string>();
+        var people = new List<Person>();
+        foreach (var person in settings.People ?? throw new FormatException("個人設定を確認してください。"))
+        {
+            if (person is null || string.IsNullOrWhiteSpace(person.Name) || NormalizeNumber(person.Number) is not { } number ||
+                !numbers.Add(number) || person.Greeting is null || person.Prompt is null ||
+                !System.Net.Mail.MailAddress.TryCreate(person.Email, out var address) || address.Address != person.Email)
+            {
+                throw new FormatException("個人設定の氏名・番号（重複不可）・メールアドレスを確認してください。");
+            }
+
+            people.Add(person with { Number = number });
+        }
+
+        settings = settings with { People = [.. people] };
         var id = Guid.NewGuid().ToString("N");
         var agent = prior.Settings.PromptsYaml == settings.PromptsYaml && prior.AgentVersion.Length > 0
             ? prior.AgentVersion : await publisher.Publish(prompts, ct);
         var next = new Publication(id, prior.Settings.KnowledgeCsv == settings.KnowledgeCsv ? prior.KnowledgeVersion : id, agent, settings, knowledge);
+        foreach (var person in people.Where(p => p.Enabled))
+        {
+            var custom = Customize(prompts, person);
+            var previous = prior.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == person.Number);
+            next.Versions[person.Number] = previous != null && prior.Versions.TryGetValue(person.Number, out var version) &&
+                prior.Settings.PromptsYaml == settings.PromptsYaml && Customize(prompts, previous) == custom
+                ? version : await publisher.Publish(custom, ct);
+        }
+
         await records.Update<Publication>("publication", id, old => old ?? next, ct);
         await records.Update<Pointer>(
             "settings",
@@ -167,6 +191,30 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
             ct);
         return next;
     }
+
+    /// <summary>国内番号を国際形式に揃え、不明な番号は照合対象から外します。</summary>
+    /// <param name="input">着信情報または設定画面の番号。</param>
+    /// <returns>国際形式に変換できない場合は null。</returns>
+    internal static string? NormalizeNumber(string? input)
+    {
+        var value = Regex.Replace(input ?? string.Empty, @"[ ()-]", string.Empty);
+        if (Regex.IsMatch(value, @"^0[1-9][0-9]{8,9}\z"))
+        {
+            value = "+81" + value[1..];
+        }
+
+        return Regex.IsMatch(value, @"^\+[1-9][0-9]{7,14}\z") ? value : null;
+    }
+
+    private static Prompts Customize(Prompts common, Person person) => common with
+    {
+        System = common.System + "\n" + person.Prompt,
+        Greeting = string.IsNullOrWhiteSpace(person.Greeting) ? common.Greeting : person.Greeting,
+        Routing = person.AllowTransfer ? common.Routing : string.Empty,
+        Fallback = person.AllowTransfer ? common.Fallback : "伝言を受け付けてください。",
+        AllowQa = person.AllowQa,
+        AllowTransfer = person.AllowTransfer,
+    };
 
     private static double Score(string query, string entry)
     {

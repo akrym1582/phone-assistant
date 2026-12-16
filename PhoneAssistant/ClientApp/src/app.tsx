@@ -1,6 +1,8 @@
+import { People } from "./people";
 import { OperatorPage } from "./operator";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
+  Users,
   Activity,
   ArrowLeft,
   ArrowRight,
@@ -37,6 +39,7 @@ const routes = [
   { id: "history", name: "受電履歴", icon: History },
   { id: "operator", name: "受電", icon: Phone },
   { id: "departments", name: "部署", icon: Building2 },
+  { id: "people", name: "個人別設定", icon: Users },
   { id: "settings", name: "設定", icon: Settings2 },
 ] as const;
 type Route = (typeof routes)[number]["id"];
@@ -81,13 +84,16 @@ export function App() {
     shouldRetryOnError: false,
   });
   const [route, setRoute] = useState<Route>(
-    () => routes.find((item) => "#" + item.id === location.hash)?.id ?? "live",
+    () =>
+      routes.find((item) => "#" + item.id === location.hash.split("/")[0])
+        ?.id ?? "live",
   );
 
   useEffect(() => {
     function update() {
       setRoute(
-        routes.find((item) => "#" + item.id === location.hash)?.id ?? "live",
+        routes.find((item) => "#" + item.id === location.hash.split("/")[0])
+          ?.id ?? "live",
       );
     }
     window.addEventListener("hashchange", update);
@@ -171,7 +177,9 @@ export function App() {
         {route === "live" && <Live />}
         {route === "history" && <HistoryPage />}
         {route === "operator" && <OperatorPage />}
-        {(route === "settings" || route === "departments") && (
+        {(route === "settings" ||
+          route === "people" ||
+          route === "departments") && (
           <Configuration
             key={route}
             mode={route}
@@ -356,32 +364,85 @@ function Live() {
   );
 }
 
+const mailLabels: Record<string, string> = {
+  pending: "送信待ち",
+  checking: "送信確認中",
+  sent: "送信済",
+  failed: "送信失敗",
+  unknown: "結果不明",
+};
+function Risk({
+  risk,
+  state,
+}: {
+  risk?: string | null;
+  state?: string | null;
+}) {
+  return (
+    <span className="risk" data-risk={risk}>
+      {risk ??
+        (state === "pending"
+          ? "評価中"
+          : state === "failed"
+            ? "評価失敗"
+            : state === "insufficient"
+              ? "情報不足"
+              : "未評価")}
+    </span>
+  );
+}
 function HistoryPage() {
-  const [id, setId] = useState<string>();
+  const [id, setId] = useState<string | undefined>(
+    () => /^#history\/(CA[a-f0-9]{32})$/i.exec(location.hash)?.[1],
+  );
   const [offset, setOffset] = useState(0);
   const [filters, setFilters] = useState({
     number: "",
     status: "",
     department: "",
+    person: "",
+    risk: "",
     from: "",
     to: "",
   });
-  const history = useSWR(["history", filters, offset], () =>
-    api.api.calls.$get({
-      query: {
-        number: filters.number || undefined,
-        status: filters.status || undefined,
-        department: filters.department || undefined,
-        from: filters.from ? new Date(filters.from).toISOString() : undefined,
-        to: filters.to ? new Date(filters.to).toISOString() : undefined,
-        offset,
-      },
-    }),
+  const history = useSWR(
+    ["history", filters, offset],
+    () =>
+      api.api.calls.$get({
+        query: {
+          number: filters.number || undefined,
+          status: filters.status || undefined,
+          person: filters.person || undefined,
+          risk: filters.risk || undefined,
+          department: filters.department || undefined,
+          from: filters.from ? new Date(filters.from).toISOString() : undefined,
+          to: filters.to ? new Date(filters.to).toISOString() : undefined,
+          offset,
+        },
+      }),
+    {
+      refreshInterval: (current) =>
+        current?.items.some(
+          (item) =>
+            item.analysisState === "pending" ||
+            item.mailState === "pending" ||
+            item.mailState === "checking",
+        )
+          ? 15000
+          : 0,
+    },
   );
   const detail = useSWR(
     id ? ["call", id] : null,
     ([, call]) => api.api.calls._id(call).$get(),
-    { refreshInterval: (current) => (current?.recordingReady ? 0 : 5000) },
+    {
+      refreshInterval: (current) =>
+        current?.recordingReady &&
+        current.analysisState !== "pending" &&
+        !["pending", "checking"].includes(current.mailState ?? "")
+          ? 0
+          : 5000,
+    },
   );
 
   if (id) {
@@ -391,7 +452,10 @@ function HistoryPage() {
         <Button
           variant="outline"
           className="self-start"
-          onClick={() => setId(undefined)}
+          onClick={() => {
+            setId(undefined);
+            location.hash = "history";
+          }}
         >
           <ArrowLeft size={16} />
           履歴へ戻る
@@ -411,6 +475,27 @@ function HistoryPage() {
                 <p>
                   着信 {localDate(call.started)} 終了 {localDate(call.ended)}
                 </p>
+                <p>
+                  担当者 {call.personName ?? "共通応対"} 転送元
+                  {call.forwardedFrom ?? "不明"} メール
+                  {mailLabels[call.mailState ?? ""] ?? "対象外"}
+                </p>
+                <h2>
+                  リスク評価（AIによる参考情報）{" "}
+                  <Risk
+                    risk={call.assessment?.risk}
+                    state={call.analysisState}
+                  />
+                </h2>
+                {call.assessment && (
+                  <>
+                    <p>用件 {call.assessment.summary}</p>
+                    <p>発信者 {call.assessment.caller}</p>
+                    <p>折り返し {call.assessment.callback}</p>
+                    <p>判定理由 {call.assessment.reason}</p>
+                    <p>推奨対応 {call.assessment.advice}</p>
+                  </>
+                )}
                 <p>
                   設定版 {call.publicationId} ナレッジ版 {call.knowledgeVersion}
                 </p>
@@ -519,6 +604,8 @@ function HistoryPage() {
       number: value("number"),
       status: value("status"),
       department: value("department"),
+      person: value("person"),
+      risk: value("risk"),
       from: value("from"),
       to: value("to"),
     });
@@ -526,6 +613,19 @@ function HistoryPage() {
   return (
     <div className="stack">
       <form className="panel filters" onSubmit={submit}>
+        <label>
+          担当者
+          <input name="person" defaultValue={filters.person} />
+        </label>
+        <label>
+          リスク
+          <select name="risk" defaultValue={filters.risk}>
+            <option value="">すべて</option>
+            {["高", "中", "低"].map((level) => (
+              <option key={level}>{level}</option>
+            ))}
+          </select>
+        </label>
         <label>
           電話番号
           <input
@@ -590,6 +690,10 @@ function HistoryPage() {
                   <th>着信日時</th>
                   <th>電話番号</th>
                   <th>結果</th>
+                  <th>担当者</th>
+                  <th>用件</th>
+                  <th>リスク</th>
+                  <th>メール</th>
                   <th>転送先</th>
                   <th>詳細</th>
                 </tr>
@@ -605,6 +709,12 @@ function HistoryPage() {
                         <span className="status alert">部分録音</span>
                       )}
                     </td>
+                    <td>{call.personName ?? "—"}</td>
+                    <td className="call-summary">{call.summary ?? "—"}</td>
+                    <td>
+                      <Risk risk={call.risk} state={call.analysisState} />
+                    </td>
+                    <td>{mailLabels[call.mailState ?? ""] ?? "—"}</td>
                     <td>{call.department ?? "—"}</td>
                     <td>
                       <Button variant="ghost" onClick={() => setId(call.id)}>
@@ -696,7 +806,7 @@ function Configuration({
   mode,
   editable,
 }: {
-  mode: "departments" | "settings";
+  mode: "people" | "departments" | "settings";
   editable: boolean;
 }) {
   const current = useSWR("settings", () => api.api.settings.$get());
@@ -734,7 +844,7 @@ function Editor({
   initial: SettingsInput;
   version: string;
   agent: string;
-  mode: "departments" | "settings";
+  mode: "people" | "departments" | "settings";
   editable: boolean;
   onSave: (settings: SettingsInput) => Promise<void>;
 }) {
@@ -799,283 +909,298 @@ function Editor({
           {error}
         </div>
       )}
-      <fieldset disabled={!editable || saving} className="stack">
-        {mode === "departments" ? (
-          <section className="panel section">
-            <div className="section-head">
-              <h2>転送先の部署</h2>
-              {editable && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() =>
-                    change("departments", [
-                      ...draft.departments,
-                      {
-                        id: crypto.randomUUID(),
-                        name: "",
-                        description: "",
-                        examples: [],
-                        number: "",
-                        enabled: true,
-                      },
-                    ])
-                  }
-                >
-                  <Plus size={16} />
-                  部署を追加
-                </Button>
+      {mode === "people" ? (
+        <People
+          people={draft.people ?? []}
+          change={(people) => change("people", people)}
+          editable={editable}
+          saving={saving}
+        />
+      ) : (
+        <fieldset disabled={!editable || saving} className="stack">
+          {mode === "departments" ? (
+            <section className="panel section">
+              <div className="section-head">
+                <h2>転送先の部署</h2>
+                {editable && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() =>
+                      change("departments", [
+                        ...draft.departments,
+                        {
+                          id: crypto.randomUUID(),
+                          name: "",
+                          description: "",
+                          examples: [],
+                          number: "",
+                          enabled: true,
+                        },
+                      ])
+                    }
+                  >
+                    <Plus size={16} />
+                    部署を追加
+                  </Button>
+                )}
+              </div>
+              {!draft.departments.length && (
+                <Empty
+                  icon={<Building2 size={28} />}
+                  title="部署はまだ登録されていません"
+                />
               )}
-            </div>
-            {!draft.departments.length && (
-              <Empty
-                icon={<Building2 size={28} />}
-                title="部署はまだ登録されていません"
-              />
-            )}
-            {draft.departments.map((dep) => (
-              <div className="message department" key={dep.id}>
-                <div className="form-grid">
-                  <label>
-                    部署名
-                    <input
-                      value={dep.name}
-                      required
-                      onChange={(e) => update(dep.id, { name: e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    転送先番号
-                    <input
-                      type="tel"
-                      value={dep.number}
-                      placeholder="+81312345678"
-                      required={dep.enabled && !dep.webReception}
-                      disabled={Boolean(dep.webReception)}
-                      onChange={(e) =>
-                        update(dep.id, { number: e.target.value })
-                      }
-                    />
-                  </label>
-                  <label className="check">
-                    <input
-                      type="checkbox"
-                      checked={dep.webReception ?? false}
-                      onChange={(e) =>
-                        update(dep.id, { webReception: e.target.checked })
-                      }
-                    />
-                    Web 受電
-                  </label>
-                  {dep.webReception && (
-                    <label className="full">
-                      受電担当者の登録用 ID（1行につき1人）
-                      <textarea
-                        value={dep.operators?.join("\n") ?? ""}
+              {draft.departments.map((dep) => (
+                <div className="message department" key={dep.id}>
+                  <div className="form-grid">
+                    <label>
+                      部署名
+                      <input
+                        value={dep.name}
+                        required
                         onChange={(e) =>
-                          update(dep.id, {
-                            operators: e.target.value.split("\n"),
-                          })
+                          update(dep.id, { name: e.target.value })
                         }
                       />
                     </label>
-                  )}
-                  <label className="full">
-                    担当する業務
-                    <textarea
-                      value={dep.description}
-                      required
-                      onChange={(e) =>
-                        update(dep.id, { description: e.target.value })
-                      }
-                    />
-                  </label>
-                  <label className="full">
-                    問い合わせ例（1行につき1件）
-                    <textarea
-                      value={dep.examples.join("\n")}
-                      onChange={(e) =>
-                        update(dep.id, { examples: e.target.value.split("\n") })
-                      }
-                    />
-                  </label>
-                  <label className="check">
-                    <input
-                      type="checkbox"
-                      checked={dep.enabled}
-                      onChange={(e) =>
-                        update(dep.id, { enabled: e.target.checked })
-                      }
-                    />
-                    転送を有効にする
-                  </label>
-                  {editable && (
-                    <Button
-                      className="justify-self-end"
-                      type="button"
-                      variant="ghost"
-                      onClick={() =>
-                        change(
-                          "departments",
-                          draft.departments.filter((d) => d.id !== dep.id),
-                        )
-                      }
-                    >
-                      削除
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </section>
-        ) : (
-          <>
-            <section className="panel section">
-              <div className="section-head">
-                <h2>プロンプトとナレッジ</h2>
-              </div>
-              <div className="message stack">
-                <FileEditor
-                  name="prompts.yaml"
-                  accept=".yaml,.yml"
-                  value={draft.promptsYaml}
-                  onChange={(value) => change("promptsYaml", value)}
-                />
-                <FileEditor
-                  name="knowledge.csv"
-                  accept=".csv"
-                  value={draft.knowledgeCsv}
-                  onChange={(value) => change("knowledgeCsv", value)}
-                />
-              </div>
-            </section>
-            <section className="panel section">
-              <div className="section-head">
-                <h2>営業時間と案内</h2>
-              </div>
-              <div className="message form-grid">
-                <label className="full">
-                  着信時の案内
-                  <textarea
-                    required
-                    value={draft.notice}
-                    onChange={(e) => change("notice", e.target.value)}
-                  />
-                </label>
-                <label className="full">
-                  時間外の案内
-                  <textarea
-                    required
-                    value={draft.closedMessage}
-                    onChange={(e) => change("closedMessage", e.target.value)}
-                  />
-                </label>
-                <label>
-                  開始時刻
-                  <input
-                    type="time"
-                    value={draft.hours.opens.slice(0, 5)}
-                    onChange={(e) =>
-                      change("hours", {
-                        ...draft.hours,
-                        opens: e.target.value + ":00",
-                      })
-                    }
-                    required
-                  />
-                </label>
-                <label>
-                  終了時刻
-                  <input
-                    type="time"
-                    value={draft.hours.closes.slice(0, 5)}
-                    onChange={(e) =>
-                      change("hours", {
-                        ...draft.hours,
-                        closes: e.target.value + ":00",
-                      })
-                    }
-                    required
-                  />
-                </label>
-                <label>
-                  タイムゾーン
-                  <input
-                    value={draft.hours.timeZone}
-                    onChange={(e) =>
-                      change("hours", {
-                        ...draft.hours,
-                        timeZone: e.target.value,
-                      })
-                    }
-                    required
-                  />
-                </label>
-                <div className="days">
-                  {["日", "月", "火", "水", "木", "金", "土"].map((day, n) => (
-                    <label key={day} className="check">
+                    <label>
+                      転送先番号
+                      <input
+                        type="tel"
+                        value={dep.number}
+                        placeholder="+81312345678"
+                        required={dep.enabled && !dep.webReception}
+                        disabled={Boolean(dep.webReception)}
+                        onChange={(e) =>
+                          update(dep.id, { number: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label className="check">
                       <input
                         type="checkbox"
-                        checked={draft.hours.days.includes(n)}
+                        checked={dep.webReception ?? false}
                         onChange={(e) =>
-                          change("hours", {
-                            ...draft.hours,
-                            days: e.target.checked
-                              ? [...draft.hours.days, n]
-                              : draft.hours.days.filter((d) => d !== n),
+                          update(dep.id, { webReception: e.target.checked })
+                        }
+                      />
+                      Web 受電
+                    </label>
+                    {dep.webReception && (
+                      <label className="full">
+                        受電担当者の登録用 ID（1行につき1人）
+                        <textarea
+                          value={dep.operators?.join("\n") ?? ""}
+                          onChange={(e) =>
+                            update(dep.id, {
+                              operators: e.target.value.split("\n"),
+                            })
+                          }
+                        />
+                      </label>
+                    )}
+                    <label className="full">
+                      担当する業務
+                      <textarea
+                        value={dep.description}
+                        required
+                        onChange={(e) =>
+                          update(dep.id, { description: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label className="full">
+                      問い合わせ例（1行につき1件）
+                      <textarea
+                        value={dep.examples.join("\n")}
+                        onChange={(e) =>
+                          update(dep.id, {
+                            examples: e.target.value.split("\n"),
                           })
                         }
                       />
-                      {day}
                     </label>
-                  ))}
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={dep.enabled}
+                        onChange={(e) =>
+                          update(dep.id, { enabled: e.target.checked })
+                        }
+                      />
+                      転送を有効にする
+                    </label>
+                    {editable && (
+                      <Button
+                        className="justify-self-end"
+                        type="button"
+                        variant="ghost"
+                        onClick={() =>
+                          change(
+                            "departments",
+                            draft.departments.filter((d) => d.id !== dep.id),
+                          )
+                        }
+                      >
+                        削除
+                      </Button>
+                    )}
+                  </div>
                 </div>
-              </div>
+              ))}
             </section>
-            <section className="panel section">
-              <div className="section-head">
-                <h2>録音と保存期間</h2>
-              </div>
-              <div className="message form-grid">
-                <label className="check full">
-                  <input
-                    type="checkbox"
-                    checked={draft.record}
-                    onChange={(e) => change("record", e.target.checked)}
+          ) : (
+            <>
+              <section className="panel section">
+                <div className="section-head">
+                  <h2>プロンプトとナレッジ</h2>
+                </div>
+                <div className="message stack">
+                  <FileEditor
+                    name="prompts.yaml"
+                    accept=".yaml,.yml"
+                    value={draft.promptsYaml}
+                    onChange={(value) => change("promptsYaml", value)}
                   />
-                  AI と担当者の応答を録音する
-                </label>
-                <label>
-                  保存期間（日）
-                  <input
-                    type="number"
-                    min="1"
-                    max="30"
-                    value={draft.retentionDays}
-                    onChange={(e) =>
-                      change("retentionDays", e.target.valueAsNumber)
-                    }
-                    required
+                  <FileEditor
+                    name="knowledge.csv"
+                    accept=".csv"
+                    value={draft.knowledgeCsv}
+                    onChange={(value) => change("knowledgeCsv", value)}
                   />
-                </label>
-                <label>
-                  保存間隔（秒）
-                  <input
-                    type="number"
-                    min="1"
-                    max="5"
-                    value={draft.segmentSeconds}
-                    onChange={(e) =>
-                      change("segmentSeconds", e.target.valueAsNumber)
-                    }
-                    required
-                  />
-                </label>
-              </div>
-            </section>
-          </>
-        )}
-      </fieldset>
+                </div>
+              </section>
+              <section className="panel section">
+                <div className="section-head">
+                  <h2>営業時間と案内</h2>
+                </div>
+                <div className="message form-grid">
+                  <label className="full">
+                    着信時の案内
+                    <textarea
+                      required
+                      value={draft.notice}
+                      onChange={(e) => change("notice", e.target.value)}
+                    />
+                  </label>
+                  <label className="full">
+                    時間外の案内
+                    <textarea
+                      required
+                      value={draft.closedMessage}
+                      onChange={(e) => change("closedMessage", e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    開始時刻
+                    <input
+                      type="time"
+                      value={draft.hours.opens.slice(0, 5)}
+                      onChange={(e) =>
+                        change("hours", {
+                          ...draft.hours,
+                          opens: e.target.value + ":00",
+                        })
+                      }
+                      required
+                    />
+                  </label>
+                  <label>
+                    終了時刻
+                    <input
+                      type="time"
+                      value={draft.hours.closes.slice(0, 5)}
+                      onChange={(e) =>
+                        change("hours", {
+                          ...draft.hours,
+                          closes: e.target.value + ":00",
+                        })
+                      }
+                      required
+                    />
+                  </label>
+                  <label>
+                    タイムゾーン
+                    <input
+                      value={draft.hours.timeZone}
+                      onChange={(e) =>
+                        change("hours", {
+                          ...draft.hours,
+                          timeZone: e.target.value,
+                        })
+                      }
+                      required
+                    />
+                  </label>
+                  <div className="days">
+                    {["日", "月", "火", "水", "木", "金", "土"].map(
+                      (day, n) => (
+                        <label key={day} className="check">
+                          <input
+                            type="checkbox"
+                            checked={draft.hours.days.includes(n)}
+                            onChange={(e) =>
+                              change("hours", {
+                                ...draft.hours,
+                                days: e.target.checked
+                                  ? [...draft.hours.days, n]
+                                  : draft.hours.days.filter((d) => d !== n),
+                              })
+                            }
+                          />
+                          {day}
+                        </label>
+                      ),
+                    )}
+                  </div>
+                </div>
+              </section>
+              <section className="panel section">
+                <div className="section-head">
+                  <h2>録音と保存期間</h2>
+                </div>
+                <div className="message form-grid">
+                  <label className="check full">
+                    <input
+                      type="checkbox"
+                      checked={draft.record}
+                      onChange={(e) => change("record", e.target.checked)}
+                    />
+                    AI と担当者の応答を録音する
+                  </label>
+                  <label>
+                    保存期間（日）
+                    <input
+                      type="number"
+                      min="1"
+                      max="30"
+                      value={draft.retentionDays}
+                      onChange={(e) =>
+                        change("retentionDays", e.target.valueAsNumber)
+                      }
+                      required
+                    />
+                  </label>
+                  <label>
+                    保存間隔（秒）
+                    <input
+                      type="number"
+                      min="1"
+                      max="5"
+                      value={draft.segmentSeconds}
+                      onChange={(e) =>
+                        change("segmentSeconds", e.target.valueAsNumber)
+                      }
+                      required
+                    />
+                  </label>
+                </div>
+              </section>
+            </>
+          )}
+        </fieldset>
+      )}
     </form>
   );
 }

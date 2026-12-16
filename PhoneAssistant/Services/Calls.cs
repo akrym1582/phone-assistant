@@ -16,17 +16,26 @@ public sealed class Calls(IRecords records)
     /// <param name="from">着信時の発信元番号。</param>
     /// <param name="settings">着信時に有効だった公開設定。</param>
     /// <param name="ct">履歴登録を中止するためのトークン。</param>
+    /// <param name="forwardedFrom">転送元が通知されなければ共通設定を使います。</param>
     /// <returns>新規作成した履歴または同じ着信の既存履歴。</returns>
-    public Task<CallRecord> Start(string id, string from, Publication settings, CancellationToken ct) =>
-        records.Update<CallRecord>(
+    public Task<CallRecord> Start(string id, string from, Publication settings, CancellationToken ct, string? forwardedFrom = null)
+    {
+        var number = SettingsService.NormalizeNumber(forwardedFrom);
+        var person = settings.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == number);
+        return records.Update<CallRecord>(
             "call",
             id,
             old => old ?? new(id, from, DateTimeOffset.UtcNow, settings.Id, settings.KnowledgeVersion)
             {
+                ForwardedFrom = number,
+                PersonName = person?.Name,
+                AnalysisState = "pending",
+                MailState = person?.Notify == true ? "pending" : null,
                 RetentionDays = settings.Settings.RetentionDays,
                 Record = settings.Settings.Record,
             },
             ct);
+    }
 
     /// <summary>
     /// CallSid を使って、ライブ監視やコールバック処理の対象となる通話を参照します。

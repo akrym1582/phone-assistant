@@ -5,6 +5,14 @@ namespace PhoneAssistant.Models;
 /// </summary>
 public sealed class PhoneOptions
 {
+    /// <summary>Gets the EmailEndpoint value.</summary>
+    /// <remarks>Azure Communication Servicesの接続先。</remarks>
+    public string EmailEndpoint { get; init; } = string.Empty;
+
+    /// <summary>Gets the EmailSender value.</summary>
+    /// <remarks>検証済み送信元。</remarks>
+    public string EmailSender { get; init; } = string.Empty;
+
     /// <summary>
     /// Gets or sets the public HTTPS origin registered with Twilio.
     /// </summary>
