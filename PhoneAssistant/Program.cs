@@ -1,3 +1,5 @@
+using System.Net;
+using System.Security.Claims;
 using Azure.Core;
 using Azure.Identity;
 using Azure.Storage.Blobs;
@@ -120,6 +122,33 @@ app.Use(async (context, next) =>
     await next(context);
 });
 app.UseAuthentication();
+if (app.Environment.IsDevelopment() && app.Configuration.GetValue<bool>("Phone:LocalTestAdmin"))
+{
+    app.Logger.LogWarning("ローカルのテスト管理者が有効です。Phone__LocalTestAdmin=false で再起動すると通常の認証に戻ります。");
+    app.Use(async (context, next) =>
+    {
+        var request = context.Request;
+        var host = request.Host.Host;
+        var localHost = host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+            (IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address));
+        if (localHost && context.Connection.RemoteIpAddress is { } remote && IPAddress.IsLoopback(remote) &&
+            (!request.Headers.ContainsKey("Origin") || OperatorMedia.ValidOrigin(request)))
+        {
+            context.User = new ClaimsPrincipal(new ClaimsIdentity(
+                [
+                    new Claim(ClaimTypes.Name, "テスト管理者"),
+                    new Claim(ClaimTypes.Role, "Phone.Viewer"),
+                    new Claim(ClaimTypes.Role, "Phone.Editor"),
+                    new Claim("tid", "11111111-1111-4111-8111-111111111111"),
+                    new Claim("oid", "22222222-2222-4222-8222-222222222222"),
+                ],
+                "LocalTestAdmin"));
+        }
+
+        await next(context);
+    });
+}
+
 app.UseAuthorization();
 app.Use(async (context, next) =>
 {

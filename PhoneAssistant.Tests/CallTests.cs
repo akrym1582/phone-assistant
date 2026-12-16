@@ -686,6 +686,40 @@ public sealed class CallTests
         }
     }
 
+    /// <summary>テスト権限は開発環境のローカル接続で既定で有効になり、設定で無効にできます。</summary>
+    /// <param name="environment">起動時の環境名。</param>
+    /// <param name="enabled">テスト管理者の設定。</param>
+    /// <param name="remote">接続元アドレス。</param>
+    /// <param name="allowed">編集権限の期待値。</param>
+    /// <returns>管理 API の認可を確認するタスク。</returns>
+    [Theory]
+    [InlineData("Development", null, "127.0.0.1", true)]
+    [InlineData("Production", null, "127.0.0.1", false)]
+    [InlineData("Development", false, "::1", false)]
+    [InlineData("Development", true, "192.0.2.1", false)]
+    [InlineData("Production", true, "127.0.0.1", false)]
+    public async Task LocalAdminDefaultsToDevelopmentOnly(string environment, bool? enabled, string remote, bool allowed)
+    {
+        using var factory = new WebApplicationFactory<Program>();
+        using var app = factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment(environment).UseSetting("Phone:LaunchVite", "false");
+            if (enabled.HasValue)
+            {
+                builder.UseSetting("Phone:LocalTestAdmin", enabled.Value.ToString());
+            }
+        });
+        var response = await app.Server.SendAsync(context =>
+        {
+            context.Connection.RemoteIpAddress = IPAddress.Parse(remote);
+            context.Request.Host = new("localhost");
+            context.Request.Method = "GET";
+            context.Request.Path = "/api/identity";
+        });
+        Assert.Equal(allowed ? 200 : 401, response.Response.StatusCode);
+        Assert.Equal(allowed, response.User.IsInRole("Phone.Editor"));
+    }
+
     /// <summary>設定がそろった事業者だけで受電し、両方ある場合は既存の Twilio を優先します。</summary>
     [Fact]
     public void NttSelectionRequiresCompleteSettings()

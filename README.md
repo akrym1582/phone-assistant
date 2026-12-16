@@ -109,9 +109,15 @@ npm --prefix PhoneAssistant/ClientApp run generate
 dotnet run --project PhoneAssistant
 ```
 
-ブラウザーで `http://localhost:5173` を開くと Vite の管理画面にアクセスできます。ASP.NET Core は `http://localhost:5080` で動作し、開発画面が API とライブ通知を転送します。管理画面の操作には Entra 設定とロールが必要です。ローカルの Web リダイレクト URI は `http://localhost:5173/signin-oidc` です。外部からの電話をローカル環境で試す場合は、WebSocket を通せる公開 HTTPS オリジンが別途必要です。
+ブラウザーで `http://localhost:5173` を開くと Vite の管理画面にアクセスできます。ASP.NET Core は `http://localhost:5080` で動作し、開発画面が API とライブ通知を転送します。通常は管理画面の操作に Entra 設定とロールが必要です。ローカルの Web リダイレクト URI は `http://localhost:5173/signin-oidc` です。外部からの電話をローカル環境で試す場合は、WebSocket を通せる公開 HTTPS オリジンが別途必要です。
 
 環境設定は `Phone__<項目名>` の環境変数で渡せます。ソース中の設定ファイルへ秘密値を書き込まないでください。Cosmos と Blob の接続先を省略した開発環境では、データを `PhoneAssistant/App_Data` に保存します。実際の着信や顧客データを開発用の保存先へ持ち込まないでください。
+
+### サインインを省略して全権限で試す
+
+上記の起動手順では `appsettings.Development.json` の `Phone:LocalTestAdmin` が既定で有効です。Development 環境のループバック接続で、全員が同じ「テスト管理者」として閲覧・編集・公開できます。公開操作は接続先に反映されるのでテスト用のデータとサービスを使い、管理画面を外部に転送しないでください。通常の認証に戻すには`Phone__LocalTestAdmin=false` を指定して再起動します。
+
+ブラウザー受電は初期状態でオフです。受電を試す場合は [担当者を部署に登録](docs/web-operator.md) し、「受電」で「受電待機中」をオンにします。着信ごとに「応答」を押すと通話が始まります。
 
 ### 検査を実行する
 
