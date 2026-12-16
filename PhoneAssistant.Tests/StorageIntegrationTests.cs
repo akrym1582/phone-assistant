@@ -91,7 +91,12 @@ public sealed class StorageIntegrationTests
             await blobs.CreateAsync(cancellationToken: ct);
             try
             {
-                await VerifyStorage(new CosmosRecords(container), new BlobAudio(blobs), ct);
+                var records = new CosmosRecords(container);
+                await VerifyStorage(records, new BlobAudio(blobs), ct);
+                var entry = new AuditEntry("001", DateTimeOffset.UtcNow, "Tester", null, "History", null, 200);
+                await records.Update<AuditEntry>("audit", entry.Id, _ => entry, ct);
+                Assert.Equal(entry.Id, Assert.Single(await records.AuditPage("002", ct)).Id);
+                Assert.Empty(await records.AuditPage(entry.Id, ct));
             }
             finally
             {

@@ -388,7 +388,9 @@ describe("受電履歴", () => {
       "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
       "GET /api/calls": ({ params }) => ({
         data:
-          params?.number === call.from && params?.status === "transferred"
+          params?.q === "支払先 変更" &&
+          params?.number === call.from &&
+          params?.status === "transferred"
             ? result
             : { total: 0, items: [] },
       }),
@@ -425,6 +427,7 @@ describe("受電履歴", () => {
     });
     const { user, container } = openPage("#history");
     await screen.findByText("該当する受電履歴はありません");
+    await user.type(screen.getByLabelText("全文検索"), "支払先 変更");
     await user.type(
       screen.getByRole("textbox", { name: "電話番号" }),
       call.from,
@@ -441,6 +444,8 @@ describe("受電履歴", () => {
       await screen.findByRole("heading", { name: "録音・接続状況" }),
     ).toBeVisible();
     expect(screen.getByText("部分録音")).toBeVisible();
+    expect(screen.queryByText("ナレッジ化支援")).toBeNull();
+    expect(screen.queryByText("操作監査ログ")).toBeNull();
     expect(screen.getByRole("heading", { name: "AI 通話要約" })).toBeVisible();
     expect(screen.getByText(/急な送金要求/)).toBeVisible();
     expect(screen.getByText("担当部署におつなぎします。")).toBeVisible();
@@ -618,4 +623,86 @@ it("許可・拒否番号と単日の休業案内を設定して公開する", a
       }),
     ),
   );
+});
+
+it("通話から質問と応答を取り込み、明示的に公開するまで送信しない", async () => {
+  const publish = vi.fn();
+  mockApi({
+    "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+    "GET /api/calls": { data: { total: 1, items: [call] } },
+    ["GET /api/calls/" + call.id]: {
+      data: {
+        ...call,
+        ended,
+        recordingReady: true,
+        transcripts: [
+          {
+            segment: "a",
+            speaker: "caller",
+            text: "営業時間は？",
+            at: started,
+            until: started,
+          },
+          {
+            segment: "a",
+            speaker: "assistant",
+            text: "平日9時からです。",
+            at: ended,
+            until: ended,
+          },
+        ],
+      },
+    },
+    "GET /api/settings": { data: publication },
+    "PUT /api/settings": (config) => {
+      const body = JSON.parse(config.data);
+      publish(body);
+      return { data: { ...publication, id: "v2", settings: body.settings } };
+    },
+  });
+  const { user } = openPage("#history");
+  await user.click(await screen.findByText("開く"));
+  await user.click(await screen.findByText("ナレッジ化支援"));
+  await user.click(screen.getByText("ナレッジの下書きを作成"));
+  expect(await screen.findByLabelText(/質問（必須/)).toHaveValue(
+    "営業時間は？",
+  );
+  expect(screen.getByLabelText(/回答（必須/)).toHaveValue("平日9時からです。");
+  await user.type(screen.getByLabelText(/ID（必須/), "hours");
+  await user.click(screen.getByText("下書きに反映"));
+  expect(publish).not.toHaveBeenCalled();
+  await user.click(screen.getByText("公開する"));
+  await waitFor(() => expect(publish).toHaveBeenCalledOnce());
+  expect(publish.mock.calls[0][0].settings.knowledgeCsv).toContain(
+    "hours,,営業時間は？,平日9時からです。",
+  );
+  expect(screen.queryByLabelText(/質問（必須/)).toBeNull();
+});
+
+it("編集者だけが監査画面で操作と拒否結果を確認できる", async () => {
+  mockApi({
+    "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+    "GET /api/audit": {
+      data: [
+        {
+          id: "op",
+          at: started,
+          actor: "閲覧者",
+          action: "Publish",
+          status: 403,
+        },
+      ],
+    },
+  });
+  openPage("#audit");
+  expect(await screen.findByText("設定公開")).toBeVisible();
+  expect(screen.getByText("拒否 (403)")).toBeVisible();
+});
+it("閲覧者が監査画面を直接開いても監査 API を要求しない", async () => {
+  mockApi({
+    "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
+  });
+  openPage("#audit");
+  expect(await screen.findByRole("alert")).toHaveTextContent("編集権限");
+  expect(request).toHaveBeenCalledTimes(1);
 });

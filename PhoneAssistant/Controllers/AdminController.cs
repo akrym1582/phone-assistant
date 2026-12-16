@@ -56,7 +56,9 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
 
         try
         {
-            var next = await settings.Publish(request.Settings, request.Expected, ct);
+            var change = await settings.PublishWithPrior(request.Settings, request.Expected, ct);
+            HttpContext.Items[AdminAudit.PublicationKey] = change;
+            var next = change.Next;
             return new PublishedSettings(next.Id, next.KnowledgeVersion, next.AgentVersion, next.Settings);
         }
         catch (PublicationConflict)
@@ -129,9 +131,20 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         return TypedResults.ServerSentEvents(Changes(ct));
     }
 
+    /// <summary>編集者に直近の操作と結果を新しい順に返します。</summary>
+    /// <param name="records">監査を保存するリポジトリ。</param>
+    /// <param name="before">前ページの末尾の操作 ID。省略時は最新から取得します。</param>
+    /// <param name="ct">一覧取得の中止要求。</param>
+    /// <returns>最大50件の操作記録。</returns>
+    [Authorize(Policy = "Edit")]
+    [HttpGet("audit")]
+    public Task<AuditEntry[]> Audit([FromServices] IRecords records, [RegularExpression("^[0-9]{19}-[a-f0-9]{32}$")] string? before, CancellationToken ct) =>
+        records.AuditPage(before ?? HttpContext.Items[AdminAudit.CursorKey] as string ?? "z", ct);
+
     /// <summary>
     /// 通話履歴の条件検索を受け付けます。詳細を確認する番号を見つけやすいよう、検索結果は新しい着信からページ単位で返します。
     /// </summary>
+    /// <param name="q">会話と分析結果を横断する空白区切りの検索語。</param>
     /// <param name="number">発信元番号に含まれる番号の一部。</param>
     /// <param name="status">通話や転送の状態を示す値。</param>
     /// <param name="department">転送先の部署名に含まれる文字列。</param>
@@ -144,6 +157,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     /// <returns>条件に一致した合計件数と最大 50 件の要約。</returns>
     [HttpGet("calls")]
     public async Task<ActionResult<CallPage>> History(
+        [StringLength(200)] string? q,
         string? number,
         string? status,
         string? department,
@@ -154,6 +168,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         [Range(0, 10000)] int offset = 0,
         CancellationToken ct = default)
     {
+        var terms = q?.Normalize(System.Text.NormalizationForm.FormKC).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) ?? [];
         List<CallSummary> result = [];
         await foreach (var call in calls.List(ct))
         {
@@ -162,7 +177,8 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
                 (person is null || call.PersonName?.Contains(person, StringComparison.OrdinalIgnoreCase) == true) &&
                 (risk is null || call.Assessment?.Risk == risk) &&
                 (department is null || call.Transfers.Any(t => t.Name.Contains(department, StringComparison.OrdinalIgnoreCase))) &&
-                (from is null || call.Started >= from) && (to is null || call.Started < to))
+                (from is null || call.Started >= from) && (to is null || call.Started < to) &&
+                (terms.Length == 0 || Matches(call, terms)))
             {
                 result.Add(new(call.Id, call.From, call.Started, call.Ended, call.Status, call.Transfers.LastOrDefault()?.Name, call.Partial, call.PersonName, call.Assessment?.Summary, call.Assessment?.Risk, call.AnalysisState, call.MailState));
             }
@@ -202,6 +218,14 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
 
         return await audio.Get(recording.PlaybackKey(id), ct) is { } wav
             ? File(wav, "audio/wav", enableRangeProcessing: true) : NotFound();
+    }
+
+    private static bool Matches(CallRecord call, string[] terms)
+    {
+        var review = call.Assessment;
+        var text = string.Join("\n", call.Transcripts.Select(t => t.Text).Concat(
+            [review?.Summary, review?.Caller, review?.Callback, review?.Reason, review?.Advice])).Normalize(System.Text.NormalizationForm.FormKC);
+        return terms.All(term => text.Contains(term, StringComparison.OrdinalIgnoreCase));
     }
 
     private async IAsyncEnumerable<SseItem<LiveChange>> Changes([EnumeratorCancellation] CancellationToken ct)
