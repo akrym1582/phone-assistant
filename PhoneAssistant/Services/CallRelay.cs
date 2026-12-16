@@ -66,6 +66,12 @@ public sealed class CallRelay(
             }
 
             var publication = await settings.Get(initial.PublicationId, startup.Token);
+            var person = publication.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == initial.ForwardedFrom);
+            if (person != null)
+            {
+                publication = publication with { AgentVersion = publication.Versions[person.Number] };
+            }
+
             var session = new AudioSegment(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow);
             var current = await calls.Update(
                 id,

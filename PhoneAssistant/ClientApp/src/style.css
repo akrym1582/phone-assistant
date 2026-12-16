@@ -521,6 +521,52 @@ tr:last-child td {
   }
 }
 
+.person {
+  border-top: 1px solid #dee7ec;
+  padding-block: 0.65rem;
+}
+.person-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.person-row::before {
+  content: "▸";
+}
+.person-row[aria-expanded="true"]::before {
+  content: "▾";
+}
+.risk {
+  white-space: nowrap;
+  border-radius: 1rem;
+  padding: 0.2rem 0.6rem;
+  font-weight: 700;
+  background: #edf1f6;
+  color: #445468;
+}
+.risk[data-risk="高"] {
+  background: #ffe5e5;
+  color: #9c2020;
+}
+.risk[data-risk="中"] {
+  background: #fff1cc;
+  color: #884600;
+}
+.risk[data-risk="低"] {
+  background: #ddf5e9;
+  color: #11623f;
+}
+.call-summary {
+  min-width: 10rem;
+  max-width: 20rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .operator-call,
 .operator-monitor {
   display: grid;

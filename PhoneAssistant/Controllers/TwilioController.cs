@@ -35,7 +35,7 @@ public sealed class TwilioController(Telephony telephony, SettingsService settin
         }
 
         var current = await settings.Current(ct);
-        var call = await calls.Start(id, form.GetValueOrDefault("From", string.Empty), current, ct);
+        var call = await calls.Start(id, form.GetValueOrDefault("From", string.Empty), current, ct, form.GetValueOrDefault("ForwardedFrom"));
         var pinned = call.PublicationId == current.Id ? current : await settings.Get(call.PublicationId, ct);
         await recordings.Register(call, ct);
         if (!SettingsService.IsOpen(pinned.Settings.Hours, call.Started) || string.IsNullOrEmpty(pinned.AgentVersion))

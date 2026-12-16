@@ -113,6 +113,8 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     /// <param name="number">発信元番号に含まれる番号の一部。</param>
     /// <param name="status">通話や転送の状態を示す値。</param>
     /// <param name="department">転送先の部署名に含まれる文字列。</param>
+    /// <param name="person">担当者名の一部。</param>
+    /// <param name="risk">リスク評価の一致条件。</param>
     /// <param name="from">含める着信の下限日時。省略すると下限なし。</param>
     /// <param name="to">含める着信の上限日時。この日時以降は結果に含めません。</param>
     /// <param name="offset">先頭から読み飛ばす件数。</param>
@@ -123,6 +125,8 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         string? number,
         string? status,
         string? department,
+        string? person,
+        string? risk,
         DateTimeOffset? from,
         DateTimeOffset? to,
         [Range(0, 10000)] int offset = 0,
@@ -133,10 +137,12 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         {
             if ((number is null || call.From.Contains(number, StringComparison.Ordinal)) &&
                 (status is null || call.Status == status || call.Transfers.Any(t => t.Result == status)) &&
+                (person is null || call.PersonName?.Contains(person, StringComparison.OrdinalIgnoreCase) == true) &&
+                (risk is null || call.Assessment?.Risk == risk) &&
                 (department is null || call.Transfers.Any(t => t.Name.Contains(department, StringComparison.OrdinalIgnoreCase))) &&
                 (from is null || call.Started >= from) && (to is null || call.Started < to))
             {
-                result.Add(new(call.Id, call.From, call.Started, call.Ended, call.Status, call.Transfers.LastOrDefault()?.Name, call.Partial));
+                result.Add(new(call.Id, call.From, call.Started, call.Ended, call.Status, call.Transfers.LastOrDefault()?.Name, call.Partial, call.PersonName, call.Assessment?.Summary, call.Assessment?.Risk, call.AnalysisState, call.MailState));
             }
         }
 
@@ -247,7 +253,13 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     /// <param name="Status">通話の現在または最終状態。</param>
     /// <param name="Department">最後に転送を試みた部署。転送していなければ空です。</param>
     /// <param name="Partial">一部の録音が欠落したか、再生を確認できなかったかどうか。</param>
-    public sealed record CallSummary(string Id, string From, DateTimeOffset Started, DateTimeOffset? Ended, string Status, string? Department, bool Partial);
+    /// <param name="PersonName">着信時の担当者。</param>
+    /// <param name="Summary">用件の要約。</param>
+    /// <param name="Risk">被害リスク。</param>
+    /// <param name="AnalysisState">分析の状態。</param>
+    /// <param name="MailState">メール処理の状態。</param>
+    public sealed record CallSummary(string Id, string From, DateTimeOffset Started, DateTimeOffset? Ended, string Status, string? Department, bool Partial,
+        string? PersonName, string? Summary, string? Risk, string? AnalysisState, string? MailState);
 
     /// <summary>
     /// 検索結果をページ表示するときに必要な一覧と総件数です。

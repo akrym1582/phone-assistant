@@ -7,4 +7,13 @@ namespace PhoneAssistant.Models;
 /// <param name="Greeting">本人の発話を待つ前に AI が読み上げる案内。録音の告知は着信側でも行います。</param>
 /// <param name="Routing">部署候補を絞り、発信者に確認するときの方針。</param>
 /// <param name="Fallback">公開ナレッジに答えが見つからないときの応対方針。</param>
-public sealed record Prompts(string System, string Greeting, string Routing, string Fallback);
+public sealed record Prompts(string System, string Greeting, string Routing, string Fallback)
+{
+    /// <summary>Gets a value indicating whether answers are enabled.</summary>
+    /// <remarks>応答時の検索と回答の許可。</remarks>
+    public bool AllowQa { get; init; } = true;
+
+    /// <summary>Gets a value indicating whether transfers are enabled.</summary>
+    /// <remarks>部署照会と転送の許可。</remarks>
+    public bool AllowTransfer { get; init; } = true;
+}
