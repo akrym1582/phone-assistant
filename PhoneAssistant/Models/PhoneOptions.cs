@@ -186,4 +186,8 @@ public sealed class PhoneOptions
     /// <summary>Gets or sets the NTT CPaaS WebsocketEndpointConfigId.</summary>
     /// <remarks>8 kHz で登録した WebSocket エンドポイントの ID です。</remarks>
     public string NttCpaasWebsocketEndpointConfigId { get; set; } = string.Empty;
+
+    /// <summary>Gets a value indicating whether console conversation replaces incoming calls.</summary>
+    /// <remarks>両方の電話サービスの秘密値が空の場合に限り、端末から会話を開始できます。</remarks>
+    public bool ConsoleMode => string.IsNullOrWhiteSpace(TwilioAuthToken) && string.IsNullOrWhiteSpace(NttCpaasApiKey);
 }

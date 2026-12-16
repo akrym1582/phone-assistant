@@ -250,6 +250,29 @@ public sealed class CallRelay(
         }
     }
 
+    /// <summary>音声接続の開始など指定の通知まで待ちます。</summary>
+    /// <param name="socket">接続先。</param>
+    /// <param name="name">待機するイベント名。</param>
+    /// <param name="ct">待機期限。</param>
+    /// <returns>一致した通知。</returns>
+    internal static async Task<JsonElement> WaitFor(JsonSocket socket, string name, CancellationToken ct)
+    {
+        while (await socket.Receive(ct) is { } message)
+        {
+            if (message.Text("type") == name || message.Text("event") == name)
+            {
+                return message;
+            }
+
+            if (message.Text("type") == "error")
+            {
+                throw new InvalidDataException("The remote endpoint rejected the session.");
+            }
+        }
+
+        throw new EndOfStreamException($"The socket closed before {name}.");
+    }
+
     private static async Task Pace(StreamState stream, DateTimeOffset started, AudioRoute route, CancellationToken ct)
     {
         var buffer = new FrameBuffer();
@@ -355,24 +378,6 @@ public sealed class CallRelay(
         {
             found.Failed.TrySetResult();
         }
-    }
-
-    private static async Task<JsonElement> WaitFor(JsonSocket socket, string name, CancellationToken ct)
-    {
-        while (await socket.Receive(ct) is { } message)
-        {
-            if (message.Text("type") == name || message.Text("event") == name)
-            {
-                return message;
-            }
-
-            if (message.Text("type") == "error")
-            {
-                throw new InvalidDataException("The remote endpoint rejected the session.");
-            }
-        }
-
-        throw new EndOfStreamException($"The socket closed before {name}.");
     }
 
     private static string MakeWaitingTone()

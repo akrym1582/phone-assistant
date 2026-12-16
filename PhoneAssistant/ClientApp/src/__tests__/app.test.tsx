@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AxiosError, type AxiosAdapter, type AxiosResponse } from "axios";
 import { SWRConfig } from "swr";
@@ -483,4 +483,65 @@ it("個人設定のQAを無効のまま部署転送だけ許可して公開で�
   await user.click(screen.getByLabelText("部署転送"));
   await user.click(screen.getByRole("button", { name: "公開する" }));
   expect(await screen.findByText(/Foundry personal/)).toBeVisible();
+});
+
+describe("ナレッジ", () => {
+  const settings = {
+    ...publication.settings,
+    knowledgeCsv:
+      'category,id,question,answer,keywords,extra\n営業,001,何時までですか,"平日,17時\n土曜,12時",閉店,残す\n',
+  };
+  it("閲覧者は回答やキーワードを検索でき、編集はできない", async () => {
+    mockApi({
+      "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
+      "GET /api/settings": { data: { ...publication, settings } },
+    });
+    const { user } = openPage("#knowledge");
+    const search = await screen.findByRole("searchbox");
+    await user.type(search, "１７時 閉店");
+    expect(screen.getByText("何時までですか")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "編集" })).toBeNull();
+    await user.type(search, " 他");
+    expect(screen.getByText(/条件に一致/)).toBeVisible();
+  });
+  it("IDの重複を防ぎ、追加・編集・削除後も列順と追加列を保って公開する", async () => {
+    const publish = vi.fn();
+    mockApi({
+      "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+      "GET /api/settings": { data: { ...publication, settings } },
+      "PUT /api/settings": (config) => {
+        const body = JSON.parse(config.data);
+        publish(body);
+        return { data: { ...publication, id: "new", settings: body.settings } };
+      },
+    });
+    const { user } = openPage("#knowledge");
+    await user.click(await screen.findByText("ナレッジを追加"));
+    const id = screen.getByLabelText(/ID（必須/);
+    await user.type(id, "001");
+    await user.type(screen.getByLabelText(/質問（必須/), "場所は？");
+    await user.type(screen.getByLabelText(/回答（必須/), "東京");
+    await user.click(screen.getByText("下書きに反映"));
+    expect(screen.getByRole("alert")).toHaveTextContent("既に");
+    await user.type(id, "2");
+    await user.click(screen.getByText("下書きに反映"));
+    expect(screen.getByText("場所は？")).toBeVisible();
+    await user.selectOptions(screen.getByRole("combobox"), "営業");
+    await user.click(screen.getByText("編集"));
+    await user.type(screen.getByLabelText(/質問（必須/), "？");
+    await user.click(screen.getByText("下書きに反映"));
+    vi.spyOn(window, "confirm").mockReturnValueOnce(true);
+    await user.click(screen.getAllByText("削除")[0]);
+    expect(screen.queryByText("場所は？")).toBeNull();
+    await user.click(screen.getByText("公開する"));
+    await waitFor(() =>
+      expect(publish).toHaveBeenCalledWith({
+        expected: publication.id,
+        settings: {
+          ...settings,
+          knowledgeCsv: settings.knowledgeCsv.replace("ですか", "ですか？"),
+        },
+      }),
+    );
+  });
 });
