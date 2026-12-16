@@ -686,6 +686,73 @@ public sealed class CallTests
         }
     }
 
+    /// <summary>番号制限を先に適用し、許可した番号だけに休業案内を返します。</summary>
+    /// <returns>署名付きの模擬着信と集計を確認するタスク。</returns>
+    [Fact]
+    public async Task ReceptionRulesAndDashboard()
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        var ct = TestContext.Token;
+        var service = app.Services.GetRequiredService<SettingsService>();
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var rule = Publication.Initial.Settings with
+        {
+            AllowedNumbers = ["090-1234-5678"],
+            Closures = [new(today.AddDays(-1), today.AddDays(1), "臨時休業です。")],
+        };
+        await Assert.ThrowsAsync<FormatException>(() => service.Publish(rule with { BlockedNumbers = ["+819012345678"] }, "initial", ct));
+        await Assert.ThrowsAsync<FormatException>(() => service.Publish(rule with { Closures = [.. rule.Closures, new(today, today, string.Empty)] }, "initial", ct));
+        await service.Publish(rule, "initial", ct);
+        async Task<string> Incoming(string id, string from)
+        {
+            using var response = await SignedPost(http, "/twilio/incoming", new()
+            {
+                ["CallSid"] = id,
+                ["AccountSid"] = PhoneFactory.Account,
+                ["From"] = from,
+                ["To"] = PhoneFactory.Number,
+            });
+            response.EnsureSuccessStatusCode();
+            return await response.Content.ReadAsStringAsync(ct);
+        }
+
+        Assert.Contains("<Reject", await Incoming(Id, "anonymous"));
+        var holiday = await Incoming("CA" + Guid.NewGuid().ToString("N"), "+819012345678");
+        Assert.Contains("臨時休業です。", holiday);
+        Assert.DoesNotContain("<Connect", holiday);
+        http.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Viewer");
+        var days = await http.GetFromJsonAsync<DailyCalls[]>("/api/dashboard", ct);
+        Assert.Equal(30, days!.Length);
+        Assert.Equal(2, days.Sum(day => day.Total));
+        Assert.Equal(1, days.Sum(day => day.Blocked));
+        Assert.Equal(1, days.Sum(day => day.Closed));
+        Assert.Equal(0, days.Sum(day => day.Handled));
+    }
+
+    /// <summary>NTT の国番号付き着信は国内表記と照合し、拒否の再通知でも重複応答しません。</summary>
+    /// <returns>模擬 API の呼び出しを確認するタスク。</returns>
+    [Fact]
+    public async Task NttRejectsBeforeAnswer()
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        var options = app.Services.GetRequiredService<PhoneOptions>();
+        ConfigureNtt(options);
+        options.TwilioAccountSid = string.Empty;
+        var settings = Publication.Initial.Settings with { BlockedNumbers = ["09012345678"] };
+        await app.Services.GetRequiredService<SettingsService>().Publish(settings, "initial", TestContext.Token);
+        http.DefaultRequestHeaders.Authorization = new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("phone:secret")));
+        var properties = new { call = new { id = "abc", to = PhoneFactory.Number, from = "819012345678" } };
+        for (var i = 0; i < 2; i++)
+        {
+            using var response = await http.PostAsJsonAsync("/ntt/events", new { type = "CALL_RECEIVED", callId = "abc", properties }, TestContext.Token);
+            response.EnsureSuccessStatusCode();
+        }
+
+        Assert.Equal("hangup", Assert.Single(app.Ntt.Actions));
+    }
+
     /// <summary>テスト権限は開発環境のローカル接続で既定で有効になり、設定で無効にできます。</summary>
     /// <param name="environment">起動時の環境名。</param>
     /// <param name="enabled">テスト管理者の設定。</param>

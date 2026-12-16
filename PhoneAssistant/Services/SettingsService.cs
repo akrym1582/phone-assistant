@@ -151,6 +151,7 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
             throw new PublicationConflict();
         }
 
+        settings = Reception.Validate(settings);
         var prompts = ParsePrompts(settings.PromptsYaml);
         var knowledge = ParseKnowledge(settings.KnowledgeCsv);
         Validate(settings);

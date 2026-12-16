@@ -1,8 +1,11 @@
+import { Dashboard } from "./dashboard";
+import { Reception } from "./reception";
 import { lazy, Suspense } from "react";
 import { People } from "./people";
 import { OperatorPage } from "./operator";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
+  ChartColumn,
   BookOpen,
   Users,
   Activity,
@@ -39,6 +42,7 @@ const api = generated(aspida(http));
 const KnowledgePage = lazy(() => import("./knowledge"));
 
 const routes = [
+  { id: "dashboard", name: "ダッシュボード", icon: ChartColumn },
   { id: "live", name: "ライブ監視", icon: Radio },
   { id: "history", name: "受電履歴", icon: History },
   { id: "operator", name: "受電", icon: Phone },
@@ -67,6 +71,8 @@ const statuses: Record<string, string> = {
   transfer_ended: "転送先との通話終了",
   completed: "完了",
   interrupted: "途中切断",
+  holiday: "休業日",
+  blocked: "着信拒否",
   after_hours: "営業時間外",
   unavailable: "応答不可",
   dialing: "呼び出し中",
@@ -179,6 +185,9 @@ export function App() {
           </div>
           <h1>{selected.name}</h1>
         </header>
+        {route === "dashboard" && (
+          <Dashboard load={() => api.api.dashboard.$get()} />
+        )}
         {route === "live" && <Live />}
         {route === "history" && <HistoryPage />}
         {route === "operator" && <OperatorPage />}
@@ -373,6 +382,7 @@ function Live() {
 const mailLabels: Record<string, string> = {
   pending: "送信待ち",
   checking: "送信確認中",
+  accepted: "送信受付済",
   sent: "送信済",
   failed: "送信失敗",
   unknown: "結果不明",
@@ -486,6 +496,26 @@ function HistoryPage() {
                   {call.forwardedFrom ?? "不明"} メール
                   {mailLabels[call.mailState ?? ""] ?? "対象外"}
                 </p>
+                <h2>AI 通話要約</h2>
+                {call.assessment ? (
+                  <div className="stack rounded-lg bg-teal-50 p-4">
+                    <p className="whitespace-pre-wrap">
+                      {call.assessment.summary}
+                    </p>
+                    <p>発信者 {call.assessment.caller}</p>
+                    <p>折り返し {call.assessment.callback}</p>
+                  </div>
+                ) : (
+                  <p className="subtle">
+                    {call.analysisState === "pending"
+                      ? "要約を作成中です。"
+                      : call.analysisState === "failed"
+                        ? "要約の作成に失敗しました。"
+                        : call.analysisState === "insufficient"
+                          ? "要約に必要な発話が不足しています。"
+                          : "要約はありません。"}
+                  </p>
+                )}
                 <h2>
                   リスク評価（AIによる参考情報）{" "}
                   <Risk
@@ -495,9 +525,6 @@ function HistoryPage() {
                 </h2>
                 {call.assessment && (
                   <>
-                    <p>用件 {call.assessment.summary}</p>
-                    <p>発信者 {call.assessment.caller}</p>
-                    <p>折り返し {call.assessment.callback}</p>
                     <p>判定理由 {call.assessment.reason}</p>
                     <p>推奨対応 {call.assessment.advice}</p>
                   </>
@@ -697,7 +724,7 @@ function HistoryPage() {
                   <th>電話番号</th>
                   <th>結果</th>
                   <th>担当者</th>
-                  <th>用件</th>
+                  <th>AI 通話要約</th>
                   <th>リスク</th>
                   <th>メール</th>
                   <th>転送先</th>
@@ -880,6 +907,12 @@ function Editor({
       }
       await onSave({
         ...draft,
+        allowedNumbers: draft.allowedNumbers
+          ?.map((n) => n.trim())
+          .filter(Boolean),
+        blockedNumbers: draft.blockedNumbers
+          ?.map((n) => n.trim())
+          .filter(Boolean),
         departments: draft.departments.map((department) => ({
           ...department,
           operators: department.operators
@@ -1096,6 +1129,7 @@ function Editor({
                   />
                 </div>
               </section>
+              <Reception draft={draft} change={change} editable={editable} />
               <section className="panel section">
                 <div className="section-head">
                   <h2>営業時間と案内</h2>

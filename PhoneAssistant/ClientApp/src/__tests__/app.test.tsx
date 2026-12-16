@@ -441,6 +441,7 @@ describe("受電履歴", () => {
       await screen.findByRole("heading", { name: "録音・接続状況" }),
     ).toBeVisible();
     expect(screen.getByText("部分録音")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "AI 通話要約" })).toBeVisible();
     expect(screen.getByText(/急な送金要求/)).toBeVisible();
     expect(screen.getByText("担当部署におつなぎします。")).toBeVisible();
     expect(container.querySelector("audio")).toHaveAttribute(
@@ -544,4 +545,77 @@ describe("ナレッジ", () => {
       }),
     );
   });
+});
+
+it("ダッシュボードの期間を切り替えてAI応答した通話だけで率と時間を計算する", async () => {
+  mockApi({
+    "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
+    "GET /api/dashboard": {
+      data: [
+        {
+          date: "2026-05-01",
+          total: 6,
+          handled: 3,
+          completed: 2,
+          transferred: 1,
+          seconds: 210,
+          blocked: 2,
+          closed: 1,
+        },
+        {
+          date: "2026-05-02",
+          total: 1,
+          handled: 1,
+          completed: 1,
+          transferred: 0,
+          seconds: 30,
+        },
+      ],
+    },
+  });
+  const { user } = openPage("#dashboard");
+  expect(await screen.findByText("75.0%")).toBeVisible();
+  expect(screen.getByText("25.0%")).toBeVisible();
+  expect(screen.getByText("1分0秒")).toBeVisible();
+  await user.click(screen.getByText("今日"));
+  expect(screen.getByText("100.0%")).toBeVisible();
+  expect(screen.getByText("0分30秒")).toBeVisible();
+});
+
+it("許可・拒否番号と単日の休業案内を設定して公開する", async () => {
+  const save = vi.fn();
+  mockApi({
+    "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+    "GET /api/settings": { data: publication },
+    "PUT /api/settings": (config) => {
+      const settings = JSON.parse(config.data).settings;
+      save(settings);
+      return { data: { ...publication, id: "new", settings } };
+    },
+  });
+  const { user } = openPage("#settings");
+  await user.type(
+    await screen.findByLabelText("許可リスト"),
+    "09012345678{enter}",
+  );
+  await user.type(screen.getByLabelText("拒否リスト"), "0311112222");
+  await user.click(screen.getByText("休業日を追加"));
+  await user.type(screen.getByLabelText("休業開始日"), "2026-05-03");
+  await user.type(screen.getByLabelText("休業中の案内"), "本日は休業です。");
+  await user.click(screen.getByText("公開する"));
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        allowedNumbers: ["09012345678"],
+        blockedNumbers: ["0311112222"],
+        closures: [
+          {
+            start: "2026-05-03",
+            end: "2026-05-03",
+            message: "本日は休業です。",
+          },
+        ],
+      }),
+    ),
+  );
 });
