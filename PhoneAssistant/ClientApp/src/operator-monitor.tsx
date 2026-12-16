@@ -91,7 +91,7 @@ function Waveform({
         if (i === 0) context.moveTo(x, y);
         else context.lineTo(x, y);
       });
-      context.strokeStyle = "#0e7490";
+      context.strokeStyle = "#1d4ed8";
       context.lineWidth = 2;
       context.stroke();
       nextFrame = requestAnimationFrame(draw);

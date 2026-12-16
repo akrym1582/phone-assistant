@@ -532,7 +532,7 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                 </p>
                 <h2>AI 通話要約</h2>
                 {call.assessment ? (
-                  <div className="stack rounded-lg bg-teal-50 p-4">
+                  <div className="stack rounded-lg bg-blue-50 p-4">
                     <p className="whitespace-pre-wrap">
                       {call.assessment.summary}
                     </p>
