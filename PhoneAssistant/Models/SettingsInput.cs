@@ -14,4 +14,9 @@ namespace PhoneAssistant.Models;
 /// <param name="SegmentSeconds">録音を永続化する間隔。短いほど途中切断で失う範囲を抑えやすくなります。</param>
 public sealed record SettingsInput(
     string PromptsYaml, string KnowledgeCsv, Department[] Departments, string Notice,
-    OfficeHours Hours, string ClosedMessage, bool Record, int RetentionDays, int SegmentSeconds);
+    OfficeHours Hours, string ClosedMessage, bool Record, int RetentionDays, int SegmentSeconds)
+{
+    /// <summary>Gets the People value.</summary>
+    /// <remarks>未登録なら共通応対のみ。</remarks>
+    public Person[] People { get; init; } = [];
+}

@@ -5,6 +5,14 @@ namespace PhoneAssistant.Models;
 /// </summary>
 public sealed class PhoneOptions
 {
+    /// <summary>Gets the EmailEndpoint value.</summary>
+    /// <remarks>Azure Communication Servicesの接続先。</remarks>
+    public string EmailEndpoint { get; init; } = string.Empty;
+
+    /// <summary>Gets the EmailSender value.</summary>
+    /// <remarks>検証済み送信元。</remarks>
+    public string EmailSender { get; init; } = string.Empty;
+
     /// <summary>
     /// Gets or sets the public HTTPS origin registered with Twilio.
     /// </summary>
@@ -118,10 +126,14 @@ public sealed class PhoneOptions
     public string BlobContainer { get; set; } = "recordings";
 
     /// <summary>
-    /// Gets or sets the Speech resource endpoint for operator recordings.
+    /// Gets or sets the Speech resource endpoint for operator transcription.
     /// </summary>
-    /// <remarks>担当者区間を終話後に文字起こしする Speech リソースの HTTPS URL。空の場合は文字起こしを通常の AI 区間に限定します。</remarks>
+    /// <remarks>担当者区間のライブ字幕と終話後の文字起こしに使う Speech リソースの HTTPS URL。空の場合は文字起こしを通常の AI 区間に限定します。</remarks>
     public string OperatorSpeechEndpoint { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the Speech resource ID for live operator captions.</summary>
+    /// <remarks>マネージド ID でライブ認識するため、エンドポイントと同じ Speech リソースの Azure リソース ID を指定します。空ならライブ字幕を無効にします。</remarks>
+    public string OperatorSpeechResourceId { get; set; } = string.Empty;
 
     /// <summary>
     /// Gets or sets the Microsoft Entra tenant identifier.

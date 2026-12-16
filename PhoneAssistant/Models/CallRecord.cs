@@ -12,6 +12,42 @@ namespace PhoneAssistant.Models;
 /// <param name="KnowledgeVersion">この通話で検索対象としたナレッジの版。</param>
 public sealed record CallRecord(string Id, string From, DateTimeOffset Started, string PublicationId, string KnowledgeVersion)
 {
+    /// <summary>Gets the ForwardedFrom value.</summary>
+    /// <remarks>取得できた転送元番号。</remarks>
+    public string? ForwardedFrom { get; init; }
+
+    /// <summary>Gets the PersonName value.</summary>
+    /// <remarks>着信時に一致した担当者。</remarks>
+    public string? PersonName { get; init; }
+
+    /// <summary>Gets the Assessment value.</summary>
+    /// <remarks>評価が完了した場合の結果。</remarks>
+    public Assessment? Assessment { get; init; }
+
+    /// <summary>Gets the AnalysisState value.</summary>
+    /// <remarks>旧記録では未設定の分析状態。</remarks>
+    public string? AnalysisState { get; init; }
+
+    /// <summary>Gets the MailState value.</summary>
+    /// <remarks>送信対象のときの処理状態。</remarks>
+    public string? MailState { get; init; }
+
+    /// <summary>Gets the ReviewAfter value.</summary>
+    /// <remarks>再試行または処理権の期限。</remarks>
+    public DateTimeOffset? ReviewAfter { get; init; }
+
+    /// <summary>Gets the ReviewId value.</summary>
+    /// <remarks>同時処理を防ぐ識別子。</remarks>
+    public string? ReviewId { get; init; }
+
+    /// <summary>Gets the email operation identifier.</summary>
+    /// <remarks>送信後の照会に使い、応答が途切れても再送を防ぎます。</remarks>
+    public string? MailOperation { get; init; }
+
+    /// <summary>Gets the Attempts value.</summary>
+    /// <remarks>現在の処理の試行回数。</remarks>
+    public int Attempts { get; init; }
+
     /// <summary>
     /// Gets the last known stage of the call.
     /// </summary>

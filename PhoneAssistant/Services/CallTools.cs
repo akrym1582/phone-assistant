@@ -24,6 +24,16 @@ public sealed class CallTools(Calls calls, Telephony telephony, ITwilioUpdates u
     /// <returns>委任側が応対を続けるための結果またはエラー情報。</returns>
     public async Task<object> Execute(string call, Publication publication, FunctionRequest request, CancellationToken ct)
     {
+        if (publication.Settings.People.Length > 0)
+        {
+            var record = await calls.Get(call, ct) ?? throw new InvalidOperationException();
+            var person = publication.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == record.ForwardedFrom);
+            if (person is not null && (request.Name is "search_knowledge" or "record_knowledge_use" ? !person.AllowQa : !person.AllowTransfer))
+            {
+                return new { error = "この機能は利用できません。伝言を受け付けてください。" };
+            }
+        }
+
         using var json = JsonDocument.Parse(request.Arguments);
         var fields = json.RootElement;
         switch (request.Name)

@@ -15,12 +15,13 @@ namespace PhoneAssistant.Services;
 /// <param name="foundry">通話が参照する版の音声エージェントに接続する窓口。</param>
 /// <param name="telephony">着信とストリームの契約を照合するサービス。</param>
 /// <param name="tools">通話中のナレッジ検索と転送を扱うサービス。</param>
-/// <param name="lifetime">サーバーが停止する際に中継を片付けるための通知元。</param>
 /// <param name="desk">ブラウザーで受話できる部署の待機者を管理する窓口。</param>
+/// <param name="captions">録音が有効な担当者通話のライブ字幕を生成するサービス。</param>
+/// <param name="lifetime">サーバーが停止する際に中継を片付けるための通知元。</param>
 /// <param name="log">外部サービスの切断や復旧を運用者へ伝えるログ。</param>
 public sealed class CallRelay(
     Calls calls, SettingsService settings, RecordingWriter recordings, ILiveConnection foundry,
-    Telephony telephony, CallTools tools, OperatorDesk desk, IHostApplicationLifetime lifetime, ILogger<CallRelay> log)
+    Telephony telephony, CallTools tools, OperatorDesk desk, OperatorLiveCaptions captions, IHostApplicationLifetime lifetime, ILogger<CallRelay> log)
 {
     private static readonly string WaitingTone = MakeWaitingTone();
 
@@ -90,6 +91,12 @@ public sealed class CallRelay(
             }
 
             var publication = await settings.Get(initial.PublicationId, startup.Token);
+            var person = publication.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == initial.ForwardedFrom);
+            if (person != null)
+            {
+                publication = publication with { AgentVersion = publication.Versions[person.Number] };
+            }
+
             var session = new AudioSegment(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow);
             var current = await calls.Update(
                 id,
@@ -257,6 +264,7 @@ public sealed class CallRelay(
                 if (stream.Operator is { } operatorCall)
                 {
                     operatorCall.Caller.Writer.TryWrite(bytes);
+                    operatorCall.CaptionAudio?.Caller.Writer.TryWrite(bytes);
                     if (operatorCall.Microphone.Reader.TryRead(out var microphone))
                     {
                         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -264,6 +272,7 @@ public sealed class CallRelay(
                         try
                         {
                             await stream.Play(Convert.ToBase64String(microphone), deadline.Token, operatorCall);
+                            operatorCall.CaptionAudio?.Operator.Writer.TryWrite(microphone);
                         }
                         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                         {
@@ -610,6 +619,7 @@ public sealed class CallRelay(
         OperatorDesk.Offer? offer = null;
         var result = "no-answer";
         var answered = false;
+        using var captionLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         stream.Waiting = true;
         try
         {
@@ -629,7 +639,8 @@ public sealed class CallRelay(
                 await offer.Ready.Task.WaitAsync(wait.Token);
                 stream.Announcing = false;
                 await stream.Clear(wait.Token);
-                await Rotate(true, wait.Token);
+                var record = await Rotate(true, wait.Token);
+                _ = captions.Start(offer, record, captionLifetime.Token);
                 answered = true;
                 stream.Operator = offer;
                 await desk.Dismiss(offer);
@@ -649,6 +660,7 @@ public sealed class CallRelay(
         {
             stream.Announcing = false;
             stream.Operator = null;
+            await captionLifetime.CancelAsync();
             using var persist = new CancellationTokenSource(TimeSpan.FromSeconds(8));
             try
             {
@@ -710,7 +722,7 @@ public sealed class CallRelay(
         await live.Socket.Send(new { type = "session.instructions.append", instructions }, ct);
         await live.Socket.Send(new { type = "response.create" }, ct);
 
-        async Task Rotate(bool human, CancellationToken token)
+        async Task<bool> Rotate(bool human, CancellationToken token)
         {
             var now = DateTimeOffset.UtcNow;
             var next = new AudioSegment(Guid.NewGuid().ToString("N"), now, OperatorAudio: human);
@@ -727,6 +739,7 @@ public sealed class CallRelay(
             },
                 token);
             await stream.Rotate(next, recordings.Begin(updated, next.Id, publication.Settings.SegmentSeconds), token);
+            return updated.Record;
         }
     }
 

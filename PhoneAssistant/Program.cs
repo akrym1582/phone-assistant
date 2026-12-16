@@ -41,10 +41,12 @@ builder.Services.AddSingleton<ITwilioUpdates>(sp => sp.GetRequiredService<Teleph
 builder.Services.AddSingleton<Calls>();
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<OperatorDesk>();
+builder.Services.AddSingleton<OperatorLiveCaptions>();
 builder.Services.AddSingleton<RecordingWriter>();
 builder.Services.AddSingleton<RecordingRecovery>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RecordingRecovery>());
 builder.Services.AddHostedService<OperatorTranscription>();
+builder.Services.AddHostedService<CallReview>();
 builder.Services.AddTransient<CallTools>();
 builder.Services.AddTransient<CallRelay>();
 if (builder.Environment.IsDevelopment() && options.LaunchVite)
@@ -135,6 +137,18 @@ if (app.Environment.IsDevelopment())
 
 app.MapControllers();
 OperatorMedia.Map(app);
+app.MapGet("/report/{id}", (string id, HttpContext context) =>
+{
+    if (!Telephony.IsCallId(id))
+    {
+        return Results.NotFound();
+    }
+
+    var location = "/#history/" + id;
+    return context.User.Identity?.IsAuthenticated == true || !entraConfigured
+        ? Results.Redirect(location)
+        : Results.Challenge(new() { RedirectUri = location }, ["Entra"]);
+}).ExcludeFromDescription();
 app.MapGet("/auth/sign-in", () => entraConfigured
     ? Results.Challenge(new() { RedirectUri = "/" }, ["Entra"])
     : Results.Problem("Entra ID のアプリ登録を設定してください。", statusCode: 503)).ExcludeFromDescription();

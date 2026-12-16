@@ -372,6 +372,11 @@ describe("受電履歴", () => {
       items: [
         {
           ...call,
+          personName: "担当A",
+          summary: "支払先の変更",
+          risk: "高",
+          analysisState: "done",
+          mailState: "sent",
           ended,
           status: "transferred",
           department: "請求",
@@ -393,6 +398,14 @@ describe("受電履歴", () => {
           ended,
           record: true,
           recordingReady: true,
+          assessment: {
+            risk: "高",
+            reason: "急な送金要求",
+            advice: "本人確認",
+            summary: "支払先の変更",
+            caller: "不明",
+            callback: "不要",
+          },
           partial: true,
           segments: [{ id: "segment-a", started, available: true }],
           ranges: [
@@ -422,11 +435,13 @@ describe("受電履歴", () => {
     );
     await user.click(screen.getByRole("button", { name: "絞り込む" }));
     expect(await screen.findByRole("cell", { name: call.from })).toBeVisible();
+    expect(screen.getByRole("cell", { name: "高" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "開く" }));
     expect(
       await screen.findByRole("heading", { name: "録音・接続状況" }),
     ).toBeVisible();
     expect(screen.getByText("部分録音")).toBeVisible();
+    expect(screen.getByText(/急な送金要求/)).toBeVisible();
     expect(screen.getByText("担当部署におつなぎします。")).toBeVisible();
     expect(container.querySelector("audio")).toHaveAttribute(
       "src",
@@ -435,4 +450,37 @@ describe("受電履歴", () => {
     await user.click(screen.getByRole("button", { name: "履歴へ戻る" }));
     expect(await screen.findByRole("cell", { name: call.from })).toBeVisible();
   });
+});
+
+it("個人設定のQAを無効のまま部署転送だけ許可して公開できる", async () => {
+  mockApi({
+    "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+    "GET /api/settings": { data: publication },
+    "PUT /api/settings": (config) => {
+      const settings = JSON.parse(config.data).settings;
+      expect(settings.people[0]).toMatchObject({
+        allowQa: false,
+        allowTransfer: true,
+        notify: true,
+        prompt: "伝言を確認",
+        number: "09012345678",
+      });
+      return {
+        data: { ...publication, id: "new", agentVersion: "personal", settings },
+      };
+    },
+  });
+  const { user } = openPage("#people");
+  await user.click(await screen.findByRole("button", { name: "個人を追加" }));
+  for (const [name, value] of [
+    ["氏名", "担当A"],
+    ["転送元電話番号", "09012345678"],
+    ["報告先メールアドレス", "a@example.com"],
+    ["カスタムプロンプト", "伝言を確認"],
+  ] as const) {
+    await user.type(screen.getByLabelText(name), value);
+  }
+  await user.click(screen.getByLabelText("部署転送"));
+  await user.click(screen.getByRole("button", { name: "公開する" }));
+  expect(await screen.findByText(/Foundry personal/)).toBeVisible();
 });

@@ -210,6 +210,8 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
     /// <param name="expires">音声の接続を受け付ける最終時刻。</param>
     internal sealed class Offer(string id, string department, DateTimeOffset expires)
     {
+        private volatile OperatorLiveCaptions.Feed? captionAudio;
+
         /// <summary>Gets the value used by this transfer.</summary>
         /// <remarks>転送試行を画面の通知や音声接続と結びつける識別子。</remarks>
         internal string Id { get; } = id;
@@ -253,6 +255,22 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
         /// <summary>Gets the value used by this transfer.</summary>
         /// <remarks>ブラウザーから届いた音声を電話へ渡す短い待ち行列。</remarks>
         internal Channel<byte[]> Microphone { get; } = AudioChannel();
+
+        /// <summary>Gets the outbound caption messages for this authenticated audio connection.</summary>
+        /// <remarks>遅い受信側に備え、音声が送られるまで保持する字幕の件数を制限します。</remarks>
+        internal Channel<byte[]> Captions { get; } = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(32)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+        });
+
+        /// <summary>Gets or sets the audio feed used only while live recognition is active.</summary>
+        /// <remarks>録音が有効な通話で認識を開始するときだけ設定します。</remarks>
+        internal OperatorLiveCaptions.Feed? CaptionAudio
+        {
+            get => captionAudio;
+            set => captionAudio = value;
+        }
 
         private static Channel<byte[]> AudioChannel() => Channel.CreateBounded<byte[]>(new BoundedChannelOptions(5)
         {
