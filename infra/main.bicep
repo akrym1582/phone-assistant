@@ -17,6 +17,7 @@ param entraClientId string
 param nttBaseUrl string = ''
 param nttNumber string = ''
 param nttWebsocketEndpointConfigId string = ''
+param twilioRecoveryEnabled bool = true
 param nttRecoveryEnabled bool = true
 param nttTransferEnabled bool = true
 
@@ -237,6 +238,7 @@ resource settings 'Microsoft.Web/sites/config@2024-04-01' = {
     Phone__EntraClientSecret: '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/entra-client-secret/)'
     Phone__TwilioAccountSid: useNtt ? '' : '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-account-sid/)'
     Phone__TwilioAuthToken: useNtt ? '' : '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-auth-token/)'
+    Phone__TwilioRecoveryEnabled: string(!useNtt && twilioRecoveryEnabled)
     Phone__TwilioNumber: useNtt ? '' : '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-number/)'
     Phone__NttCpaasBaseUrl: nttBaseUrl
     Phone__NttCpaasNumber: nttNumber

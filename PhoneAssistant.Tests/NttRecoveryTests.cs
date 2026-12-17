@@ -65,7 +65,7 @@ public sealed partial class CallTests
         await wire.Posted.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var receiving = second.Accept(wire.Hello, deadline.Token);
-        while ((await store.Read<NttLease>("nttlease", id, deadline.Token))?.Owner == null)
+        while ((await store.Read<MediaLease>("nttlease", id, deadline.Token))?.Owner == null)
         {
             await Task.Delay(5, deadline.Token);
         }
@@ -243,10 +243,10 @@ public sealed partial class CallTests
         Assert.Equal(live.Version, next.Version);
         Assert.Equal("connect", Assert.Single(app.Ntt.Actions));
         await next.Receive("session.input_audio.append", ct);
-        await media.CloseOutputAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "done", ct);
-        await next.Receive("session.close", ct);
-        await next.Send(new { type = "session.closed" }, ct);
-        Assert.Null((await calls.Get("NTabc", ct))!.Ended);
+        await EndNttMedia(media, next, ct);
+        var current = (await calls.Get("NTabc", ct))!;
+        Assert.NotNull(Assert.Single(current.Segments).Ended);
+        Assert.Null(current.Ended);
     }
 
     private sealed class RecoveryClock : TimeProvider

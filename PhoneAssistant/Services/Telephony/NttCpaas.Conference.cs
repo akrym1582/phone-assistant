@@ -9,6 +9,11 @@ public sealed partial class NttCpaas
 {
     private string From => options.NttCpaasNumber.TrimStart('+');
 
+    /// <summary>転送と復旧で共通の終話状態を判定します。</summary>
+    /// <param name="state">回線の状態。</param>
+    /// <returns>終話が確定した場合だけ真。</returns>
+    internal static bool Terminal(string state) => state is "FINISHED" or "FAILED" or "CANCELLED" or "NO_ANSWER" or "BUSY";
+
     /// <summary>拒否対象の自局番号、ブラウザー部署、未検証の回線を除きます。</summary>
     /// <param name="target">公開版の部署。</param>
     /// <returns>転送可能なら真。</returns>
@@ -20,7 +25,7 @@ public sealed partial class NttCpaas
     /// <param name="lease">有効期限を持つ音声接続の予約。</param>
     /// <param name="hello">接続先が返したカスタムデータ。</param>
     /// <returns>署名と世代が一致すれば真。</returns>
-    internal bool Authenticate(NttLease lease, JsonElement hello) =>
+    internal bool Authenticate(MediaLease lease, JsonElement hello) =>
         Enabled && hello.Text("historyId") == lease.Id && hello.Text("attemptId") == lease.Attempt &&
         hello.Text("generation") == Generation(lease) && Equal(hello.Text("token"), Signature(lease));
 
@@ -29,7 +34,7 @@ public sealed partial class NttCpaas
     /// <param name="conference">初回のみ空。会議消失時に着信への再接続は行いません。</param>
     /// <param name="ct">処理の中断通知。</param>
     /// <returns>応答した会議と音声通話の ID。</returns>
-    internal async Task<NttLink> Connect(NttLease lease, string? conference, CancellationToken ct)
+    internal async Task<NttLink> Connect(MediaLease lease, string? conference, CancellationToken ct)
     {
         var path = conference == null ? $"calls/{Raw(lease.Id[2..])}/connect" : $"conferences/{Raw(conference)}/call";
         var result = await Request(
@@ -107,6 +112,25 @@ public sealed partial class NttCpaas
     internal Task<JsonElement> Inspect(string raw, CancellationToken ct) =>
         Request(HttpMethod.Get, $"calls/{Raw(raw)}", null, ct);
 
+    /// <summary>回線の接続を確認します。照会不能や遷移中は操作を保留させます。</summary>
+    /// <param name="raw">接頭辞を含まない通話 ID。</param>
+    /// <param name="ct">処理の中断通知。</param>
+    /// <returns>接続中は真、終話済みまたは存在しない場合は偽。</returns>
+    internal async Task<bool> Active(string raw, CancellationToken ct)
+    {
+        string status;
+        try
+        {
+            status = (await Inspect(raw, ct)).Text("state");
+        }
+        catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return false;
+        }
+
+        return status == "ESTABLISHED" ? true : Terminal(status) ? false : throw new InvalidDataException();
+    }
+
     /// <summary>会議全体を切らず、指定した通話だけを終了します。</summary>
     /// <param name="raw">接頭辞を含まない通話 ID。</param>
     /// <param name="ct">処理の中断通知。</param>
@@ -123,11 +147,11 @@ public sealed partial class NttCpaas
         }
     }
 
-    private static string Generation(NttLease lease) => lease.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    private static string Generation(MediaLease lease) => lease.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private static string Raw(string value) => IsHistoryId("NT" + value) ? value : throw new InvalidDataException();
 
-    private string Signature(NttLease lease) => Token(FormattableString.Invariant($"{lease.Id}:{lease.Generation}:{lease.Attempt}:{lease.TicketUntil}"));
+    private string Signature(MediaLease lease) => Token(FormattableString.Invariant($"{lease.Id}:{lease.Generation}:{lease.Attempt}:{lease.TicketUntil}"));
 
     private async Task<JsonElement> Request(HttpMethod method, string path, object? body, CancellationToken ct, bool read = true)
     {

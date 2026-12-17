@@ -48,7 +48,7 @@ public sealed class TakeoverController(OperatorDesk desk, Calls calls, IRecords 
         }
 
         var center = await CenterSettings.Load(records, ct);
-        if (!center.Has("takeover") || (NttCpaas.IsHistoryId(id) && !center.Has("nttTakeover")) ||
+        if (!center.Has("takeover") || !CallProviders.AllowsOperator(id, center) ||
             await calls.Get(id, ct) is not { Ended: null, Status: "answering" } call)
         {
             return null;

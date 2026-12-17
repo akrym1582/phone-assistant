@@ -101,8 +101,9 @@ public sealed class Telephony(PhoneOptions options, IHttpClientFactory? clients 
     /// </summary>
     /// <param name="id">元の着信の CallSid。</param>
     /// <param name="notice">接続前に読み上げる案内。不要なら空にします。</param>
+    /// <param name="ticket">再接続を有効にした通話だけで使う一回限りの受付情報。</param>
     /// <returns>Twilio へ返す音声接続用 TwiML。</returns>
-    public VoiceResponse Stream(string id, string? notice)
+    public VoiceResponse Stream(string id, string? notice, TwilioLink? ticket = null)
     {
         var response = new VoiceResponse();
         if (!string.IsNullOrWhiteSpace(notice))
@@ -111,10 +112,15 @@ public sealed class Telephony(PhoneOptions options, IHttpClientFactory? clients 
         }
 
         var stream = new Twilio.TwiML.Voice.Stream(url: new UriBuilder(Url("/twilio/media")) { Scheme = "wss", Port = -1 }.Uri.AbsoluteUri);
-        stream.Parameter("token", StreamToken(id));
+        stream.Parameter("token", StreamToken(ticket?.Key(id) ?? id));
         var connect = new Connect();
         connect.Append(stream);
         response.Append(connect);
+        if (ticket != null)
+        {
+            response.Redirect(new Uri(Url($"/twilio/recover?attempt={ticket.Attempt}")), Twilio.Http.HttpMethod.Post);
+        }
+
         return response;
     }
 
@@ -151,5 +157,29 @@ public sealed class Telephony(PhoneOptions options, IHttpClientFactory? clients 
             options.TwilioAuthToken,
             httpClient: new Twilio.Http.SystemNetHttpClient(transport));
         await CallResource.UpdateAsync(call, twiml: new Twiml(response.ToString()), client: client);
+    }
+
+    /// <summary>終了通知を受け取れなかった場合に Twilio の親通話だけを読み取ります。</summary>
+    /// <param name="call">着信の識別子。</param>
+    /// <param name="ct">監視処理の期限。</param>
+    /// <returns>設定したアカウントの通話が終話済みなら真。</returns>
+    internal async Task<bool> Finished(string call, CancellationToken ct)
+    {
+        if (!Configured || !IsCallId(call))
+        {
+            return false;
+        }
+
+        using var transport = clients!.CreateClient("Twilio");
+        transport.Timeout = TimeSpan.FromSeconds(5);
+        var account = options.TwilioAccountSid;
+        var url = $"https://api.twilio.com/2010-04-01/Accounts/{Uri.EscapeDataString(account)}/Calls/{call}.json";
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Authorization = new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{account}:{options.TwilioAuthToken}")));
+        using var response = await transport.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        var data = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>(ct);
+        return data.Text("sid") == call && data.Text("account_sid") == account &&
+            data.Text("status") is "completed" or "busy" or "failed" or "no-answer" or "canceled";
     }
 }

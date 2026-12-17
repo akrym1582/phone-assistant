@@ -26,4 +26,11 @@ public sealed record CallInsights(
     string Id, DateTimeOffset Started, DateTimeOffset Expires, DateTimeOffset Updated,
     bool Live, bool Severe, string Risk, string Reason, string Summary, string Emotion,
     string Language, string Translation, string Category, string Resolution, string Urgency,
-    QualityGrade[] Quality, string[] Gaps, Commitment[] Tasks, string Suggestion, Knowledge[] References, string Hash);
+    QualityGrade[] Quality, string[] Gaps, Commitment[] Tasks, string Suggestion, Knowledge[] References, string Hash)
+{
+    /// <summary>Gets the evidence for the caller's emotion. 発信者の言葉から読み取れる根拠だけを表示します。</summary>
+    public string EmotionReason { get; init; } = string.Empty;
+
+    /// <summary>Gets the preceding estimate. 直前の分析と異なる場合にだけ比較用に保持します。</summary>
+    public string? PreviousEmotion { get; init; }
+}
