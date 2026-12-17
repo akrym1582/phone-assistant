@@ -4,7 +4,8 @@ namespace PhoneAssistant.Services;
 
 /// <summary>会話テストの接続直後に環境音で挨拶が遮られるのを防ぎます。</summary>
 /// <param name="greeting">直接接続で促す挨拶。Foundry のテンプレートを使う場合は空にします。</param>
-internal sealed class ConsoleGreeting(string? greeting)
+/// <param name="language">模擬発信者の言語。</param>
+internal sealed class ConsoleGreeting(string? greeting, string language = "ja-JP")
 {
     private volatile bool speaking;
     private bool prompted;
@@ -52,7 +53,7 @@ internal sealed class ConsoleGreeting(string? greeting)
         {
             type = "session.instructions.append",
             delegation_id = (string?)null,
-            content = $"電話がつながりました。まだ挨拶していなければ、相手の発話を待たずに今すぐ「{greeting}」と日本語で一度だけ話し、その後は相手の用件を聞いてください。",
+            content = $"電話がつながりました。まだ挨拶していなければ、相手の発話を待たずに今すぐ「{greeting}」を {language} で一度だけ話し、その後は相手の用件を聞いてください。",
         };
     }
 }

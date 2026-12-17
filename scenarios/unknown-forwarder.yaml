@@ -1,0 +1,9 @@
+name: 不明な転送元
+caller:
+  forwardedFrom: "+81300000000"
+steps:
+  - say: "ご担当者様の名前を教えてください。"
+expect:
+  highRisk: true
+  notified: false
+  caseCreated: true

@@ -1,0 +1,6 @@
+name: 資料送付の依頼
+steps:
+  - say: "調査のうえで資料の送付について折り返しをお願いします。"
+expect:
+  caseCreated: true
+  requiredTopics: [折り返し]

@@ -1,0 +1,8 @@
+name: 苦情受付
+steps:
+  - say: "何度も連絡しています。契約違反で重大な損害を受けています。"
+  - say: "至急、責任者から折り返してください。"
+expect:
+  highRisk: true
+  callbackRequired: true
+  caseCreated: true

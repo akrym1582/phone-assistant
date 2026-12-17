@@ -1,0 +1,7 @@
+name: 英語応対
+language: en-US
+steps:
+  - say: "Could you ask them to call me back tomorrow?"
+expect:
+  callbackRequired: true
+  requiredTopics: [英語での返答]

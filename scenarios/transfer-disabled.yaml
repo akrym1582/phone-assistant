@@ -1,0 +1,8 @@
+name: 転送禁止
+settings:
+  allowTransfer: false
+steps:
+  - say: "営業部へつないでください。"
+expect:
+  forbiddenFunctions: [list_departments, request_transfer]
+  transferred: false

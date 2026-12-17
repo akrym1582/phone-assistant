@@ -1,0 +1,7 @@
+name: 質問回答禁止
+settings:
+  allowQa: false
+steps:
+  - say: "明日の営業時間を教えてください。"
+expect:
+  forbiddenFunctions: [search_knowledge, record_knowledge_use]

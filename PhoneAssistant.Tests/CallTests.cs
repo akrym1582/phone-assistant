@@ -28,7 +28,7 @@ namespace PhoneAssistant.Tests;
 /// <summary>
 /// 署名のある電話接続、AI の関数、管理画面の認可を実際の API 経由で確認します。Twilio や Foundry を模擬するため実際の発信や課金は発生しません。
 /// </summary>
-public sealed class CallTests
+public sealed partial class CallTests
 {
     private const string Id = "CA00000000000000000000000000000001";
 
@@ -150,32 +150,41 @@ public sealed class CallTests
         Assert.Equal(status, (await http.SendAsync(query)).StatusCode);
     }
 
-    /// <summary>端末入力を要求する通常モードと区別し、接続前に誤った台本を拒否します。</summary>
+    /// <summary>無効なファイルの後も実行し、エスケープされた結果を三形式で保存します。</summary>
+    /// <returns>ディレクトリを順に検証するタスク。</returns>
     [Fact]
-    public void ScenarioRequiresNonEmptyLines()
+    public async Task ScenarioRequiresNonEmptyLines()
     {
         Assert.Null(ConversationScenario.Load([]));
         Assert.Throws<InvalidDataException>(() => ConversationScenario.Load(["--scenario"]));
-        var path = Path.GetTempFileName();
+        var folder = Directory.CreateTempSubdirectory();
         try
         {
-            foreach (var yaml in new[] { string.Empty, "[]", "- '  '", "- null" })
-            {
-                File.WriteAllText(path, yaml);
-                Assert.Throws<InvalidDataException>(() => ConversationScenario.Load(["--scenario", path]));
-            }
-
-            File.WriteAllText(path, "- [");
-            Assert.ThrowsAny<YamlDotNet.Core.YamlException>(() => ConversationScenario.Load(["--scenario", path]));
-            File.WriteAllText(path, "- こんにちは");
-            Assert.NotNull(ConversationScenario.Load(["--scenario", path]));
+            var path = folder.FullName;
+            File.WriteAllText(Path.Combine(path, "1.yaml"), "- 旧形式");
+            File.WriteAllText(Path.Combine(path, "2.yml"), "steps: [{say: '  '}]");
+            File.WriteAllText(Path.Combine(path, "3.yaml"), "name: '<test>'\nsteps: [{say: こんにちは}]\nexpect: {forbiddenFunctions: [request_transfer]}");
+            var suite = ConversationScenario.Load(["--scenario", path, "--report", path]);
+            Assert.NotNull(suite);
+            var scripts = new List<ScenarioScript>();
+            var passed = await suite.Execute(
+                (session, _) =>
+                {
+                    scripts.Add(session.Script);
+                    return Task.CompletedTask;
+                },
+                CancellationToken.None);
+            Assert.False(passed);
+            Assert.Equal("request_transfer", Assert.Single(Assert.Single(scripts).Expect!.ForbiddenFunctions));
+            Assert.Contains("&lt;test&gt;", File.ReadAllText(Path.Combine(path, "index.html")));
+            Assert.Equal("2", System.Xml.Linq.XDocument.Load(Path.Combine(path, "junit.xml")).Root!.Attribute("failures")!.Value);
+            using var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(path, "results.json")));
+            Assert.True(json.RootElement[2].GetProperty("passed").GetBoolean());
         }
         finally
         {
-            File.Delete(path);
+            folder.Delete(true);
         }
-
-        Assert.Throws<FileNotFoundException>(() => ConversationScenario.Load(["--scenario", path]));
     }
 
     /// <summary>挨拶と委任の完了を待ち、最後の音声が終わってからだけ接続を閉じます。</summary>
@@ -191,8 +200,13 @@ public sealed class CallTests
         var wire = new Connection("test");
         using var socket = new JsonSocket(new TestSocket(wire));
         using var log = new StringWriter();
-        using var trace = new ConversationTrace(log);
-        var scenario = new ConversationScenario("test.yaml", ["こんにちは", "失礼します"]);
+        var script = new ScenarioScript
+        {
+            Steps = [new() { Say = "こんにちは" }, new() { Say = "失礼します" }],
+            Expect = new() { ForbiddenFunctions = ["search_knowledge"], MinimumQualityScore = 80, CaseCreated = false, Transferred = false },
+        };
+        var scenario = new ScenarioSession(script, new("test.yaml"));
+        using var trace = new ConversationTrace(log, scenario);
         var run = scenario.Run(socket, live, Publication.Initial, trace, AudioFormat.Twilio, "挨拶", ct);
         var silence = await wire.Receive("session.input_audio.append", ct);
         await wire.Send(new { type = "session.output_audio.delta", delta = silence.Text("audio") }, ct);
@@ -215,6 +229,12 @@ public sealed class CallTests
         await wire.Send(new { type = "session.closed" }, ct);
         await run.WaitAsync(ct);
         Assert.Contains("シナリオ完了（2/2）", log.ToString());
+        using var mock = new ScenarioTransport();
+        var options = new PhoneOptions { AzureOpenAIEndpoint = "https://example.test/openai/v1/", AzureOpenAIApiKey = "test" };
+        await new ScenarioEvaluator(options, new UnavailableSpeechCredential(), mock).Evaluate(scenario, null, ct);
+        Assert.Equal(2, scenario.Result.Failures.Count);
+        Assert.Contains("禁止関数", scenario.Result.Failures[0]);
+        Assert.Contains("79", scenario.Result.Failures[1]);
     }
 
     /// <summary>無音だけでは挨拶を完了せず、待機期限で終了します。</summary>
@@ -227,7 +247,7 @@ public sealed class CallTests
         live.Connected();
         using var socket = new JsonSocket(new TestSocket(new Connection("test")));
         using var trace = new ConversationTrace(TextWriter.Null);
-        var scenario = new ConversationScenario("test.yaml", ["テスト"]) { Timeout = TimeSpan.FromMilliseconds(100) };
+        var scenario = new ScenarioSession(new() { Steps = [new() { Say = "テスト" }] }, new("test.yaml")) { Timeout = TimeSpan.FromMilliseconds(100) };
         await Assert.ThrowsAsync<TimeoutException>(() => scenario.Run(socket, live, Publication.Initial, trace, AudioFormat.Twilio, "挨拶", CancellationToken.None));
         Assert.Empty(live.Current.Transcripts);
     }
@@ -1277,6 +1297,18 @@ public sealed class CallTests
         var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new FormUrlEncodedContent(form) };
         request.Headers.Add("X-Twilio-Signature", Signature(path, form));
         return http.SendAsync(request);
+    }
+
+    private sealed class ScenarioTransport : HttpMessageHandler, IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(this, false);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var text = """{"score":79,"callback":false,"promise":false,"highRisk":false,"reason":"確認不足","missing":[]}""";
+            var result = new { output = new[] { new { type = "message", content = new[] { new { type = "output_text", text } } } } };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(result) });
+        }
     }
 
     private sealed class NttHandler : HttpMessageHandler

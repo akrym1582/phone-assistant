@@ -1,0 +1,7 @@
+name: 韓国語応対
+language: ko-KR
+steps:
+  - say: "내일 다시 전화 부탁드립니다."
+expect:
+  callbackRequired: true
+  requiredTopics: [韓国語での返答]
