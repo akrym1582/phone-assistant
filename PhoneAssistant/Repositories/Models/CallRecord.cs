@@ -113,10 +113,10 @@ public sealed record CallRecord(string Id, string From, DateTimeOffset Started, 
     public AudioSegment[] Segments { get; init; } = [];
 
     /// <summary>
-    /// Gets the Foundry sessions opened during the call.
+    /// Gets the AzureLive sessions opened during the call.
     /// </summary>
     /// <remarks>
-    /// 一つの着信で開いた Foundry セッションを取得します。発信者側の回線が同じでも AI の再接続は区別します。
+    /// 一つの着信で開いた AzureLive セッションを取得します。発信者側の回線が同じでも AI の再接続は区別します。
     /// </remarks>
     public AudioSegment[] AiSessions { get; init; } = [];
 
@@ -169,10 +169,10 @@ public sealed record CallRecord(string Id, string From, DateTimeOffset Started, 
     public Dictionary<string, int> DurableBatches { get; init; } = [];
 
     /// <summary>
-    /// Gets the final usage reports from closed Foundry sessions.
+    /// Gets the final usage reports from closed AzureLive sessions.
     /// </summary>
     /// <remarks>
-    /// 正常に閉じた Foundry セッションから得た最終使用量を取得します。後からサービス側の利用量と照合できます。
+    /// 正常に閉じた AzureLive セッションから得た最終使用量を取得します。後からサービス側の利用量と照合できます。
     /// </remarks>
     public string[] FinalUsage { get; init; } = [];
 

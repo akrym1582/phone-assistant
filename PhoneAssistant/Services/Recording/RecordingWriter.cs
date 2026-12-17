@@ -217,7 +217,7 @@ public sealed class RecordingWriter(
         /// <summary>
         /// 発話の断片を保存待ちにします。文字起こしには話者とセッションを示す情報を含めます。
         /// </summary>
-        /// <param name="transcript">Foundry が通知した発話断片。</param>
+        /// <param name="transcript">AzureLive が通知した発話断片。</param>
         public void Transcript(Transcript transcript) => Write(new(string.Empty, null, transcript));
 
         /// <summary>

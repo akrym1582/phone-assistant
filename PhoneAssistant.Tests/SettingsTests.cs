@@ -66,7 +66,7 @@ public sealed class SettingsTests
     }
 
     /// <summary>
-    /// Foundry の公開に失敗したときと、編集が競合したときに、最後に確認済みの版が通話から参照できることを確認します。
+    /// AzureLive の公開に失敗したときと、編集が競合したときに、最後に確認済みの版が通話から参照できることを確認します。
     /// </summary>
     /// <returns>障害時に公開済みの設定を維持することを検証するテストのタスク。</returns>
     [Fact]

@@ -22,7 +22,7 @@ flowchart LR
     Caller <-->|電話| Ntt["NTT CPaaS"]
     Twilio <-->|"Webhook / WebSocket"| App["ASP.NET Core"]
     Ntt <-->|"Webhook / Calls API / WebSocket"| App
-    App <-->|"音声イベント / 委任"| Foundry["Foundry GPT-Live Voice Agent"]
+    App <-->|"音声イベント / 委任"| Live["Azure OpenAI Live"]
     Twilio -->|確認済みの転送| Department["担当部署"]
     Admin["社内の管理画面"] <-->|"管理 API / SSE"| App
     Admin -->|サインイン| Entra["Microsoft Entra ID"]
@@ -37,11 +37,11 @@ flowchart LR
 | CallSid  | Twilio が元の着信に付ける識別子。部署へ転送したり AI に復帰したりしても、管理画面では同じ受電履歴を使います。                     |
 | 公開版   | 発信者への案内、部署、ナレッジ、営業時間、録音条件をまとめた設定。通話中は着信時点の版を使います。                                |
 | 通話 ID | NTT CPaaS の履歴では元の通話 ID に `NT` を付けて保存します。 |
-| 録音区間 | 電話側の音声ストリームがつながっている間の区間。Foundry だけが切断した場合は、その録音区間の中で AI セッションが切り替わります。 |
+| 録音区間 | 電話側の音声ストリームがつながっている間の区間。Azure OpenAI Live だけが切断した場合は、その録音区間の中で AI セッションが切り替わります。 |
 
 ## 検証の範囲
 
-CI は生成 API クライアントを除く React ソースと C# の行・分岐カバレッジを記録します。リポジトリの自動テストでは、模擬接続を使って PCMU 音声の一致、Foundry の再接続、話中・無応答からの復帰、録音復元、設定公開の競合、管理 API の認可を確認しています。Cosmos の競合応答と Blob の HTTP 応答は模擬し、本番で使用するアダプターの再試行、保存、取得、期限削除を検証します。実番号での応答、Entra ID の実テナントへの接続、Azure 上での復元、同時通話時の遅延と安定性は導入先での確認項目です。 [テストコード](../PhoneAssistant.Tests)
+CI は生成 API クライアントを除く React ソースと C# の行・分岐カバレッジを記録します。リポジトリの自動テストでは、模擬接続を使って PCMU 音声の一致、Azure OpenAI Live の再接続、話中・無応答からの復帰、録音復元、設定公開の競合、管理 API の認可を確認しています。Cosmos の競合応答と Blob の HTTP 応答は模擬し、本番で使用するアダプターの再試行、保存、取得、期限削除を検証します。実番号での応答、Entra ID の実テナントへの接続、Azure 上での復元、同時通話時の遅延と安定性は導入先での確認項目です。 [テストコード](../PhoneAssistant.Tests)
 
 ## ソースコードの配置
 

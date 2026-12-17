@@ -88,7 +88,7 @@ YAML のプロンプトと CSV のナレッジ、営業時間と案内、録音�
 
 - **Cosmos DB Emulator for Linux（vNext プレビュー）**。本体の `CosmosRecords` で設定版と通話履歴を保存し、管理画面から設定の公開と再取得、受電履歴の表示、SSE の接続を確認しました。[Cosmos DB Emulator の公式手順](https://learn.microsoft.com/azure/cosmos-db/emulator-linux)
 - **Azurite**。本体の `BlobAudio` で合成音の録音断片と文字起こしを保存し、WAV を復元しました。管理 API が WAV の範囲指定に `206 Partial Content` を返すことと、Chromium が6秒の音声を読み込んで再生できることを確認しました。[Azurite の公式手順](https://learn.microsoft.com/azure/storage/common/storage-use-azurite)
-- **Twilio と Foundry**。撮影環境では通話と文字起こしにサンプルデータを使用しました。Twilio の模擬 Webhook では署名なしの着信が拒否され、署名付きの着信に AI 接続用の TwiML が返り、終了通知で履歴が完了になるところまで確認しました。別途、模擬 WebSocket を使った自動テストで音声中継、割り込み、転送失敗後の復帰を確認しました。[通話の結合テスト](../PhoneAssistant.Tests/CallTests.cs)
-- **管理者認証**。撮影用のループバック環境では管理者の認証を代替しました。実際の Entra ID のサインイン、実番号への電話、Foundry による音声生成は導入環境での確認項目です。
+- **Twilio と Azure OpenAI Live**。撮影環境では通話と文字起こしにサンプルデータを使用しました。Twilio の模擬 Webhook では署名なしの着信が拒否され、署名付きの着信に AI 接続用の TwiML が返り、終了通知で履歴が完了になるところまで確認しました。別途、模擬 WebSocket を使った自動テストで音声中継、割り込み、転送失敗後の復帰を確認しました。[通話の結合テスト](../PhoneAssistant.Tests/CallTests.cs)
+- **管理者認証**。撮影用のループバック環境では管理者の認証を代替しました。実際の Entra ID のサインイン、実番号への電話、Azure OpenAI Live による音声生成は導入環境での確認項目です。
 
 [仕様書の目次](README.md)

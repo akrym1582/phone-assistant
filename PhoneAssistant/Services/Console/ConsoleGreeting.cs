@@ -3,7 +3,7 @@ using System.Buffers.Binary;
 namespace PhoneAssistant.Services;
 
 /// <summary>会話テストの接続直後に環境音で挨拶が遮られるのを防ぎます。</summary>
-/// <param name="greeting">直接接続で促す挨拶。Foundry のテンプレートを使う場合は空にします。</param>
+/// <param name="greeting">直接接続で促す挨拶。追加の挨拶が不要な場合は空にします。</param>
 /// <param name="language">模擬発信者の言語。</param>
 internal sealed class ConsoleGreeting(string? greeting, string language = "ja-JP")
 {

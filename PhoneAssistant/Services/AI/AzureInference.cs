@@ -8,20 +8,19 @@ namespace PhoneAssistant.Services;
 internal static class AzureInference
 {
     /// <summary>資格情報を送る前に HTTPS と API のパスを確認します。</summary>
-    /// <param name="options">直接接続先またはプロジェクト URL。</param>
+    /// <param name="options">Azure OpenAI v1 の接続先。</param>
     /// <returns>推論 API の基底 URL。</returns>
     internal static Uri Endpoint(PhoneOptions options)
     {
-        var direct = !string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint);
-        var url = direct ? options.AzureOpenAIEndpoint : options.FoundryProject;
+        var url = options.AzureOpenAIEndpoint;
         if (!Uri.TryCreate(url.TrimEnd('/') + "/", UriKind.Absolute, out var uri) ||
             uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
-            (direct && !uri.AbsolutePath.EndsWith("/openai/v1/", StringComparison.Ordinal)))
+            !uri.AbsolutePath.EndsWith("/openai/v1/", StringComparison.Ordinal))
         {
-            throw new InvalidOperationException("Azure OpenAI の HTTPS URL（末尾 /openai/v1/）または Foundry プロジェクトを確認してください。");
+            throw new InvalidOperationException("Phone__AzureOpenAIEndpoint に HTTPS URL（末尾 /openai/v1/）を指定してください。");
         }
 
-        return direct ? uri : new Uri(uri, "/openai/v1/");
+        return uri;
     }
 
     /// <summary>モデルは開始イベントで渡すため、接続 URL には付けません。</summary>
@@ -51,7 +50,7 @@ internal static class AzureInference
         return ("Authorization", $"Bearer {token.Token}");
     }
 
-    /// <summary>プロジェクト未指定でも直接接続先と Responses 用のデプロイで分析・採点します。</summary>
+    /// <summary>Azure OpenAI の直接接続先と Responses 用のデプロイで分析・採点します。</summary>
     /// <param name="options">推論サービスの構成。</param>
     /// <param name="credential">キーを使わない場合の資格情報。</param>
     /// <param name="clients">リダイレクトを許可しない HTTP 接続。</param>

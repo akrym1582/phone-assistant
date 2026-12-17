@@ -37,8 +37,8 @@ public sealed partial class CallTests
         await calls.Start(call, "+819000000000", publication, ct);
         using var twilio = ntt ? null : await OpenMedia(app, app.Services.GetRequiredService<Telephony>().StreamToken(Id), ct);
         using var media = ntt ? await OpenNttTestMedia(app, call, ct) : null;
-        var foundry = await StartFoundry(app, ct);
-        await foundry.Receive("session.input_audio.append", ct);
+        var liveConnection = await StartAzureLive(app, ct);
+        await liveConnection.Receive("session.input_audio.append", ct);
         using var client = app.CreateClient();
         client.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Viewer");
         client.DefaultRequestHeaders.Add("X-Phone-Admin", "1");
@@ -73,7 +73,7 @@ public sealed partial class CallTests
         }
 
         await browser.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "disconnect", ct);
-        Assert.Contains("operator-disconnected", (await foundry.Receive("session.instructions.append", ct)).Text("instructions"));
+        Assert.Contains("operator-disconnected", (await liveConnection.Receive("session.instructions.append", ct)).Text("instructions"));
         Assert.Equal("answering", (await calls.Get(call, ct))!.Status);
         if (media != null)
         {
@@ -84,8 +84,8 @@ public sealed partial class CallTests
             await twilio!.Send(new { @event = "stop" }, ct);
         }
 
-        await foundry.Receive("session.close", ct);
-        await foundry.Send(new { type = "session.closed" }, ct);
+        await liveConnection.Receive("session.close", ct);
+        await liveConnection.Send(new { type = "session.closed" }, ct);
     }
 
     /// <summary>連続する接続失敗で代替音声が送信され、障害の対応案件が残ることを検証します。</summary>
@@ -105,7 +105,7 @@ public sealed partial class CallTests
         using var media = await OpenNttTestMedia(app, call, ct);
         for (var i = 0; i < 3; i++)
         {
-            var connection = await app.Foundry.Connections.Reader.ReadAsync(ct);
+            var connection = await app.AzureLive.Connections.Reader.ReadAsync(ct);
             connection.Drop();
         }
 

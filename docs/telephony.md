@@ -8,7 +8,7 @@
 2. 元の着信の CallSid で履歴を作成し、着信時点の設定版、ナレッジ版、録音の有無と保存日数を記録します。着信通知が再送された場合は既存の履歴を使います。
 3. 初回公開前は「現在お電話に応答できません。」と読み上げて終了します。公開済みで営業時間外の場合は設定された時間外案内を流して終了します。
 4. 受付可能な場合は、録音が有効なら設定済みの着信案内を、無効なら AI が応答する旨を日本語で読み上げ、TwiML の `<Connect><Stream>` で双方向の Media Streams を開始します。接続開始時は署名に加え、Twilio のアカウントと CallSid にひも付けた照合トークンを確認します。検証に失敗した着信や音声接続では AI セッションを開始しません。
-5. アプリが着信時の版を指定して Foundry に接続し、`session.started` で実際の音声形式を確認します。初回の挨拶は公開した YAML の `greeting` を使います。
+5. アプリが着信時の版を指定して Azure OpenAI Live に接続し、`session.started` で実際の音声形式を確認します。初回の挨拶は公開した YAML の `greeting` を使います。
 
 | メソッドとパス                              | 用途                                                                      |
 | ------------------------------------------- | ------------------------------------------------------------------------- |
@@ -24,15 +24,13 @@
 
 - Azure OpenAI v1 の直接接続では、基底 URL のスキームを wss に変更し、`live/sessions` を追加します。最初の `session.start` でモデル、個人別の指示と許可された関数、Responses 委任、PCMU 8 kHz、`store=false` を指定し、`session.started` を待ちます。挨拶は `session.input` の developer メッセージで指示するため、文言や発話開始はモデルに依存します。
 
-### Foundry プロジェクト経由
+### Live 音声中継
 
-- Foundry の GPT-Live Voice Agent のプレビューを使用します。エージェントの定義は `kind: voice`、`sub_protocol: live`、`model_type: self_deployed` で、入出力の音声形式は `audio/pcmu`・8 kHz です。
-- WebSocket は、プロジェクト URL 配下の `/agents/{agent}/endpoint/protocols/voice/live/sessions` に接続します。クエリに `api-version=v1`、`agent_version_override={version}`、`store=false` を付けます。トークンのスコープは `https://ai.azure.com/.default`、プレビューのヘッダーは `Foundry-Features: VoiceAgents=V1Preview` です。
-- 通常経路では Twilio の `media.payload` を Foundry の `session.input_audio.append.audio` へ、Foundry の `session.output_audio.delta.delta` を Twilio の `media.payload` へ、Base64 のまま渡します。形式が異なる経路には μ-law、A-law、PCM16 の変換を使用し、対応外の形式は接続時に検出します。
+- 通常経路では Twilio の `media.payload` を Azure OpenAI Live の `session.input_audio.append.audio` へ、Azure OpenAI Live の `session.output_audio.delta.delta` を Twilio の `media.payload` へ、Base64 のまま渡します。形式が異なる経路には μ-law、A-law、PCM16 の変換を使用し、対応外の形式は接続時に検出します。
 - 発信者の音声は 20 ミリ秒の時間枠で送ります。フレームが途切れた時間枠には μ-law の無音を送り、録音には欠落として印を付けます。発信者の音声レベルから発話を検出したとき、AI 音声の再生確認が残っていれば Twilio に `clear` を送ります。クリア済みの `mark` が後から返っても「再生確認済み」にはしません。
-- Foundry 側だけが切断した場合は、発信者側の接続と録音を続けながら再接続します。再接続後の AI セッションは同じ着信履歴に追加します。通常終了時は `session.close` を送り、最大4秒待って `session.closed` の最終使用量を取得します。Foundry の1セッションの上限は30分で、アプリは29分45秒を目安に終了処理を始めます。
+- Azure OpenAI Live 側だけが切断した場合は、発信者側の接続と録音を続けながら再接続します。再接続後の AI セッションは同じ着信履歴に追加します。通常終了時は `session.close` を送り、最大4秒待って `session.closed` の最終使用量を取得します。Azure OpenAI Live の1セッションの上限は30分で、アプリは29分45秒を目安に終了処理を始めます。
 
-[音声中継コード](../PhoneAssistant/Services/Calls/CallRelay.cs) · [Foundry Voice Agent の公式仕様](https://learn.microsoft.com/en-us/azure/foundry/reference/voice-agent-websocket-api-reference)
+[音声中継コード](../PhoneAssistant/Services/Calls/CallRelay.cs) · [Live API の公式仕様](https://developers.openai.com/api/docs/guides/live/)
 
 ## 転送の判断と結果
 
@@ -60,7 +58,7 @@ NTT では部署転送を候補に出さず、再生確認と送信済み音声�
 
 ## コンソールでの AI 会話テスト
 
-TwilioAuthToken と NttCpaasApiKey が両方空なら受電を停止します。対話端末では起動時に既定のマイクとスピーカーで公開版に接続し、もう一度 Enter を押すと切断します。未公開の場合は端末で初期設定の公開を確認します。音声デバイスや Foundry に接続できない場合は端末に理由を表示し、再試行を受け付けます。ナレッジ検索は利用できます。転送、録音、履歴保存、報告は行いません。
+TwilioAuthToken と NttCpaasApiKey が両方空なら受電を停止します。対話端末では起動時に既定のマイクとスピーカーで応対を開始し、Enter を押すと切断します。未公開の場合は組み込み設定を使います。音声デバイスや Azure OpenAI Live に接続できない場合は端末に理由を表示し、再試行を受け付けます。ナレッジ検索は利用できます。転送、録音、履歴保存、報告は行いません。
 
 ## 受電制限と休業日
 
@@ -71,9 +69,9 @@ TwilioAuthToken と NttCpaasApiKey が両方空なら受電を停止します。
 
 対話端末での会話テストに限り、時刻付きで接続状況、双方の文字起こし、委任の状態、関数の呼び出し ID・引数・結果・処理時間を表示します。同じ話者の文字起こしは順に追記し、話者の交代や会話終了時に改行します。音声フレームと認証ヘッダーは表示しません。通常の受電ログにはこの出力を追加しません。
 
-対話端末での起動時はキー入力を待たずに会話テストを開始します。Azure OpenAI 直接接続では未公開時に組み込みの指示とナレッジを使い、設定を保存しません。Foundry の初回公開には Y で確認します。終了・接続失敗後は Enter で再試行できます。
+対話端末での起動時はキー入力を待たずに会話テストを開始します。Azure OpenAI 直接接続では未公開時に組み込みの指示とナレッジを使い、設定を保存しません。終了・接続失敗後は Enter で再試行できます。
 
-テスト開始を電話の接続として扱い、公開済みの挨拶を AI から先に話すようにします。第一声までは最大 3 秒、マイクの代わりに 20 ms ごとの無音を送信します。Azure OpenAI 直接接続で 2 秒間 AI の音声も文字起こしもなければ、一度だけ挨拶を促します。Foundry は公開済みのテンプレートを使用します。
+テスト開始を電話の接続として扱い、公開済みの挨拶を AI から先に話すようにします。第一声までは最大 3 秒、マイクの代わりに 20 ms ごとの無音を送信します。Azure OpenAI 直接接続で 2 秒間 AI の音声も文字起こしもなければ、一度だけ挨拶を促します。
 
 Windows の会話テストは NAudio.WinMM で既定の録音・再生デバイスを開きます。SDL2 は Windows では不要です。Linux と macOS は SDL2 を使います。いずれも 16 kHz・16 ビット・モノラル PCM を 20 ms 単位で読み、会話終了時にデバイスを解放します。
 

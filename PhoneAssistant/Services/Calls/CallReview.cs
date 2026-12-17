@@ -9,7 +9,7 @@ namespace PhoneAssistant.Services;
 /// <param name="calls">処理権と結果を保持する履歴。</param>
 /// <param name="settings">着信時の宛先の取得元。</param>
 /// <param name="options">モデルと送信元の構成。</param>
-/// <param name="credential">Foundry の資格情報。</param>
+/// <param name="credential">AzureLive の資格情報。</param>
 /// <param name="graphCredential">メール送信用のマネージド ID。</param>
 /// <param name="clients">外部通信の生成元。</param>
 /// <param name="log">通話内容を含めない障害記録。</param>

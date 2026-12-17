@@ -7,7 +7,7 @@ using PhoneAssistant.Repositories;
 namespace PhoneAssistant.Services;
 
 /// <summary>
-/// 1 通話の 電話音声と、同じ通話中に開く Foundry セッションを結びつけます。AI の接続だけが途切れても、発信者の回線と録音は同じ着信として扱います。
+/// 1 通話の 電話音声と、同じ通話中に開く AzureLive セッションを結びつけます。AI の接続だけが途切れても、発信者の回線と録音は同じ着信として扱います。
 /// </summary>
 /// <param name="records">介入と障害時の運用設定。</param>
 /// <param name="cases">接続障害の対応先。</param>
@@ -15,7 +15,7 @@ namespace PhoneAssistant.Services;
 /// <param name="calls">通話状態と接続区間を履歴に反映するサービス。</param>
 /// <param name="settings">着信時に固定された運用設定の取得元。</param>
 /// <param name="recordings">受信を止めずに音声と発話を保存する書き込み先。</param>
-/// <param name="foundry">通話が参照する版の音声エージェントに接続する窓口。</param>
+/// <param name="liveConnection">通話が参照する版の音声エージェントに接続する窓口。</param>
 /// <param name="telephony">着信とストリームの契約を照合するサービス。</param>
 /// <param name="tools">通話中のナレッジ検索と転送を扱うサービス。</param>
 /// <param name="desk">ブラウザーで受話できる部署の待機者を管理する窓口。</param>
@@ -24,7 +24,7 @@ namespace PhoneAssistant.Services;
 /// <param name="log">外部サービスの切断や復旧を運用者へ伝えるログ。</param>
 public sealed class CallRelay(
     IRecords records, CaseService cases, NttCpaas cpaas,
-    Calls calls, SettingsService settings, RecordingWriter recordings, ILiveConnection foundry,
+    Calls calls, SettingsService settings, RecordingWriter recordings, ILiveConnection liveConnection,
     Telephony telephony, CallTools tools, OperatorDesk desk, OperatorLiveCaptions captions, IHostApplicationLifetime lifetime, ILogger<CallRelay> log)
 {
     private static readonly string WaitingTone = MakeWaitingTone();
@@ -124,7 +124,7 @@ public sealed class CallRelay(
             var stream = new StreamState(phone, sid, capture, session, audio);
             streamState = stream;
             frames = Pace(stream, session.Started, new AudioRoute(inputFormat, AudioFormat.Twilio), stop.Token);
-            live = RunFoundry(id, segment, current.Transfers.LastOrDefault(), publication, prompts, stream, stop.Token);
+            live = RunAzureLive(id, segment, current.Transfers.LastOrDefault(), publication, prompts, stream, stop.Token);
             if (audio is not null)
             {
                 await audio.Receive(stream.Input.Writer, stop.Token);
@@ -369,7 +369,7 @@ public sealed class CallRelay(
         }
     }
 
-    private static async Task WriteFoundry(LiveState found, CancellationToken ct)
+    private static async Task WriteAzureLive(LiveState found, CancellationToken ct)
     {
         try
         {
@@ -397,7 +397,7 @@ public sealed class CallRelay(
         return Convert.ToBase64String(bytes);
     }
 
-    private async Task RunFoundry(string call, string segment, Transfer? previous, Publication publication, Prompts prompts, StreamState stream, CancellationToken stop)
+    private async Task RunAzureLive(string call, string segment, Transfer? previous, Publication publication, Prompts prompts, StreamState stream, CancellationToken stop)
     {
         var failures = 0;
         var reconnect = false;
@@ -409,7 +409,7 @@ public sealed class CallRelay(
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
                 timeout.CancelAfter(TimeSpan.FromSeconds(15));
-                using var socket = await foundry.Connect(publication.AgentVersion, prompts, timeout.Token);
+                using var socket = await liveConnection.Connect(publication.AgentVersion, prompts, timeout.Token);
                 var started = await WaitFor(socket, "session.started", timeout.Token);
                 var format = started.GetProperty("session").GetProperty("audio").GetProperty("format");
                 var actual = AudioFormat.Parse(format.Text("type"), format.Integer("rate"), format.Integer("channels", 1));
@@ -424,8 +424,8 @@ public sealed class CallRelay(
                     },
                     timeout.Token);
                 using var reading = new CancellationTokenSource();
-                var reader = ReadFoundry(call, aiId, connected, publication, state, stream, reading.Token);
-                var writer = WriteFoundry(state, reading.Token);
+                var reader = ReadAzureLive(call, aiId, connected, publication, state, stream, reading.Token);
+                var writer = WriteAzureLive(state, reading.Token);
                 stream.Live = state;
                 desk.Register(call, offer =>
                 {
@@ -489,7 +489,7 @@ public sealed class CallRelay(
                     }
                     catch (Exception e)
                     {
-                        log.LogDebug(e, "Foundry reader ended for {Call}", call);
+                        log.LogDebug(e, "AzureLive reader ended for {Call}", call);
                     }
 
                     using var finish = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -506,7 +506,7 @@ public sealed class CallRelay(
             {
                 if (!stop.IsCancellationRequested)
                 {
-                    log.LogWarning(e, "Foundry connection will retry for {Call}", call);
+                    log.LogWarning(e, "AzureLive connection will retry for {Call}", call);
                 }
             }
 
@@ -517,7 +517,7 @@ public sealed class CallRelay(
                     call,
                     old => old with
                     {
-                        Disconnects = [.. old.Disconnects, new(segment, "foundry", DateTimeOffset.UtcNow, "final_session_close_not_received")],
+                        Disconnects = [.. old.Disconnects, new(segment, "live", DateTimeOffset.UtcNow, "final_session_close_not_received")],
                         Partial = true,
                     },
                     persist.Token);
@@ -551,7 +551,7 @@ public sealed class CallRelay(
         }
     }
 
-    private async Task<bool> ReadFoundry(
+    private async Task<bool> ReadAzureLive(
         string call,
         string session,
         DateTimeOffset started,
@@ -665,7 +665,7 @@ public sealed class CallRelay(
 
                     return true;
                 case "error":
-                    log.LogWarning("Foundry sent an error event for {Call}", call);
+                    log.LogWarning("AzureLive sent an error event for {Call}", call);
                     break;
             }
         }

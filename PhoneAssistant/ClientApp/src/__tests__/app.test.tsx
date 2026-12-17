@@ -233,7 +233,7 @@ describe("設定と部署", () => {
       "+81312345678",
     );
     await user.click(screen.getByRole("button", { name: "公開する" }));
-    expect(await screen.findByText(/Foundry v2/)).toBeVisible();
+    expect(await screen.findByText(/Live v2/)).toBeVisible();
     expect(screen.getByRole("textbox", { name: "部署名" })).toHaveValue("請求");
   });
 
@@ -495,7 +495,7 @@ it("個人設定のQAを無効のまま部署転送だけ許可して公開で�
   }
   await user.click(screen.getByLabelText("部署転送"));
   await user.click(screen.getByRole("button", { name: "公開する" }));
-  expect(await screen.findByText(/Foundry personal/)).toBeVisible();
+  expect(await screen.findByText(/Live personal/)).toBeVisible();
 });
 
 describe("ナレッジ", () => {

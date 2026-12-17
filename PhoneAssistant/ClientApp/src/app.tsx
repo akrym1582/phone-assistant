@@ -260,7 +260,11 @@ export function App() {
         {route === "dashboard" && (
           <div className="stack">
             {center?.features.includes("cases") && <CaseSummary />}
-            {center?.features.some(f=>["repeat","fallback"].includes(f))&&<ActivitySummary repeat={center.features.includes("repeat")}/>}
+            {center?.features.some((f) =>
+              ["repeat", "fallback"].includes(f),
+            ) && (
+              <ActivitySummary repeat={center.features.includes("repeat")} />
+            )}
             {center?.features.some((f) =>
               ["risk", "quality", "emotion", "faq", "languages"].includes(f),
             ) && <Insights page="summary" />}
@@ -1072,7 +1076,7 @@ function Editor({
           <strong>公開版</strong>{" "}
           <span className="subtle">
             {version === "initial" ? "初期設定" : version.slice(0, 8)}
-            {agent && " Foundry " + agent}
+            {agent && " Live " + agent}
           </span>
         </div>
         {editable && (

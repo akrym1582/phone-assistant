@@ -11,9 +11,9 @@ public sealed class Delegations
     private readonly HashSet<string> completed = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Foundry のイベントを委任・応答に対応づけ、実行できるものだけを取り出します。失敗、キャンセル、再送は外部操作のきっかけにしません。
+    /// AzureLive のイベントを委任・応答に対応づけ、実行できるものだけを取り出します。失敗、キャンセル、再送は外部操作のきっかけにしません。
     /// </summary>
-    /// <param name="envelope">Foundry が送った委任イベントの外側の JSON オブジェクト。</param>
+    /// <param name="envelope">AzureLive が送った委任イベントの外側の JSON オブジェクト。</param>
     /// <returns>いま実行できる関数要求。成功が未確定なら空です。</returns>
     public FunctionRequest[] Handle(JsonElement envelope)
     {

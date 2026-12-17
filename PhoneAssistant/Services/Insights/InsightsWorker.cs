@@ -87,7 +87,7 @@ internal sealed class InsightsWorker(
                 }
             }
 
-            if (call.Status is "interrupted" or "unavailable" || call.Disconnects.Any(d => d.Connection == "foundry"))
+            if (call.Status is "interrupted" or "unavailable" || call.Disconnects.Any(d => d.Connection == "live"))
             {
                 await NotificationWorker.Alert(records, config, call.Id, ct, fault: true);
                 if (config.Has("cases"))

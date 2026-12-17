@@ -41,10 +41,11 @@ builder.Services.AddSingleton(new PhoneOptions
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<Telephony>();
 builder.Services.AddSingleton<ITwilioUpdates, DemoTwilio>();
-builder.Services.AddSingleton<ILiveConnection, DemoFoundry>();
+builder.Services.AddSingleton<ILiveConnection, DemoAzureLive>();
 builder.Services.AddTransient<CallRelay>();
 builder.Services.AddTransient<CallTools>();
 builder.Services.AddSingleton<Calls>();
+builder.Services.AddSingleton<CaseService>();
 builder.Services.AddSingleton<RecordingWriter>();
 builder.Services.AddSingleton<RecordingRecovery>();
 builder.Services.AddSingleton<SettingsService>();
@@ -220,7 +221,7 @@ sealed class DemoTwilio : ITwilioUpdates
     public Task Update(string call, Twilio.TwiML.VoiceResponse response) => Task.CompletedTask;
 }
 
-sealed class DemoFoundry : ILiveConnection
+sealed class DemoAzureLive : ILiveConnection
 {
     public Task<JsonSocket> Connect(string version, Prompts prompts, CancellationToken ct) =>
         Task.FromException<JsonSocket>(new InvalidOperationException("The screenshot fixture has no external voice session."));

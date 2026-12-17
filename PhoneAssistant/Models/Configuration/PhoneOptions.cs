@@ -42,7 +42,7 @@ public sealed class PhoneOptions
     public string TwilioNumber { get; set; } = string.Empty;
 
     /// <summary>Gets or sets the AzureOpenAIEndpoint setting.</summary>
-    /// <remarks>Azure OpenAI の /openai/v1/ URL を指定します。空なら Foundry を使います。</remarks>
+    /// <remarks>Azure OpenAI の /openai/v1/ URL を指定します。音声と分析で共用します。</remarks>
     public string AzureOpenAIEndpoint { get; set; } = string.Empty;
 
     /// <summary>Gets or sets the AzureOpenAIApiKey setting.</summary>
@@ -52,22 +52,6 @@ public sealed class PhoneOptions
     /// <summary>Gets or sets the ManagedIdentityClientId setting.</summary>
     /// <remarks>ユーザー割り当て ID のクライアント ID です。空なら既定の認証を使います。</remarks>
     public string ManagedIdentityClientId { get; set; } = string.Empty;
-
-    /// <summary>
-    /// Gets or sets the URL of the Foundry project hosting the agent.
-    /// </summary>
-    /// <remarks>
-    /// 音声エージェントとモデルを配置した Foundry プロジェクトの HTTPS URL を取得または設定します。プロジェクトの階層まで指定します。
-    /// </remarks>
-    public string FoundryProject { get; set; } = string.Empty;
-
-    /// <summary>
-    /// Gets or sets the name of the versioned Foundry voice agent.
-    /// </summary>
-    /// <remarks>
-    /// 公開版をひも付ける Foundry 音声エージェントの名前を取得または設定します。版番号は設定を公開するたびに別途記録します。
-    /// </remarks>
-    public string Agent { get; set; } = "phone-assistant";
 
     /// <summary>
     /// Gets or sets the deployment name for live audio.

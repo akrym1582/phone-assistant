@@ -58,7 +58,7 @@ public sealed class ReviewTests
         var tools = new CallTools(calls, phone, phone);
         var search = await tools.Execute(call.Id, version, new("a", "1", "search_knowledge", "{}"), ct);
         Assert.True(JsonSerializer.SerializeToElement(search).TryGetProperty("candidates", out _));
-        var options = new PhoneOptions { ResponsesModel = "analysis", FoundryProject = "https://sample.services.ai.azure.com/api/projects/test" };
+        var options = new PhoneOptions { ResponsesModel = "analysis", AzureOpenAIEndpoint = "https://sample.openai.azure.com/openai/v1/" };
         var review = new CallReview(calls, settings, options, new Credential("analysis"), new Credential("graph"), http, NullLogger<CallReview>.Instance);
         var ended = await calls.Update(
             call.Id,
@@ -126,8 +126,7 @@ public sealed class ReviewTests
         var options = new PhoneOptions
         {
             ResponsesModel = "analysis",
-            FoundryProject = sender.Length == 0 ? string.Empty : "https://sample.services.ai.azure.com/api/projects/test",
-            AzureOpenAIEndpoint = sender.Length == 0 ? "https://sample.openai.azure.com/openai/v1/" : string.Empty,
+            AzureOpenAIEndpoint = "https://sample.openai.azure.com/openai/v1/",
             AzureOpenAIApiKey = sender.Length == 0 ? "test-only" : string.Empty,
             EmailSender = sender,
         };
@@ -144,7 +143,7 @@ public sealed class ReviewTests
         await review.Process(ended, ct);
         var analyzed = await calls.Get(call.Id, ct);
         Assert.Equal("高", analyzed?.Assessment?.Risk);
-        Assert.Equal(sender.Length == 0 ? "https://sample.openai.azure.com/openai/v1/responses" : "https://sample.services.ai.azure.com/openai/v1/responses", http.AnalysisEndpoint);
+        Assert.Equal("https://sample.openai.azure.com/openai/v1/responses", http.AnalysisEndpoint);
         Assert.Equal(sender.Length == 0 ? "test-only" : "Bearer analysis", http.AnalysisAuth);
         await Task.WhenAll(review.Process(analyzed!, ct), review.Process(analyzed!, ct));
         await review.Process(ended, ct);
@@ -174,19 +173,18 @@ public sealed class ReviewTests
             LiveModel = "voice-deployment",
             ResponsesModel = "backend",
         };
-        using var http = new Transport();
         var credential = new Credential("analysis");
         var ct = TestContext.Token;
         var header = await AzureInference.Header(options, credential, ct);
         Assert.Equal(key.Length == 0 ? ("Authorization", "Bearer analysis") : ("api-key", key), header);
         Assert.Equal("wss://sample.openai.azure.com/openai/v1/live/sessions", AzureInference.LiveEndpoint(options).AbsoluteUri);
-        var foundry = new Foundry(options, credential, http);
+        var liveConnection = new AzureLive(options, credential);
         var prompts = new Prompts("system", "hello", "routing", "fallback") { AllowQa = true };
-        var version = await foundry.Publish(prompts, ct);
-        Assert.True(foundry.CanReuse(version));
-        Assert.False(foundry.CanReuse("1"));
-        Assert.False(new Foundry(new PhoneOptions(), credential, http).CanReuse(version));
-        var start = JsonSerializer.SerializeToElement(foundry.Start(prompts));
+        var version = await liveConnection.Publish(prompts, ct);
+        Assert.True(liveConnection.CanReuse(version));
+        Assert.False(liveConnection.CanReuse("1"));
+        Assert.False(new AzureLive(new PhoneOptions(), credential).CanReuse(version));
+        var start = JsonSerializer.SerializeToElement(liveConnection.Start(prompts));
         Assert.Equal("session.start", start.Text("type"));
         Assert.DoesNotContain("test-only", start.GetRawText());
         var session = start.GetProperty("session");
@@ -198,12 +196,12 @@ public sealed class ReviewTests
         Assert.Equal("backend", backend.Text("model"));
         Assert.Equal(["search_knowledge", "record_knowledge_use"], backend.GetProperty("tools").EnumerateArray().Select(tool => tool.Text("name")));
 
-        var multi = JsonSerializer.SerializeToElement(foundry.Start(prompts, ["ja-JP", "en-US"])).GetProperty("session");
+        var multi = JsonSerializer.SerializeToElement(liveConnection.Start(prompts, ["ja-JP", "en-US"])).GetProperty("session");
         Assert.Contains("英語", multi.Text("instructions"));
         Assert.DoesNotContain("韓国語", multi.Text("instructions"));
         Assert.Contains("日本語", multi.GetProperty("input")[0].GetProperty("content")[0].Text("text"));
         Assert.Contains("転送の提案と実行は禁止", multi.Text("instructions"));
-        var scenario = JsonSerializer.SerializeToElement(foundry.Start(prompts with { ScenarioLanguage = "ko-KR" })).GetProperty("session");
+        var scenario = JsonSerializer.SerializeToElement(liveConnection.Start(prompts with { ScenarioLanguage = "ko-KR" })).GetProperty("session");
         Assert.Contains("韓国語", scenario.Text("instructions"));
         Assert.Contains("訳して", scenario.GetProperty("input")[0].GetProperty("content")[0].Text("text"));
     }
@@ -211,6 +209,7 @@ public sealed class ReviewTests
     /// <summary>暗号化されない接続先や異なる API パスにキーを送信しません。</summary>
     /// <param name="url">拒否すべき接続先。</param>
     [Theory]
+    [InlineData("")]
     [InlineData("http://example.org/openai/v1/")]
     [InlineData("https://example.org/api/projects/test")]
     [InlineData("https://example.org/openai/v1/?api-version=test")]

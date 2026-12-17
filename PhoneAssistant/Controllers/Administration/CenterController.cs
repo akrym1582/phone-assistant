@@ -44,7 +44,7 @@ public sealed class CenterController(IRecords records, SettingsService settings)
         var recent = await rows.Where(c => c.Started >= since).OrderBy(c => c.Started).ToArrayAsync(ct);
         var seen = new HashSet<string>();
         var repeat = recent.Where(c => config.Has("repeat") && CaseService.Phone(c.Number) is { } phone && !seen.Add(phone)).ToArray();
-        var faults = recent.Where(c => c.Disconnects.Any(d => d.Connection == "foundry")).ToArray();
+        var faults = recent.Where(c => c.Disconnects.Any(d => d.Connection == "live")).ToArray();
         return Ok(new { hours = config.RepeatHours, repeat = Summary(repeat), faults = Summary(faults) });
 
         static object Summary(ActivityRow[] calls) => new

@@ -12,7 +12,7 @@ namespace PhoneAssistant.Controllers;
 /// <param name="settings">着信時の公開版を取得するサービス。</param>
 /// <param name="calls">着信と転送を記録する通話履歴。</param>
 /// <param name="recordings">着信ごとに音声の保存期限を登録するサービス。</param>
-/// <param name="relay">署名を確認した音声接続を Foundry へつなぐ中継。</param>
+/// <param name="relay">署名を確認した音声接続を AzureLive へつなぐ中継。</param>
 /// <param name="tools">署名付きの転送結果を履歴に反映するサービス。</param>
 [Route("twilio")]
 [ApiExplorerSettings(IgnoreApi = true)]

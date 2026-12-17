@@ -5,11 +5,9 @@ targetScope = 'resourceGroup'
 @maxLength(14)
 param prefix string
 param location string = resourceGroup().location
-param foundryAccountName string
-@description('Leave blank to use the Azure OpenAI v1 endpoint directly.')
-param foundryProject string = ''
-param azureOpenAIEndpoint string = 'https://${foundryAccountName}.openai.azure.com/openai/v1/'
-param foundryResourceGroup string = resourceGroup().name
+param openAIAccountName string
+param azureOpenAIEndpoint string = 'https://${openAIAccountName}.openai.azure.com/openai/v1/'
+param openAIResourceGroup string = resourceGroup().name
 param liveDeployment string
 param responsesDeployment string
 param entraTenantId string = tenant().tenantId
@@ -210,8 +208,7 @@ resource settings 'Microsoft.Web/sites/config@2024-04-01' = {
     ASPNETCORE_ENVIRONMENT: 'Production'
     Phone__PublicOrigin: 'https://${web.properties.defaultHostName}'
     Phone__LaunchVite: 'false'
-    Phone__AzureOpenAIEndpoint: empty(foundryProject) ? azureOpenAIEndpoint : ''
-    Phone__FoundryProject: empty(foundryProject) ? '' : 'https://${foundryAccountName}.services.ai.azure.com/api/projects/${foundryProject}'
+    Phone__AzureOpenAIEndpoint: azureOpenAIEndpoint
     Phone__LiveModel: liveDeployment
     Phone__ResponsesModel: responsesDeployment
     Phone__CosmosEndpoint: cosmos.properties.documentEndpoint
@@ -258,12 +255,11 @@ resource cosmosRole 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@20
   }
 }
 
-module foundryRole 'foundry-access.bicep' = {
-  name: '${webName}-foundry-access'
-  scope: resourceGroup(foundryResourceGroup)
+module openAIRole 'openai-access.bicep' = {
+  name: '${webName}-openai-access'
+  scope: resourceGroup(openAIResourceGroup)
   params: {
-    accountName: foundryAccountName
-    projectName: foundryProject
+    accountName: openAIAccountName
     principalId: web.identity.principalId
   }
 }

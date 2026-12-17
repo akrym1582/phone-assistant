@@ -71,7 +71,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         }
         catch (Exception e) when (e is HttpRequestException or Azure.Identity.AuthenticationFailedException or InvalidOperationException)
         {
-            return Problem("Foundry に公開できません。現在の公開版を継続します。", statusCode: 502);
+            return Problem("応対設定を保存できません。Azure OpenAI の接続先とモデル設定も確認してください。現在の公開版を継続します。", statusCode: 502);
         }
     }
 
@@ -298,7 +298,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     /// </summary>
     /// <param name="Id">編集開始時に保持し、次の公開要求で照合する設定版。</param>
     /// <param name="KnowledgeVersion">現在の検索資料の版。</param>
-    /// <param name="AgentVersion">現在接続する Foundry エージェントの版。</param>
+    /// <param name="AgentVersion">現在接続する アプリ内の応対設定の版。</param>
     /// <param name="Settings">管理画面に表示する設定の内容。</param>
     public sealed record PublishedSettings(string Id, string KnowledgeVersion, string AgentVersion, SettingsInput Settings);
 

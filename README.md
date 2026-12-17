@@ -44,7 +44,7 @@ Release 発行後は Vite を起動せず、ASP.NET Core がサインイン画�
 
 回線によっては Twilio の着信通知に転送元番号（`ForwardedFrom`）が含まれません。試験着信の履歴で転送元と担当者を確認してください。転送元を特定できない場合（未通知・未登録・無効など）は、発信者番号で代用せず質問を受け付け、メールを送らずに**高リスク**として記録します。NTT CPaaS で転送履歴が届かない場合も対象です。個人設定が登録された環境では、不明な転送元からの部署転送はできません。
 
-個人の挨拶が空欄の場合、共通の挨拶に `{name}` があればそれを使い、なければ「{name}はただいま電話に出られません。ご用件をお聞かせください。」と案内します。`{name}` は転送元の氏名で、挨拶、カスタムプロンプト、共通 YAML に使えます。転送元不明時は共通 YAML の `{name}` を「担当者」に置換します。既存の Foundry エージェントを使う場合は更新後に設定を再公開してください。
+個人の挨拶が空欄の場合、共通の挨拶に `{name}` があればそれを使い、なければ「{name}はただいま電話に出られません。ご用件をお聞かせください。」と案内します。`{name}` は転送元の氏名で、挨拶、カスタムプロンプト、共通 YAML に使えます。転送元不明時は共通 YAML の `{name}` を「担当者」に置換します。
 
 **受電履歴** のリスクは転送元が不明なら「高」に固定し、特定できた場合は文字起こしに基づく AI の参考判定を表示します。通常業務は低、不審な勧誘や強い苦情は中、詐欺や重大な被害の疑いは高とします。情報不足・失敗・過去の未評価は区別します。電話転送後など記録されない区間は判定できません。理由と推奨対応は詳細画面で確認できます。
 
@@ -60,15 +60,15 @@ App Service の環境変数に次の値を設定します。Live API と Respons
 | `Phone__AzureOpenAIApiKey` | キー認証時だけ Key Vault 参照などで指定。省略時は Entra 認証 |
 | `Phone__ManagedIdentityClientId` | ユーザー割り当てマネージド ID のクライアント ID（GUID）。システム割り当ての場合は省略 |
 
-`Phone__FoundryProject` は省略できます。省略時は `Phone__AzureOpenAIEndpoint` の下の `responses` を使い、委任、通話後の分析、会話中の支援、YAML 採点にはすべて `Phone__ResponsesModel` のデプロイ名を指定します。音声接続には別途 `Phone__LiveModel` が必要です。
+`Phone__AzureOpenAIEndpoint` の下の `responses` に直接接続します。委任、通話後の分析、会話中の支援、YAML 採点には `Phone__ResponsesModel`、音声接続には `Phone__LiveModel` のデプロイ名を指定します。
 
-`AzureOpenAIEndpoint` は `FoundryProject` より優先されます。設定公開時にはアプリ内に版を保存し、着信時に [Live API](https://developers.openai.com/api/reference/resources/live/primary-websocket/) の `/openai/v1/live/sessions` に WebSocket で接続します。公開だけでは接続確認はできません。接続方式を切り替えたら設定を再公開し、テスト会話で確認してください。直接接続を使わない場合はエンドポイントとキーを両方省略し、従来の Foundry プロジェクトを指定します。
+設定公開時にはアプリ内に版を保存し、着信時に [Live API](https://developers.openai.com/api/docs/guides/live/) の `/openai/v1/live/sessions` に WebSocket で接続します。設定公開時には外部エージェントを作成しません。接続確認には会話テストを使ってください。
 
 ユーザー割り当て ID は事前に App Service に関連付け、利用する Cosmos DB、Blob、Speech、Graph、AI への権限を付与します。既存の Bicep はシステム割り当て用です。キー認証は Live と Responses にのみ適用されます。開発時にクライアント ID を省略すると Graph 以外は DefaultAzureCredential を使います。
 
 ### 分析とメールの環境設定
 
-- 分析には直接接続先または `Phone__FoundryProject` と同じアカウントの OpenAI v1 Responses API と `Phone__ResponsesModel` を使います。Entra 認証時は実行 ID にアカウントでの推論権限（Cognitive Services OpenAI User など）を付与し、JSON モード対応モデルを指定します。
+- 分析には同じ接続先の OpenAI v1 Responses API と `Phone__ResponsesModel` を使います。Entra 認証時は実行 ID にアカウントでの推論権限（Cognitive Services OpenAI User など）を付与し、JSON モード対応モデルを指定します。
 - メールは Microsoft Graph の `POST /v1.0/users/{送信元}/sendMail` で送ります。Graph 認証は Development を含む全環境でマネージド ID（既定はシステム割り当て） を使用します。ローカルの Azure CLI サインインでは送信できません。App Service で選択したマネージド ID に Graph のアプリケーション権限 `Mail.Send` を付与し、Exchange Online で送信対象のメールボックスに権限を限定してください。管理画面のサインイン権限とは別です。
 - 固定の送信元を使う場合は `Phone__EmailSender`（appsettings の `Phone.EmailSender`）に送信元メールボックスの UPN を設定します。空なら個人別設定の報告先を送信元にも使います。この場合は宛先本人のメールアドレスが送信可能な Microsoft 365 メールボックスの UPN と一致する必要があります。外部宛ては固定の送信元を指定してください。詳細リンクには `Phone__PublicOrigin` を使います。
 - 終了後に録音復元と文字起こしを最大5分待ち、分析は最大3回試みます。分析できない場合も本人宛てに着信情報を送ります。宛先は着信時の公開版に固定されます。メールには要約・折り返し・応対結果を含め、録音やリスク判定は添付しません。「送信受付済」は Graph が要求を受け付けた状態です。結果不明時には自動再送せず、運用担当者がサービス側の履歴を確認してください。
@@ -110,13 +110,13 @@ hours-01,受付,電話受付は何時までですか,平日の17時までです�
 次のサービスを設定できる社内担当者が作業します。アカウントの秘密値は Azure Key Vault に登録します。
 
 - **Twilio / NTT CPaaS**。受電番号、着信通知、AI との双方向音声接続を提供します。部署への転送には Twilio を使います。
-- **Azure AI Foundry**。GPT-Live Voice Agent が音声で応対し、Responses モデルがナレッジや部署の選択を支援します。Voice Agent は対応リソースで利用できるプレビュー機能です。
+- **Azure OpenAI**。Live が音声で応対し、Responses がナレッジや部署の選択、応対の分析を担当します。
 - **Microsoft Entra ID**。社内利用者を認証し、管理画面の閲覧と編集を分けます。
 - **Azure App Service、Cosmos DB、Blob Storage**。アプリを起動し、設定、履歴、録音を保存します。初期インフラ定義は [infra/main.bicep](infra/main.bicep) にあります。
 
-1. Foundry プロジェクトに GPT-Live と Responses 用モデルをデプロイし、モデルのデプロイ名を控えます。
+1. Azure OpenAI で Live と Responses の対応モデルをそれぞれデプロイし、デプロイ名を控えます。
 2. Entra で単一テナントの Web アプリを登録します。`Phone.Viewer` と `Phone.Editor` のアプリロールを作って利用者またはグループに割り当てます。App Service のホスト名が決まったら、`https://<ホスト名>/signin-oidc` を Web のリダイレクト URI に登録します。
-3. Bicep を使って Azure リソースを作成します。必要な入力値は Foundry のアカウント・プロジェクト・デプロイ名と Entra のアプリ ID です。作業者には対象リソースグループでのデプロイ権限とロール割り当て権限が必要です。
+3. Bicep を使って Azure リソースを作成します。必要な入力値は Azure OpenAI のアカウント名とモデルのデプロイ名と Entra のアプリ ID です。作業者には対象リソースグループでのデプロイ権限とロール割り当て権限が必要です。
 4. 作成した Key Vault に `entra-client-secret`、`twilio-account-sid`、`twilio-auth-token`、`twilio-number` を登録します。番号は E.164 形式です。App Service がシークレット参照を解決できたことを確認します。Azure への実行時アクセスには App Service のマネージド ID を使います。
 5. 下記の「配信用にビルドする」で生成した出力を App Service に配置し、管理画面にサインインして初期設定を公開します。
 6. Twilio の着信通知を `https://<ホスト名>/twilio/incoming` に、ステータス通知を `https://<ホスト名>/twilio/status` に設定します。どちらも POST を選びます。Twilio の署名は公開 URL を含むので、アプリ設定の `Phone__PublicOrigin` と同じオリジンを指定します。
@@ -125,7 +125,7 @@ Twilio の導入時は実番号から、初回案内、質問への回答、発�
 
 ## NTT CPaaS で受電する場合
 
-上記の Twilio 用シークレットと通知先の代わりに、次の設定を使います。Foundry と管理画面の初期公開は共通です。
+上記の Twilio 用シークレットと通知先の代わりに、次の設定を使います。Azure OpenAI と管理画面の初期公開は共通です。
 
 1. [NTT CPaaS の Voice API](https://docs.nttcpaas.com/api/voice.html) で `POST /calls/1/media-stream-configs` を実行します。`type` は `WEBSOCKET_ENDPOINT`、`name` は任意、`url` は `wss://<ホスト名>/ntt/media`、`sampleRate` は文字列の `"8000"` とし、応答の `id` を控えます。
 2. 受電番号を Calls API に関連付けます。イベント通知先を `https://<ホスト名>/ntt/events`（POST）に設定し、Basic 認証のユーザー名を `phone`、パスワードを専用のランダムな秘密値にします。`CALL_RECEIVED`、`CALL_ESTABLISHED`、`SAY_FINISHED`、`CALL_FINISHED`、`CALL_FAILED` を通知してください。
@@ -171,8 +171,8 @@ Windows では開発サーバーの自動起動時に PATH 上の `node.exe` で
 `Phone__TwilioAuthToken` と `Phone__NttCpaasApiKey` を両方空にして起動すると、電話とブラウザーの受電が停止し、対話端末から会話できます。**ライブ監視も使う場合**は上記のローカル開発手順で管理画面を準備し、次の手順で起動します。
 
 1. Windows では NAudio.WinMM を NuGet で自動取得するため、SDL2.dll の配置は不要です。既定のマイクとスピーカーを確認し、Windows のプライバシー設定でデスクトップアプリのマイク使用を許可してください。Ubuntu は `libsdl2-2.0-0`、macOS は `brew install sdl2` で SDL2 を用意します。
-2. Azure OpenAI v1 の場合は上記の直接接続設定を使います。Foundry の場合は `Phone__FoundryProject` にプロジェクト URL、`Phone__LiveModel` と `Phone__ResponsesModel` にデプロイ名を設定します。開発環境では `az login` などで Foundry にアクセスできるアカウントにサインインします。
-3. リポジトリ直下で `dotnet run --project PhoneAssistant` を実行します。管理画面が不要な場合だけ末尾に ` -- --Phone:LaunchVite=false` を追加します。起動と同時に会話テストを開始します。公開済みの設定があればその版を使います。未公開の場合、Azure OpenAI 直接接続では組み込みの設定を使い、Foundry では初回の公開時だけ Y で確認します。
+2. 上記の直接接続設定で Azure OpenAI のエンドポイント、Live と Responses のデプロイ名、認証方法を設定します。
+3. リポジトリ直下で `dotnet run --project PhoneAssistant` を実行します。管理画面が不要な場合だけ末尾に ` -- --Phone:LaunchVite=false` を追加します。起動と同時に会話テストを開始します。公開済みの設定があればその版を使います。未公開の場合は組み込みの設定を使います。
 4. 接続すると AI が公開済みの挨拶で電話に出ます。最初にこちらから話しかける必要はありません。第一声を待つ間（最大 3 秒）はマイクの音声を送りません。挨拶が聞こえたら用件を話してください。Enter で会話を終了し、もう一度 Enter を押すと再開します。Ctrl+C でアプリを終了します。
 
 [ライブ監視](http://localhost:5173/#live) を開くと「AI 会話テスト」に経過時間と双方の文字起こしが表示されます。マイク側は「発信者」と表示されます。閲覧権限を持つ利用者には会話中の内容が見えます。終了すると一覧から消え、受電履歴には残りません。

@@ -61,9 +61,9 @@ builder.Services.AddSingleton<IAudioStore>(sp => options.BlobEndpoint.Length == 
     ? sp.GetRequiredService<DiskRepository>()
     : new BlobAudio(new BlobServiceClient(new Uri(options.BlobEndpoint), sp.GetRequiredService<TokenCredential>())
         .GetBlobContainerClient(options.BlobContainer)));
-builder.Services.AddSingleton<Foundry>();
-builder.Services.AddSingleton<ILiveConnection>(sp => sp.GetRequiredService<Foundry>());
-builder.Services.AddSingleton<IAgentPublisher>(sp => sp.GetRequiredService<Foundry>());
+builder.Services.AddSingleton<AzureLive>();
+builder.Services.AddSingleton<ILiveConnection>(sp => sp.GetRequiredService<AzureLive>());
+builder.Services.AddSingleton<IAgentPublisher>(sp => sp.GetRequiredService<AzureLive>());
 builder.Services.AddSingleton<SettingsService>();
 builder.Services.AddSingleton<Telephony>();
 builder.Services.AddSingleton<NttCpaas>();
