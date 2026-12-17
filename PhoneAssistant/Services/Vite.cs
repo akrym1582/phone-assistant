@@ -20,18 +20,13 @@ public sealed class Vite(IWebHostEnvironment environment, IConfiguration config,
     public Task StartAsync(CancellationToken cancellationToken)
     {
         var workingDirectory = Path.Combine(environment.ContentRootPath, "ClientApp");
-        if (!Directory.Exists(Path.Combine(workingDirectory, "node_modules")))
+        var info = CreateStartInfo(workingDirectory, config["urls"]);
+        if (!File.Exists(info.ArgumentList[0]))
         {
             log.LogWarning("Run npm ci and npm run generate in ClientApp to enable Vite.");
             return Task.CompletedTask;
         }
 
-        var info = new ProcessStartInfo(OperatingSystem.IsWindows() ? "npm.cmd" : "npm", "run dev")
-        {
-            WorkingDirectory = workingDirectory,
-            UseShellExecute = false,
-        };
-        info.Environment["PHONE_BACKEND"] = config["urls"]?.Split(';')[0] ?? "http://localhost:5080";
         process = Process.Start(info);
         return Task.CompletedTask;
     }
@@ -55,4 +50,20 @@ public sealed class Vite(IWebHostEnvironment environment, IConfiguration config,
     /// 開発サーバーのプロセスを監視するために取得したハンドルを解放します。
     /// </summary>
     public void Dispose() => process?.Dispose();
+
+    /// <summary>Windows の npm.cmd を介さず、空白を含むパスも単一の引数として Node.js に渡します。</summary>
+    /// <param name="workingDirectory">依存関係をインストールした ClientApp の絶対パス。</param>
+    /// <param name="urls">中継先に使う ASP.NET Core の待ち受け URL。未指定時は開発用の既定値を使います。</param>
+    /// <returns>管理画面の開発サーバーを開始するための情報。</returns>
+    internal static ProcessStartInfo CreateStartInfo(string workingDirectory, string? urls)
+    {
+        var info = new ProcessStartInfo("node")
+        {
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            ArgumentList = { Path.Combine(workingDirectory, "node_modules", "vite", "bin", "vite.js"), "--host", "0.0.0.0" },
+        };
+        info.Environment["PHONE_BACKEND"] = urls?.Split(';')[0] ?? "http://localhost:5080";
+        return info;
+    }
 }

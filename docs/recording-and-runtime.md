@@ -35,7 +35,7 @@
 | コンポーネント                   | 役割                                                                                                                                                                           |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | ASP.NET Core / Azure App Service | .NET 10 で電話、署名検証、管理 API、SSE を提供します。本番では Vite がビルドした管理画面も同じオリジンで配信します。                                                           |
-| React / Vite                     | 開発時は `dotnet run` から Vite を起動し、管理 API と SSE を ASP.NET Core へ中継します。管理 API の OpenAPI 3.0 から `openapi2aspida` で TypeScript クライアントを生成します。 |
+| React / Vite                     | 開発時は `dotnet run` から Node.js で ClientApp 内の Vite を直接起動し、管理 API と SSE を ASP.NET Core へ中継します。管理 API の OpenAPI 3.0 から `openapi2aspida` で TypeScript クライアントを生成します。 |
 | Azure AI Foundry                 | GPT-Live が音声応答を担当し、検索や転送先の判断を Responses に委任します。音声セッションは `store=false` で接続し、アプリ側で録音・文字起こしを管理します。                    |
 | Cosmos DB for NoSQL              | 公開済み設定、現在の公開版への参照、通話履歴、削除用の期限を保持します。                                                                                                       |
 | Azure Blob Storage               | 録音チャンク、文字起こしの断片、復元済み WAV を非公開のコンテナーに保存します。管理画面は認可付きの管理 API から WAV を取得します。                                            |
