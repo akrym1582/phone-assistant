@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using PhoneAssistant.Models;
 
 namespace PhoneAssistant.Services;
@@ -75,9 +76,26 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         }
     }
 
-    private static async Task Capture(ConsoleAudio audio, JsonSocket socket, AudioRoute input, CancellationToken ct)
+    private static async Task Capture(ConsoleAudio audio, JsonSocket socket, AudioRoute input, ConsoleGreeting greeting, CancellationToken ct)
     {
         var frame = new byte[640];
+        var silence = Convert.ToBase64String(input.Transform(frame));
+        var clock = Stopwatch.StartNew();
+        using (var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20)))
+        {
+            while (greeting.Waiting(clock.Elapsed))
+            {
+                audio.Read(frame);
+                await socket.Send(new { type = "session.input_audio.append", audio = silence }, ct);
+                if (greeting.Prompt(clock.Elapsed) is { } prompt)
+                {
+                    await socket.Send(prompt, ct);
+                }
+
+                await timer.WaitForNextTickAsync(ct);
+            }
+        }
+
         while (!ct.IsCancellationRequested)
         {
             if (audio.Read(frame))
@@ -91,7 +109,7 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         }
     }
 
-    private static async Task Listen(ConsoleAudio audio, JsonSocket socket, AudioRoute output, Publication publication, ConversationTrace trace, CancellationToken ct)
+    private static async Task Listen(ConsoleAudio audio, JsonSocket socket, AudioRoute output, Publication publication, ConversationTrace trace, ConsoleGreeting greeting, CancellationToken ct)
     {
         var delegation = new Delegations();
         while (await socket.Receive(ct) is { } message)
@@ -100,7 +118,20 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
             switch (message.Text("type"))
             {
                 case "session.output_audio.delta":
-                    audio.Play(output.Transform(Convert.FromBase64String(message.Text("delta"))));
+                    var pcm = output.Transform(Convert.FromBase64String(message.Text("delta")));
+                    if (pcm.Length > 0)
+                    {
+                        audio.Play(pcm);
+                        greeting.Observe(pcm);
+                    }
+
+                    break;
+                case "session.output_transcript.delta":
+                    if (!string.IsNullOrWhiteSpace(message.Text("delta")))
+                    {
+                        greeting.Observe();
+                    }
+
                     break;
                 case "response.event":
                     var requests = delegation.Handle(message);
@@ -132,7 +163,9 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         trace.Log($"接続開始 {service} Live={options.LiveModel} Responses={options.ResponsesModel} 設定版={publication.Id}");
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
         startup.CancelAfter(TimeSpan.FromSeconds(20));
-        using var socket = await foundry.Connect(publication.AgentVersion, SettingsService.ParsePrompts(publication.Settings.PromptsYaml), startup.Token);
+        var prompts = SettingsService.ParsePrompts(publication.Settings.PromptsYaml);
+        var greeting = new ConsoleGreeting(string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint) ? null : prompts.Greeting);
+        using var socket = await foundry.Connect(publication.AgentVersion, prompts, startup.Token);
         var started = await CallRelay.WaitFor(socket, "session.started", startup.Token);
         var format = started.GetProperty("session").GetProperty("audio").GetProperty("format");
         var remote = AudioFormat.Parse(format.Text("type"), format.Integer("rate"), format.Integer("channels", 1));
@@ -140,9 +173,9 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         using var audio = new ConsoleAudio();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         trace.Log($"接続完了 {format.Text("type")} {remote.Rate} Hz");
-        trace.Log("会話中です。Enter でマイクとスピーカーを停止します。");
-        var input = Capture(audio, socket, new(local, remote), stop.Token);
-        var output = Listen(audio, socket, new(remote, local), publication, trace, stop.Token);
+        trace.Log("Enter でマイクとスピーカーを停止します。");
+        var input = Capture(audio, socket, new(local, remote), greeting, stop.Token);
+        var output = Listen(audio, socket, new(remote, local), publication, trace, greeting, stop.Token);
         var end = WaitForEnter(stop.Token);
         var finished = await Task.WhenAny(input, output, end);
         await stop.CancelAsync();
