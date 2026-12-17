@@ -148,6 +148,8 @@ npm --prefix PhoneAssistant/ClientApp run generate
 dotnet run --project PhoneAssistant
 ```
 
+Windows では開発サーバーの自動起動時に PATH 上の `node.exe` で Vite を直接実行します。初回の依存関係の取得と API クライアント生成には引き続き npm が必要です。
+
 ブラウザーで `http://localhost:5173` を開くと Vite の管理画面にアクセスできます。ASP.NET Core は `http://localhost:5080` で動作し、開発画面が API とライブ通知を転送します。通常は管理画面の操作に Entra 設定とロールが必要です。ローカルの Web リダイレクト URI は `http://localhost:5173/signin-oidc` です。外部からの電話をローカル環境で試す場合は、WebSocket を通せる公開 HTTPS オリジンが別途必要です。
 
 環境設定は `Phone__<項目名>` の環境変数で渡せます。ソース中の設定ファイルへ秘密値を書き込まないでください。Cosmos と Blob の接続先を省略した開発環境では、データを `PhoneAssistant/App_Data` に保存します。実際の着信や顧客データを開発用の保存先へ持ち込まないでください。
