@@ -86,7 +86,13 @@ public sealed class StorageIntegrationTests
         var database = (await cosmos.CreateDatabaseAsync(resourceName, cancellationToken: ct)).Database;
         try
         {
-            var container = (await database.CreateContainerAsync(new ContainerProperties("records", "/kind"), cancellationToken: ct)).Container;
+            var properties = new ContainerProperties("records", "/kind");
+            properties.IndexingPolicy.CompositeIndexes.Add(
+            [
+                new CompositePath { Path = "/data/started", Order = CompositePathSortOrder.Descending },
+                new CompositePath { Path = "/id", Order = CompositePathSortOrder.Descending },
+            ]);
+            var container = (await database.CreateContainerAsync(properties, cancellationToken: ct)).Container;
             var blobs = blobService.GetBlobContainerClient(resourceName);
             await blobs.CreateAsync(cancellationToken: ct);
             try
@@ -212,6 +218,16 @@ public sealed class StorageIntegrationTests
         Assert.NotNull(wav);
         Assert.Equal("RIFF"u8.ToArray(), wav[..4]);
         Assert.Equal(44 + (160 * 4), wav.Length);
+
+        await calls.Start("NTdomestic", "050-0000-0101", published, ct);
+        await calls.Start("NTinternational", "815000000101", published, ct);
+        await calls.Start("NTother", "+8150000001012", published, ct);
+        var admin = new Controllers.AdminController(settings, calls, audio);
+        var page = (await admin.History(null, null, call.From, null, null, null, null, null, null, ct: ct)).Value;
+        Assert.NotNull(page);
+        Assert.Equal(3, page.Total);
+        Assert.Equal(3, page.Items.Length);
+        Assert.DoesNotContain(page.Items, item => item.Id == "NTother");
     }
 
     private static string Required(string name) =>

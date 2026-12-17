@@ -184,6 +184,20 @@ internal sealed class InsightsWorker(
         var hash = $"{config.Version}-{Fingerprint(all)}";
         if (old?.Hash == hash && old.Live == live && !job.Force)
         {
+            // 終話後の評価は別処理で確定するため、発言が同じなら再推論せずに反映します。
+            if (session == null && call.Assessment is { Risk: "高" } assessment)
+            {
+                var reason = config.Has("risk") ? assessment.Reason : string.Empty;
+                if (old.Risk != assessment.Risk || old.Reason != reason)
+                {
+                    await records.Update<CallInsights>(
+                        "insight",
+                        call.Id,
+                        prior => (prior ?? old) with { Risk = assessment.Risk, Reason = reason, Updated = DateTimeOffset.UtcNow },
+                        ct);
+                }
+            }
+
             return null;
         }
 
