@@ -10,7 +10,7 @@ namespace PhoneAssistant.Services;
 /// <param name="settings">着信時の宛先の取得元。</param>
 /// <param name="options">モデルと送信元の構成。</param>
 /// <param name="credential">Foundry の資格情報。</param>
-/// <param name="graphCredential">メール送信専用のシステム割り当てマネージド ID。</param>
+/// <param name="graphCredential">メール送信用のマネージド ID。</param>
 /// <param name="clients">外部通信の生成元。</param>
 /// <param name="log">通話内容を含めない障害記録。</param>
 public sealed class CallReview(
@@ -157,9 +157,10 @@ public sealed class CallReview(
 
     private async Task<Assessment> Analyze(CallRecord item, CancellationToken ct)
     {
-        var endpoint = new Uri(new Uri(options.FoundryProject), "/openai/v1/responses");
+        var endpoint = new Uri(AzureInference.Endpoint(options), "responses");
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
-        request.Headers.Authorization = await Auth(credential, "https://cognitiveservices.azure.com/.default", ct);
+        var header = await AzureInference.Header(options, credential, ct);
+        request.Headers.Add(header.Name, header.Value);
         request.Content = JsonContent.Create(new
         {
             model = options.ResponsesModel,
@@ -173,7 +174,7 @@ public sealed class CallReview(
             input = JsonSerializer.Serialize(item.Transcripts.OrderBy(t => t.At).Select(t => new { t.Speaker, t.Text })),
             text = new { format = new { type = "json_object" } },
         });
-        using var client = clients.CreateClient();
+        using var client = clients.CreateClient("AzureOpenAI");
         using var response = await client.SendAsync(request, ct);
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadFromJsonAsync<JsonElement>(ct);

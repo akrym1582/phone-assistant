@@ -24,9 +24,9 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
             try
             {
                 await WaitForEnter(stoppingToken);
-                if (string.IsNullOrWhiteSpace(options.FoundryProject))
+                if (string.IsNullOrWhiteSpace(options.FoundryProject) && string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint))
                 {
-                    Console.WriteLine("Phone:FoundryProject、LiveModel、ResponsesModel を設定して再起動してください。");
+                    Console.WriteLine("Phone:FoundryProject または AzureOpenAIEndpoint、LiveModel、ResponsesModel を設定して再起動してください。");
                     continue;
                 }
 
@@ -136,7 +136,7 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
     {
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
         startup.CancelAfter(TimeSpan.FromSeconds(20));
-        using var socket = await foundry.Connect(publication.AgentVersion, startup.Token);
+        using var socket = await foundry.Connect(publication.AgentVersion, SettingsService.ParsePrompts(publication.Settings.PromptsYaml), startup.Token);
         var started = await CallRelay.WaitFor(socket, "session.started", startup.Token);
         var format = started.GetProperty("session").GetProperty("audio").GetProperty("format");
         var remote = AudioFormat.Parse(format.Text("type"), format.Integer("rate"), format.Integer("channels", 1));

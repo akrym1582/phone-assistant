@@ -92,8 +92,10 @@ public sealed class CallRelay(
 
             var publication = await settings.Get(initial.PublicationId, startup.Token);
             var person = publication.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == initial.ForwardedFrom);
+            var prompts = SettingsService.ParsePrompts(publication.Settings.PromptsYaml);
             if (person != null)
             {
+                prompts = SettingsService.Customize(prompts, person);
                 publication = publication with { AgentVersion = publication.Versions[person.Number] };
             }
 
@@ -118,7 +120,7 @@ public sealed class CallRelay(
             var stream = new StreamState(phone, sid, capture, session, audio);
             streamState = stream;
             frames = Pace(stream, session.Started, new AudioRoute(inputFormat, AudioFormat.Twilio), stop.Token);
-            live = RunFoundry(id, segment, current.Transfers.LastOrDefault(), publication, stream, stop.Token);
+            live = RunFoundry(id, segment, current.Transfers.LastOrDefault(), publication, prompts, stream, stop.Token);
             if (audio is not null)
             {
                 await audio.Receive(stream.Input.Writer, stop.Token);
@@ -391,7 +393,7 @@ public sealed class CallRelay(
         return Convert.ToBase64String(bytes);
     }
 
-    private async Task RunFoundry(string call, string segment, Transfer? previous, Publication publication, StreamState stream, CancellationToken stop)
+    private async Task RunFoundry(string call, string segment, Transfer? previous, Publication publication, Prompts prompts, StreamState stream, CancellationToken stop)
     {
         var failures = 0;
         var reconnect = false;
@@ -403,7 +405,7 @@ public sealed class CallRelay(
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
                 timeout.CancelAfter(TimeSpan.FromSeconds(15));
-                using var socket = await foundry.Connect(publication.AgentVersion, timeout.Token);
+                using var socket = await foundry.Connect(publication.AgentVersion, prompts, timeout.Token);
                 var started = await WaitFor(socket, "session.started", timeout.Token);
                 var format = started.GetProperty("session").GetProperty("audio").GetProperty("format");
                 var actual = AudioFormat.Parse(format.Text("type"), format.Integer("rate"), format.Integer("channels", 1));

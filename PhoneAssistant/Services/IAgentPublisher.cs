@@ -7,6 +7,11 @@ namespace PhoneAssistant.Services;
 /// </summary>
 public interface IAgentPublisher
 {
+    /// <summary>接続方式が変わった場合は公開済みの版を作り直します。</summary>
+    /// <param name="version">前回の公開先が返した版番号。</param>
+    /// <returns>同じ内容であれば版番号を引き継げるかどうか。</returns>
+    bool CanReuse(string version) => version.Length > 0;
+
     /// <summary>
     /// 電話応対に必要な方針を公開先へ登録し、以後の通話で同じ設定を指定できる識別子を得ます。
     /// </summary>

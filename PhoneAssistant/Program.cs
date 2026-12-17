@@ -13,10 +13,24 @@ using PhoneAssistant.Services;
 var builder = WebApplication.CreateBuilder(args);
 var options = builder.Configuration.GetSection("Phone").Get<PhoneOptions>() ?? new();
 var entraConfigured = options.EntraTenantId.Length > 0 && options.EntraClientId.Length > 0 && options.EntraClientSecret.Length > 0;
+if (!string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint))
+{
+    _ = AzureInference.Endpoint(options);
+}
+else if (!string.IsNullOrWhiteSpace(options.AzureOpenAIApiKey))
+{
+    throw new InvalidOperationException("キー認証には Phone:AzureOpenAIEndpoint を指定してください。");
+}
+
 builder.Services.AddSingleton(options);
-builder.Services.AddSingleton<TokenCredential>(_ => builder.Environment.IsDevelopment() ? new DefaultAzureCredential() : new ManagedIdentityCredential());
-builder.Services.AddKeyedSingleton<TokenCredential>("Graph", (_, _) => new ManagedIdentityCredential(ManagedIdentityId.SystemAssigned));
+var identity = string.IsNullOrWhiteSpace(options.ManagedIdentityClientId)
+    ? ManagedIdentityId.SystemAssigned
+    : ManagedIdentityId.FromUserAssignedClientId(Guid.Parse(options.ManagedIdentityClientId).ToString());
+builder.Services.AddSingleton<TokenCredential>(_ => builder.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(options.ManagedIdentityClientId)
+    ? new DefaultAzureCredential() : new ManagedIdentityCredential(identity));
+builder.Services.AddKeyedSingleton<TokenCredential>("Graph", (_, _) => new ManagedIdentityCredential(identity));
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient("AzureOpenAI").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient("Graph").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient("OperatorSpeech").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient("NttCpaas").ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });

@@ -160,6 +160,20 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
         return Regex.IsMatch(value, @"^\+[1-9][0-9]{7,14}\z") ? value : null;
     }
 
+    /// <summary>公開時と同じ制限を直接接続する音声モデルにも適用します。</summary>
+    /// <param name="common">公開済みの共通指示。</param>
+    /// <param name="person">転送元に対応する個人設定。</param>
+    /// <returns>個人の許可範囲に限定した指示。</returns>
+    internal static Prompts Customize(Prompts common, Person person) => common with
+    {
+        System = common.System + "\n" + person.Prompt,
+        Greeting = string.IsNullOrWhiteSpace(person.Greeting) ? common.Greeting : person.Greeting,
+        Routing = person.AllowTransfer ? common.Routing : string.Empty,
+        Fallback = person.AllowTransfer ? common.Fallback : "伝言を受け付けてください。",
+        AllowQa = person.AllowQa,
+        AllowTransfer = person.AllowTransfer,
+    };
+
     /// <summary>監査で版の取り違えが起きないよう、競合確認に使った設定も返します。</summary>
     /// <param name="settings">公開する設定。</param>
     /// <param name="expected">編集開始時の公開版。</param>
@@ -193,14 +207,14 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
 
         settings = settings with { People = [.. people] };
         var id = Guid.NewGuid().ToString("N");
-        var agent = prior.Settings.PromptsYaml == settings.PromptsYaml && prior.AgentVersion.Length > 0
+        var agent = prior.Settings.PromptsYaml == settings.PromptsYaml && publisher.CanReuse(prior.AgentVersion)
             ? prior.AgentVersion : await publisher.Publish(prompts, ct);
         var next = new Publication(id, prior.Settings.KnowledgeCsv == settings.KnowledgeCsv ? prior.KnowledgeVersion : id, agent, settings, knowledge);
         foreach (var person in people.Where(p => p.Enabled))
         {
             var custom = Customize(prompts, person);
             var previous = prior.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == person.Number);
-            next.Versions[person.Number] = previous != null && prior.Versions.TryGetValue(person.Number, out var version) &&
+            next.Versions[person.Number] = previous != null && prior.Versions.TryGetValue(person.Number, out var version) && publisher.CanReuse(version) &&
                 prior.Settings.PromptsYaml == settings.PromptsYaml && Customize(prompts, previous) == custom
                 ? version : await publisher.Publish(custom, ct);
         }
@@ -214,16 +228,6 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
             ct);
         return (prior.Settings, next);
     }
-
-    private static Prompts Customize(Prompts common, Person person) => common with
-    {
-        System = common.System + "\n" + person.Prompt,
-        Greeting = string.IsNullOrWhiteSpace(person.Greeting) ? common.Greeting : person.Greeting,
-        Routing = person.AllowTransfer ? common.Routing : string.Empty,
-        Fallback = person.AllowTransfer ? common.Fallback : "伝言を受け付けてください。",
-        AllowQa = person.AllowQa,
-        AllowTransfer = person.AllowTransfer,
-    };
 
     private static double Score(string query, string entry)
     {
