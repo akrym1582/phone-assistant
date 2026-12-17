@@ -41,6 +41,9 @@ public sealed class PhoneOptions
     /// </remarks>
     public string TwilioNumber { get; set; } = string.Empty;
 
+    /// <summary>Gets or sets a value indicating whether Twilio reconnects media. 元の通話が続く間だけ再接続します。</summary>
+    public bool TwilioRecoveryEnabled { get; set; } = true;
+
     /// <summary>Gets or sets the AzureOpenAIEndpoint setting.</summary>
     /// <remarks>Azure OpenAI の /openai/v1/ URL を指定します。音声と分析で共用します。</remarks>
     public string AzureOpenAIEndpoint { get; set; } = string.Empty;

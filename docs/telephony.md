@@ -14,6 +14,7 @@
 | ------------------------------------------- | ------------------------------------------------------------------------- |
 | `POST /twilio/incoming`                     | 着信を受け付ける Webhook                                                  |
 | `GET /twilio/media`                         | 署名付き WebSocket への切り替え                                           |
+| `POST /twilio/recover?attempt=…` | [同じ着信の音声接続を再開する](twilio-recovery.md)ための署名付き通知 |
 | `POST /twilio/dial-status?call=…&attempt=…` | 部署側の応答を受け取るコールバック                                        |
 | `POST /twilio/dial-result?attempt=…`        | 転送試行の終了結果を受け取り、AI への復帰または終了を指示するコールバック |
 | `POST /twilio/status`                       | 元の通話の終了通知                                                        |

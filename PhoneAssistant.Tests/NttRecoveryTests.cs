@@ -65,7 +65,7 @@ public sealed partial class CallTests
         await wire.Posted.Task.WaitAsync(TimeSpan.FromSeconds(3), ct);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var receiving = second.Accept(wire.Hello, deadline.Token);
-        while ((await store.Read<NttLease>("nttlease", id, deadline.Token))?.Owner == null)
+        while ((await store.Read<MediaLease>("nttlease", id, deadline.Token))?.Owner == null)
         {
             await Task.Delay(5, deadline.Token);
         }

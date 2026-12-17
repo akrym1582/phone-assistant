@@ -60,7 +60,7 @@ public sealed class RecordingWriter(
     public Capture Begin(CallRecord call, string segment, int seconds)
     {
         var capture = new Capture(call.Record);
-        capture.Completion = Persist(call.Id, call.Ntt?.Generation, segment, seconds, capture);
+        capture.Completion = Persist(call.Id, call.MediaGeneration, segment, seconds, capture);
         return capture;
     }
 
@@ -114,7 +114,7 @@ public sealed class RecordingWriter(
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 try
                 {
-                    await calls.Update(call, old => old.Ended is null && old.Ntt?.Generation == generation ? old with { Updated = heartbeat } : old, timeout.Token);
+                    await calls.Update(call, old => old.Ended is null && old.MediaGeneration == generation ? old with { Updated = heartbeat } : old, timeout.Token);
                 }
                 catch (Exception e)
                 {
@@ -153,7 +153,7 @@ public sealed class RecordingWriter(
 
                 await calls.Update(
                     call,
-                    old => old.Ntt?.Generation != generation || old.DurableBatches.GetValueOrDefault(segment, -1) >= batch ? old : old with
+                    old => old.MediaGeneration != generation || old.DurableBatches.GetValueOrDefault(segment, -1) >= batch ? old : old with
                     {
                         Transcripts = old.Ended is null ? Merge(old.Transcripts, transcriptions) : old.Transcripts,
                         DurableBatches = new(old.DurableBatches) { [segment] = batch },

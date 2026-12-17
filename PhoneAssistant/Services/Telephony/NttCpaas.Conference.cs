@@ -20,7 +20,7 @@ public sealed partial class NttCpaas
     /// <param name="lease">有効期限を持つ音声接続の予約。</param>
     /// <param name="hello">接続先が返したカスタムデータ。</param>
     /// <returns>署名と世代が一致すれば真。</returns>
-    internal bool Authenticate(NttLease lease, JsonElement hello) =>
+    internal bool Authenticate(MediaLease lease, JsonElement hello) =>
         Enabled && hello.Text("historyId") == lease.Id && hello.Text("attemptId") == lease.Attempt &&
         hello.Text("generation") == Generation(lease) && Equal(hello.Text("token"), Signature(lease));
 
@@ -29,7 +29,7 @@ public sealed partial class NttCpaas
     /// <param name="conference">初回のみ空。会議消失時に着信への再接続は行いません。</param>
     /// <param name="ct">処理の中断通知。</param>
     /// <returns>応答した会議と音声通話の ID。</returns>
-    internal async Task<NttLink> Connect(NttLease lease, string? conference, CancellationToken ct)
+    internal async Task<NttLink> Connect(MediaLease lease, string? conference, CancellationToken ct)
     {
         var path = conference == null ? $"calls/{Raw(lease.Id[2..])}/connect" : $"conferences/{Raw(conference)}/call";
         var result = await Request(
@@ -123,11 +123,11 @@ public sealed partial class NttCpaas
         }
     }
 
-    private static string Generation(NttLease lease) => lease.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    private static string Generation(MediaLease lease) => lease.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private static string Raw(string value) => IsHistoryId("NT" + value) ? value : throw new InvalidDataException();
 
-    private string Signature(NttLease lease) => Token(FormattableString.Invariant($"{lease.Id}:{lease.Generation}:{lease.Attempt}:{lease.TicketUntil}"));
+    private string Signature(MediaLease lease) => Token(FormattableString.Invariant($"{lease.Id}:{lease.Generation}:{lease.Attempt}:{lease.TicketUntil}"));
 
     private async Task<JsonElement> Request(HttpMethod method, string path, object? body, CancellationToken ct, bool read = true)
     {

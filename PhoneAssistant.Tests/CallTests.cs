@@ -384,12 +384,13 @@ public sealed partial class CallTests
         Assert.Contains("<Stream", await response.Content.ReadAsStringAsync());
         Assert.Equal("starting", (await calls.Get(Id, ct))!.Status);
 
-        using var twilio = await OpenMedia(app, app.Services.GetRequiredService<Telephony>().StreamToken(Id), ct);
+        using var twilio = await OpenMedia(app, MediaToken(await response.Content.ReadAsStringAsync(ct)), ct);
         var liveConnection = await StartAzureLive(app, ct);
-        var context = (await liveConnection.Receive("session.instructions.append", ct)).Text("instructions");
+        var context = liveConnection.Continuation;
         Assert.Contains(status, context);
         Assert.Contains("営業", context);
         Assert.Contains("見積もり", context);
+        await liveConnection.Receive("session.input_audio.append", ct);
         await EndMedia(twilio, liveConnection, ct);
     }
 
@@ -422,7 +423,7 @@ public sealed partial class CallTests
         Assert.Contains("<Say", twiml);
         Assert.Contains("<Connect>", twiml);
         Assert.Contains("wss://example.test/twilio/media", twiml);
-        var token = app.Services.GetRequiredService<Telephony>().StreamToken(Id);
+        var token = MediaToken(twiml);
         using var twilio = await OpenMedia(app, token, ct);
         var raw = Convert.ToBase64String(Enumerable.Repeat((byte)0xE8, 160).ToArray());
         for (var n = 0; n < 15; n++)
@@ -448,20 +449,23 @@ public sealed partial class CallTests
             first.Drop();
             last = await app.AzureLive.Connections.Reader.ReadAsync(ct);
             await last.Send(new { type = "session.started", session = new { audio = new { format = new { type = "audio/pcmu", rate = 8000 } } } }, ct);
-            var context = await last.Receive("session.instructions.append", ct);
-            Assert.Contains("再接続", context.Text("instructions"));
+            Assert.Contains("再接続", last.Continuation);
+            await last.Receive("session.input_audio.append", ct);
         }
 
         await twilio.Send(new { @event = "stop" }, ct);
         _ = await last.Receive("session.close", ct);
+        await last.Send(new { type = "session.output_transcript.delta", event_id = "late", delta = "承りました", start_ms = 120, end_ms = 230 }, ct);
         await last.Send(new { type = "session.closed", usage = new { input_seconds = 1 } }, ct);
         Assert.Null(await twilio.Receive(ct));
+        await EndTwilio(app);
         var calls = app.Services.GetRequiredService<Calls>();
         var record = (await calls.Get(Id, ct))!;
         Assert.NotNull(record.Ended);
         Assert.Equal(reconnect ? 2 : 1, record.AiSessions.Length);
         Assert.Equal(partial, record.Disconnects.Any(d => d.Connection == "live"));
-        Assert.Contains("見積もり", Assert.Single(record.Transcripts).Text);
+        Assert.Contains(record.Transcripts, t => t.Text.Contains("見積もり", StringComparison.Ordinal));
+        Assert.Contains(record.Transcripts, t => t.Text.Contains("承りました", StringComparison.Ordinal));
         Assert.Single(record.FinalUsage);
     }
 
@@ -591,7 +595,7 @@ public sealed partial class CallTests
         var calls = app.Services.GetRequiredService<Calls>();
         var settings = await app.Services.GetRequiredService<SettingsService>().Publish(Publication.Initial.Settings, "initial", ct);
         await calls.Start(Id, "+819012345678", settings, ct);
-        using var twilio = await OpenMedia(app, app.Services.GetRequiredService<Telephony>().StreamToken(Id), ct);
+        using var twilio = await OpenMedia(app, await InitialToken(app, ct), ct);
         var liveConnection = await StartAzureLive(app, ct);
         var speech = Convert.ToBase64String(new byte[160]);
         await liveConnection.Send(new { type = "session.output_audio.delta", delta = speech }, ct);
@@ -606,6 +610,7 @@ public sealed partial class CallTests
         Assert.Equal("clear", (await twilio.Receive(ct))!.Value.Text("event"));
         await twilio.Send(new { @event = "mark", mark = new { name = mark } }, ct);
         await EndMedia(twilio, liveConnection, ct);
+        await EndTwilio(app);
         await app.Services.GetRequiredService<RecordingRecovery>().Recover(Id, ct);
         var record = (await calls.Get(Id, ct))!;
         Assert.Contains(record.Ranges, range => range.Track == "assistant" && range.Kind == "cleared");
@@ -740,7 +745,7 @@ public sealed partial class CallTests
 
         var calls = app.Services.GetRequiredService<Calls>();
         await calls.Start(Id, "+819012345678", publication, ct);
-        using var twilio = await OpenMedia(app, app.Services.GetRequiredService<Telephony>().StreamToken(Id), ct);
+        using var twilio = await OpenMedia(app, await InitialToken(app, ct), ct);
         var liveConnection = await StartAzureLive(app, ct);
         await Delegate("list", "list_departments", """{"purpose":"見積もり"}""");
         await Delegate("transfer", "request_transfer", """{"departmentId":"sales","confirmed":true,"purpose":"見積もり"}""");
@@ -820,6 +825,7 @@ public sealed partial class CallTests
             return;
         }
 
+        await EndTwilio(app);
         await app.Services.GetRequiredService<RecordingRecovery>().Recover(Id, ct);
         var restored = Assert.Single((await calls.Get(Id, ct))!.Segments, item => item.Id == segment.Id);
         Assert.True(restored.Available);
@@ -1417,6 +1423,7 @@ public sealed partial class CallTests
             }));
             builder.ConfigureTestServices(services =>
             {
+                services.AddHttpClient("Twilio").ConfigurePrimaryHttpMessageHandler(() => new ParentLookup());
                 services.AddHttpClient("NttCpaas").ConfigurePrimaryHttpMessageHandler(() => Ntt);
                 services.RemoveAll<PhoneOptions>();
                 services.AddSingleton(new PhoneOptions

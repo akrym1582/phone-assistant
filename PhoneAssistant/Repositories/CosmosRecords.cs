@@ -15,6 +15,10 @@ public sealed class CosmosRecords(Container container) : IRecords
     private static readonly System.Diagnostics.Metrics.Counter<double> Charge = Metrics.CreateCounter<double>("ntt.lease.ru");
     private static readonly System.Diagnostics.Metrics.Counter<long> Conflicts = Metrics.CreateCounter<long>("ntt.lease.conflicts");
 
+    private static readonly System.Diagnostics.Metrics.Meter TwilioMetrics = new("PhoneAssistant.Twilio");
+    private static readonly System.Diagnostics.Metrics.Counter<double> TwilioCharge = TwilioMetrics.CreateCounter<double>("twilio.lease.ru");
+    private static readonly System.Diagnostics.Metrics.Counter<long> TwilioConflicts = TwilioMetrics.CreateCounter<long>("twilio.lease.conflicts");
+
     /// <inheritdoc/>
     public async Task<T?> Read<T>(string kind, string id, CancellationToken ct)
     {
@@ -138,12 +142,12 @@ public sealed class CosmosRecords(Container container) : IRecords
 
     private static void Measure(string kind, ResponseMessage response)
     {
-        if (kind == "nttlease")
+        if (kind is "nttlease" or "twiliolease")
         {
-            Charge.Add(response.Headers.RequestCharge);
+            (kind == "nttlease" ? Charge : TwilioCharge).Add(response.Headers.RequestCharge);
             if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed)
             {
-                Conflicts.Add(1);
+                (kind == "nttlease" ? Conflicts : TwilioConflicts).Add(1);
             }
         }
     }

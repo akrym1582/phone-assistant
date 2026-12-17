@@ -88,7 +88,7 @@ public sealed class Calls(IRecords records)
     /// <returns>転送予約の条件に使える現在の世代。失効時は空。</returns>
     internal async Task<string?> OwnedGeneration(string id, string attempt, CancellationToken ct)
     {
-        var lease = await records.Read<NttLease>("nttlease", id, ct);
+        var lease = await records.Read<MediaLease>(Telephony.IsCallId(id) ? "twiliolease" : "nttlease", id, ct);
         return lease is { Phase: "active" } && lease.Attempt == attempt && lease.Due > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
             ? lease.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
     }

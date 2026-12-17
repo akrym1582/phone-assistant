@@ -13,6 +13,6 @@ namespace PhoneAssistant.Models;
 /// <param name="Retries">同じ障害に対して実施した追加要求の回数。</param>
 /// <param name="Lost">復旧時間を測るための切断検出時刻。</param>
 /// <param name="TicketUntil">今回の音声接続を受け付ける期限。</param>
-internal sealed record NttLease(string Id, int Generation, string Attempt, string Phase, long Due,
+internal sealed record MediaLease(string Id, int Generation, string Attempt, string Phase, long Due,
     DateTimeOffset Deadline, DateTimeOffset Expires, string? Owner = null, string? Worker = null,
     int Retries = 0, DateTimeOffset? Lost = null, long TicketUntil = 0);

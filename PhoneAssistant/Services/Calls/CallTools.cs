@@ -22,7 +22,7 @@ public sealed class CallTools(Calls calls, Telephony telephony, ITwilioUpdates u
     /// <param name="publication">同じ通話を通して使用する公開版。</param>
     /// <param name="request">委任と関数呼び出しを特定できる要求。</param>
     /// <param name="ct">外部連携や記録更新を中止するためのトークン。</param>
-    /// <param name="attempt">NTT の音声接続を受理した試行。旧接続からの操作を拒否します。</param>
+    /// <param name="attempt">電話の音声接続を受理した試行。旧接続からの操作を拒否します。</param>
     /// <returns>委任側が応対を続けるための結果またはエラー情報。</returns>
     public async Task<object> Execute(string call, Publication publication, FunctionRequest request, CancellationToken ct, string? attempt = null)
     {
@@ -174,7 +174,7 @@ public sealed class CallTools(Calls calls, Telephony telephony, ITwilioUpdates u
 
         var reserved = await calls.Update(
             call,
-            old => old.Ended is not null || (generation != null && old.Ntt?.Generation != generation) || (conference && (old.Status != "answering" || old.Ntt == null || old.PublicationId != publication.Id)) || old.Transfers.Any(t =>
+            old => old.Ended is not null || (generation != null && (old.MediaGeneration != generation || old.Status != "answering")) || (conference && (old.Status != "answering" || old.Ntt == null || old.PublicationId != publication.Id)) || old.Transfers.Any(t =>
             (t.Delegation == request.Delegation && t.ToolCall == request.CallId) || t.Result is "dialing" or "uncertain" or "answered")
                 ? old : old with { Transfers = [.. old.Transfers, reservation], Status = "transferring" },
             ct);

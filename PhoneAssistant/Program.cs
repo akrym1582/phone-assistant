@@ -36,6 +36,7 @@ else if (!string.IsNullOrWhiteSpace(options.AzureOpenAIApiKey))
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<NttRecovery>();
+builder.Services.AddSingleton<TwilioRecovery>();
 builder.Services.AddSingleton(options);
 var identity = string.IsNullOrWhiteSpace(options.ManagedIdentityClientId)
     ? ManagedIdentityId.SystemAssigned
@@ -84,6 +85,7 @@ if (scenario is null)
     builder.Services.AddHostedService<OperatorTranscription>();
     builder.Services.AddHostedService<NttTransferWorker>();
     builder.Services.AddHostedService<NttRecoveryWorker>();
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<TwilioRecovery>());
     builder.Services.AddHostedService<CallReview>();
     builder.Services.AddHostedService<InsightsWorker>();
     builder.Services.AddHostedService<NotificationWorker>();

@@ -204,13 +204,17 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
     /// <summary>生存中の中継に手動の受話要求を結びつけます。</summary>
     /// <param name="call">通話識別子。</param>
     /// <param name="start">受話要求を予約します。中継終了時は空にします。</param>
-    internal void Register(string call, Func<Offer, bool>? start)
+    /// <param name="expected">登録を解除する場合は旧接続が新しい担当を解除しないように照合します。</param>
+    internal void Register(string call, Func<Offer, bool>? start, Func<Offer, bool>? expected = null)
     {
         lock (gate)
         {
             if (start is null)
             {
-                relays.Remove(call);
+                if (expected == null || relays.GetValueOrDefault(call) == expected)
+                {
+                    relays.Remove(call);
+                }
             }
             else
             {

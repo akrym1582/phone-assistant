@@ -123,6 +123,8 @@ hours-01,受付,電話受付は何時までですか,平日の17時までです�
 5. 下記の「配信用にビルドする」で生成した出力を App Service に配置し、管理画面にサインインして初期設定を公開します。
 6. Twilio の着信通知を `https://<ホスト名>/twilio/incoming` に、ステータス通知を `https://<ホスト名>/twilio/status` に設定します。どちらも POST を選びます。Twilio の署名は公開 URL を含むので、アプリ設定の `Phone__PublicOrigin` と同じオリジンを指定します。
 
+[Twilio の音声接続の自動復旧](docs/twilio-recovery.md) は既定で有効です。停止する場合は `Phone__TwilioRecoveryEnabled=false` を指定します。元の着信が継続し、Twilio から署名付きの復旧要求が届くことが再開の条件です。複数台では共有 Cosmos DB と Blob Storage を使用してください。
+
 Twilio の導入時は実番号から、初回案内、質問への回答、発話による再生の中断、転送先での応答、話中・無応答からの復帰を試します。切断後に部分録音と文字起こしが残ることも確認してください。自動テストには模擬接続を使います。実際の電話と Azure 上での確認はこの導入試験で行います。
 
 ## NTT CPaaS で受電する場合

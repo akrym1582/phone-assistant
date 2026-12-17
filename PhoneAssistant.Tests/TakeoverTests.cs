@@ -35,7 +35,7 @@ public sealed partial class CallTests
         var publication = await app.Services.GetRequiredService<SettingsService>().Publish(input, "initial", ct);
         var call = ntt ? "NTabc" : Id;
         await calls.Start(call, "+819000000000", publication, ct);
-        using var twilio = ntt ? null : await OpenMedia(app, app.Services.GetRequiredService<Telephony>().StreamToken(Id), ct);
+        using var twilio = ntt ? null : await OpenMedia(app, await InitialToken(app, ct), ct);
         using var media = ntt ? await OpenNttTestMedia(app, call, ct) : null;
         var liveConnection = await StartAzureLive(app, ct);
         await liveConnection.Receive("session.input_audio.append", ct);

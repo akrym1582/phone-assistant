@@ -10,7 +10,7 @@ public sealed partial class NttRecovery
     /// <param name="snapshot">期限検索で得た制御文書。</param>
     /// <param name="ct">監視の停止。</param>
     /// <returns>今回の照合結果が保存されるまでの処理。</returns>
-    internal async Task Process(NttLease snapshot, CancellationToken ct)
+    internal async Task Process(MediaLease snapshot, CancellationToken ct)
     {
         if (snapshot.Due > Tick)
         {
@@ -41,7 +41,7 @@ public sealed partial class NttRecovery
         room.GetProperty("participants").EnumerateArray().Where(p => p.Text("state") != "LEFT")
             .Select(p => p.Text("callId")).ToHashSet(StringComparer.Ordinal);
 
-    private async Task Reconcile(NttLease lease, CancellationToken ct)
+    private async Task Reconcile(MediaLease lease, CancellationToken ct)
     {
         var call = await calls.Get(lease.Id, ct);
         if (call == null)
@@ -250,7 +250,7 @@ public sealed partial class NttRecovery
         };
     }
 
-    private async Task ResolvePost(NttLease lease, CallRecord call, NttLink link, CancellationToken ct)
+    private async Task ResolvePost(MediaLease lease, CallRecord call, NttLink link, CancellationToken ct)
     {
         var room = await api.Conference(link, ct);
         var others = Members(room).Where(raw => raw != call.Id[2..]).ToArray();
@@ -303,7 +303,7 @@ public sealed partial class NttRecovery
         }
     }
 
-    private async Task Finish(CallRecord call, NttLease lease, CancellationToken ct)
+    private async Task Finish(CallRecord call, MediaLease lease, CancellationToken ct)
     {
         await calls.Update(
             call.Id,
@@ -323,7 +323,7 @@ public sealed partial class NttRecovery
         await Retire(lease, ct);
     }
 
-    private async Task Delay(NttLease lease, CancellationToken ct)
+    private async Task Delay(MediaLease lease, CancellationToken ct)
     {
         if (lease.Deadline <= Now && lease.Phase != "alert")
         {
@@ -334,7 +334,7 @@ public sealed partial class NttRecovery
         await Change(lease, lease with { Due = Tick + 1000, Worker = null }, ct);
     }
 
-    private async Task Alert(NttLease lease, CancellationToken ct)
+    private async Task Alert(MediaLease lease, CancellationToken ct)
     {
         if (await Change(lease, lease with { Phase = "alert", Due = Tick + 60000, Worker = null }, ct) != null)
         {
@@ -343,6 +343,6 @@ public sealed partial class NttRecovery
         }
     }
 
-    private Task<NttLease?> Retire(NttLease lease, CancellationToken ct) =>
+    private Task<MediaLease?> Retire(MediaLease lease, CancellationToken ct) =>
         Change(lease, lease with { Phase = "closed", Due = long.MaxValue, Owner = null, Worker = null }, ct);
 }

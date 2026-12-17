@@ -14,10 +14,11 @@ namespace PhoneAssistant.Controllers;
 /// <param name="recordings">着信ごとに音声の保存期限を登録するサービス。</param>
 /// <param name="relay">署名を確認した音声接続を AzureLive へつなぐ中継。</param>
 /// <param name="tools">署名付きの転送結果を履歴に反映するサービス。</param>
+/// <param name="recovery">同一通話への接続発行と復旧通知の照合。</param>
 [Route("twilio")]
 [ApiExplorerSettings(IgnoreApi = true)]
 public sealed class TwilioController(Telephony telephony, SettingsService settings, Calls calls,
-    RecordingWriter recordings, CallRelay relay, CallTools tools) : ControllerBase
+    RecordingWriter recordings, CallRelay relay, CallTools tools, TwilioRecovery recovery) : ControllerBase
 {
     /// <summary>
     /// 受電番号への着信か検証し、応答で使う設定を決めます。営業時間内に必要な公開版があれば AI へつなぎ、受付できない場合は案内を流して終了します。
@@ -74,7 +75,29 @@ public sealed class TwilioController(Telephony telephony, SettingsService settin
             notice += "担当者におつなぎした場合、その会話も録音します。";
         }
 
-        return Xml(telephony.Stream(id, notice));
+        return Xml(await recovery.Open(id, notice, null, ct));
+    }
+
+    /// <summary>直前の Stream の後に Twilio が実行した署名付き通知だけを受け付けます。</summary>
+    /// <param name="attempt">同じ着信で前の通知を再利用させないための識別子。</param>
+    /// <param name="ct">受信処理の中止。</param>
+    /// <returns>継続中の親通話に対する TwiML。</returns>
+    [HttpPost("recover")]
+    public async Task<IActionResult> Recover([FromQuery] string attempt, CancellationToken ct)
+    {
+        var form = await Verified(ct);
+        if (form == null || form.GetValueOrDefault("CallSid") is not { } id || !Telephony.IsCallId(id) ||
+            !telephony.Accepts(form["AccountSid"], form.GetValueOrDefault("To", string.Empty)))
+        {
+            return Unauthorized();
+        }
+
+        if (form.GetValueOrDefault("CallStatus") != "in-progress" || await calls.Get(id, ct) == null)
+        {
+            return Xml(new VoiceResponse());
+        }
+
+        return Xml(await recovery.Redirect(id, attempt, ct));
     }
 
     /// <summary>
@@ -111,16 +134,16 @@ public sealed class TwilioController(Telephony telephony, SettingsService settin
         }
 
         var call = await calls.Get(id, ct);
-        if (call is null || !call.Transfers.Any(t => t.Id == attempt))
+        if (call is null || call.Transfers.LastOrDefault()?.Id != attempt)
         {
             return NotFound();
         }
 
         var result = form.GetValueOrDefault("DialCallStatus", "failed");
         var updated = await tools.Complete(id, attempt, result, ct);
-        if (updated.Ended is null && updated.Status == "starting" && result is "busy" or "no-answer" or "failed" or "canceled")
+        if (updated.Ended is null && updated.Status == "starting" && updated.Transfers.LastOrDefault()?.Answered == null && result is "busy" or "no-answer" or "failed" or "canceled")
         {
-            return Xml(telephony.Stream(id, "転送先につながらなかったため、AI応答に戻ります。"));
+            return Xml(await recovery.Open(id, "転送先につながらなかったため、AI応答に戻ります。", attempt, ct));
         }
 
         var response = new VoiceResponse();
@@ -169,7 +192,7 @@ public sealed class TwilioController(Telephony telephony, SettingsService settin
         if (form.GetValueOrDefault("CallStatus") is "completed" or "busy" or "failed" or "no-answer" or "canceled" &&
             await calls.Get(id, ct) is not null)
         {
-            await calls.Update(
+            var ended = await calls.Update(
                 id,
                 old => old.Ended is null ? old with
                 {
@@ -177,6 +200,7 @@ public sealed class TwilioController(Telephony telephony, SettingsService settin
                     Status = old.Status is "transferring" or "human_connected" ? "transfer_ended" : "completed",
                 } : old,
                 ct);
+            await recovery.Close(ended, ct);
         }
 
         return NoContent();
