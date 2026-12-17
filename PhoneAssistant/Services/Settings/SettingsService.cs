@@ -14,7 +14,7 @@ namespace PhoneAssistant.Services;
 /// 電話応対に使う設定の検証、公開、読み取りを担当します。公開に失敗した場合も、既存の着信と次の着信が参照する版を保ちます。
 /// </summary>
 /// <param name="records">公開版と現在版への参照を保持するストア。</param>
-/// <param name="publisher">挨拶や応対方針に対応する Foundry の版を作るサービス。</param>
+/// <param name="publisher">挨拶や応対方針に対応する 応対設定の版を作るサービス。</param>
 public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
 {
     /// <summary>
@@ -136,7 +136,7 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
             ?? throw new InvalidOperationException("The call's published settings could not be loaded.");
 
     /// <summary>
-    /// 設定を検証し、必要な Foundry の版を作成してから管理画面の公開版を更新します。編集中に別の公開が完了した場合は編集をやり直せます。
+    /// 設定を検証し、必要な 応対設定の版を作成してから管理画面の公開版を更新します。編集中に別の公開が完了した場合は編集をやり直せます。
     /// </summary>
     /// <param name="settings">今回公開する設定一式。</param>
     /// <param name="expected">編集を始めた時点の公開版の識別子。</param>

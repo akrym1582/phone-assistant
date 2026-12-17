@@ -8,10 +8,16 @@ namespace PhoneAssistant.Services;
 
 /// <summary>対話端末のテスト専用に、音声データを除いて発話と関数の実行経過を表示します。</summary>
 /// <param name="writer">会話を表示する端末。終了時にも出力先は閉じません。</param>
-internal sealed class ConversationTrace(TextWriter writer) : IDisposable
+/// <param name="session">自動テスト時にだけ模擬操作を記録します。</param>
+internal sealed class ConversationTrace(TextWriter writer, ScenarioSession? session = null) : IDisposable
 {
     private static readonly JsonSerializerOptions Display = new(DataJson.Options) { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private string? speaker;
+
+    private string? listed;
+
+    /// <summary>Gets or sets test destinations. 転送を許可した台本でのみ参照します。</summary>
+    internal Department[] Departments { get; set; } = [];
 
     /// <inheritdoc/>
     public void Dispose() => EndLine();
@@ -102,6 +108,7 @@ internal sealed class ConversationTrace(TextWriter writer) : IDisposable
     /// <returns>モデルに返す関数結果の JSON。</returns>
     internal string Execute(FunctionRequest request, Knowledge[] knowledge)
     {
+        session?.Result.Functions.Add(request.Name);
         var label = $"関数 {request.Name} (call_id={request.CallId}, delegation_id={request.Delegation})";
         var start = Stopwatch.GetTimestamp();
         try
@@ -110,6 +117,11 @@ internal sealed class ConversationTrace(TextWriter writer) : IDisposable
             Log($"{label} 開始 引数={JsonSerializer.Serialize(args.RootElement, Display)}");
             object result = request.Name switch
             {
+                "list_departments" when Departments.Length > 0 => ListDepartments(request.Delegation),
+                "request_transfer" when listed != null && listed != request.Delegation && !string.IsNullOrWhiteSpace(args.RootElement.Text("purpose")) &&
+                    Departments.Any(d => d.Id == args.RootElement.Text("departmentId")) &&
+                    args.RootElement.TryGetProperty("confirmed", out var value) && value.ValueKind == JsonValueKind.True =>
+                    new { transferred = session!.Result.Transferred = true },
                 "search_knowledge" => new { candidates = SettingsService.Search(knowledge, args.RootElement.Text("query")) },
                 "record_knowledge_use" => new { recorded = Array.Empty<string>() },
                 _ => new { error = "テスト中は転送できません。" },
@@ -126,6 +138,12 @@ internal sealed class ConversationTrace(TextWriter writer) : IDisposable
     }
 
     private static string Clean(string value) => new(value.Select(c => char.IsControl(c) ? ' ' : c).ToArray());
+
+    private object ListDepartments(string delegation)
+    {
+        listed = delegation;
+        return new { departments = Departments.Select(d => new { d.Id, d.Name, d.Description, d.Examples }) };
+    }
 
     private void EndLine()
     {

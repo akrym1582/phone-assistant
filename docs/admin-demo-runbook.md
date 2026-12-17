@@ -12,13 +12,16 @@ npm run build --prefix PhoneAssistant/ClientApp
 npm ci --prefix tools/admin-demo
 PHONE_DEMO_BROWSER=/usr/bin/chromium PHONE_DEMO_SCREENSHOTS=docs/images/admin \
   node tools/admin-demo/capture-reception.mjs
+PHONE_DEMO_BROWSER=/usr/bin/chromium PHONE_DEMO_SCREENSHOTS=docs/images/admin node tools/admin-demo/capture-live.mjs
 ```
 
-Playwright がビルド済みの管理画面を 1440 × 900 で開き、`dashboard.png`、`summary-list.png`、`ai-summary.png`、`knowledge-draft.png`、`audit.png`、`reception.png` を上書きします。出力先の指定を省くと `.artifacts/admin-demo` に保存します。API 応答はスクリプト内の固定データです。外部サービスへの接続、設定の公開、AI 分析、メール送信は行いません。
+capture-live.mjs は架空の4通話とイベント接続を再現し、live-insights.png と live-insights-mobile.png を保存します。
+
+capture-reception.mjs では Playwright がビルド済みの管理画面を 1440 × 900 で開き、`dashboard.png`、`summary-list.png`、`ai-summary.png`、`knowledge-draft.png`、`audit.png`、`reception.png` を上書きします。出力先の指定を省くと `.artifacts/admin-demo` に保存します。API 応答はスクリプト内の固定データです。外部サービスへの接続、設定の公開、AI 分析、メール送信は行いません。
 
 ## 模擬ホストを使う画面
 
-撮影用の ASP.NET Core ホストが本体の管理 API、Cosmos・Blob のアダプター、録音復元処理を使います。撮影ごとに架空の部署、進行中の通話、通話履歴、欠落のある録音を投入します。Twilio はローカルの署名付きコールバックを使います。Foundry の設定公開は代替実装を使い、文字起こしはサンプルを投入します。受電画面の撮影では、ブラウザーのテスト機能で SignalR 通知と音声 WebSocket を差し替え、模擬着信から終話までの UI を確認します。通話中の画像では、音声機器の選択欄、再生音声の波形、話者ごとの確定字幕と認識途中の字幕を表示します。撮影用ホストはループバックに限定され、編集権限のある架空の利用者を使います。
+撮影用の ASP.NET Core ホストが本体の管理 API、Cosmos・Blob のアダプター、録音復元処理を使います。撮影ごとに架空の部署、進行中の通話、通話履歴、欠落のある録音を投入します。Twilio はローカルの署名付きコールバックを使います。Azure OpenAI Live の設定公開は代替実装を使い、文字起こしはサンプルを投入します。受電画面の撮影では、ブラウザーのテスト機能で SignalR 通知と音声 WebSocket を差し替え、模擬着信から終話までの UI を確認します。通話中の画像では、音声機器の選択欄、再生音声の波形、話者ごとの確定字幕と認識途中の字幕を表示します。撮影用ホストはループバックに限定され、編集権限のある架空の利用者を使います。
 
 ## 用意するもの
 
@@ -64,4 +67,4 @@ Cosmos を使わずに画面や録音を検証する場合は、通話履歴と�
 bash tools/admin-demo/run.sh --disk
 ```
 
-既定の撮影用ホストは `127.0.0.1:17621`、Azurite は `127.0.0.1:19000` を使います。ポートが使用中の場合は `PHONE_DEMO_APP_PORT` と `PHONE_DEMO_BLOB_PORT` で変更できます。Cosmos のポートは Docker がローカルで割り当てます。実際の Entra ID、実番号、Foundry の音声生成は導入環境での確認項目です。
+既定の撮影用ホストは `127.0.0.1:17621`、Azurite は `127.0.0.1:19000` を使います。ポートが使用中の場合は `PHONE_DEMO_APP_PORT` と `PHONE_DEMO_BLOB_PORT` で変更できます。Cosmos のポートは Docker がローカルで割り当てます。実際の Entra ID、実番号、Azure OpenAI Live の音声生成は導入環境での確認項目です。

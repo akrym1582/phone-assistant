@@ -1,5 +1,21 @@
+import { Fragment } from "react";
+import { Center, useCenter, ActivitySummary } from "./center";
+import { Cases, Customers, CallerInfo, CaseSummary } from "./cases";
+import { Insights, LiveInsights } from "./insights";
+import { Bell, Notifications } from "./notifications";
+import { Takeover } from "./takeover";
+import {
+  ListChecks,
+  Contact,
+  BellRing,
+  MessagesSquare,
+  Gauge,
+  TriangleAlert,
+  SlidersHorizontal,
+} from "lucide-react";
 import { Audit } from "./audit";
 import { KnowledgeSource, type DraftSource } from "./knowledge-source";
+import { CallSignals, LiveAnalysis, liveRisk } from "./live-analysis";
 import { useLiveCalls } from "./use-live-calls";
 import { Dashboard } from "./dashboard";
 import { Reception } from "./reception";
@@ -49,14 +65,27 @@ const routes = [
   { id: "live", name: "ライブ監視", icon: Radio },
   { id: "history", name: "受電履歴", icon: History },
   { id: "operator", name: "受電", icon: Phone },
+  { id: "cases", name: "対応案件", icon: ListChecks },
+  { id: "customers", name: "顧客管理", icon: Contact },
+  { id: "notifications", name: "通知一覧", icon: BellRing },
+  { id: "knowledge", name: "ナレッジ", icon: BookOpen },
+  { id: "faq", name: "FAQ 不足分析", icon: MessagesSquare },
+  { id: "quality", name: "応対品質分析", icon: Gauge },
+  { id: "risk", name: "リスク分析", icon: TriangleAlert },
   { id: "departments", name: "部署", icon: Building2 },
   { id: "people", name: "個人別設定", icon: Users },
-  { id: "knowledge", name: "ナレッジ", icon: BookOpen },
+  { id: "center", name: "業務機能設定", icon: SlidersHorizontal },
   { id: "audit", name: "操作監査ログ", icon: ShieldCheck },
   { id: "settings", name: "設定", icon: Settings2 },
 ] as const;
 type Route = (typeof routes)[number]["id"];
 
+const headings: Partial<Record<Route, string>> = {
+  live: "電話対応",
+  cases: "業務管理",
+  knowledge: "AI・品質管理",
+  departments: "管理",
+};
 const localDate = (value?: string | null) =>
   value
     ? new Intl.DateTimeFormat("ja-JP", {
@@ -71,6 +100,11 @@ const statuses: Record<string, string> = {
   web_connected: "担当者と通話中",
   human_connected: "部署と通話中",
   answered: "応答あり",
+  ntt_connecting: "AI 接続中",
+  twilio_recovering: "音声接続を復旧中",
+  twilio_alert: "音声接続の確認が必要",
+  ntt_recovering: "音声接続を復旧中",
+  ntt_alert: "音声接続の確認が必要",
   transferred: "転送完了",
   transfer_ended: "転送先との通話終了",
   completed: "完了",
@@ -82,6 +116,7 @@ const statuses: Record<string, string> = {
   dialing: "呼び出し中",
   uncertain: "接続結果確認中",
   busy: "話中",
+  rejected: "応答拒否",
   "no-answer": "無応答",
   failed: "接続失敗",
   canceled: "キャンセル",
@@ -117,6 +152,10 @@ export function App() {
     return () => window.removeEventListener("hashchange", update);
   }, []);
 
+  const { data: center } = useCenter(
+    !!identity.data &&
+      (identity.data.canEdit || !["audit", "center"].includes(route)),
+  );
   if (!identity.data) {
     return (
       <main className="login">
@@ -159,16 +198,24 @@ export function App() {
         </div>
         <nav aria-label="管理メニュー">
           {routes
-            .filter((item) => item.id !== "audit" || identity.data?.canEdit)
+            .filter(
+              (item) =>
+                !["audit", "center"].includes(item.id) ||
+                identity.data?.canEdit,
+            )
             .map(({ id, name, icon: Icon }) => (
-              <a
-                key={id}
-                href={"#" + id}
-                aria-current={id === route ? "page" : undefined}
-              >
-                <Icon size={19} />
-                {name}
-              </a>
+              <Fragment key={id}>
+                {headings[id] && (
+                  <span className="group-label">{headings[id]}</span>
+                )}
+                <a
+                  href={"#" + id}
+                  aria-current={id === route ? "page" : undefined}
+                >
+                  <Icon size={19} />
+                  {name}
+                </a>
+              </Fragment>
             ))}
         </nav>
         <div className="account">
@@ -192,12 +239,47 @@ export function App() {
             <selected.icon size={24} />
           </div>
           <h1>{selected.name}</h1>
+          {center?.features.includes("notifications") && <Bell />}
         </header>
-        {route === "dashboard" && (
-          <Dashboard
-            load={() => api.api.dashboard.$get()}
-            loadLive={() => api.api.live.$get()}
+        {route === "center" &&
+          (identity.data.canEdit ? (
+            <Center />
+          ) : (
+            <p role="alert">編集権限が必要です。</p>
+          ))}
+        {route === "cases" && <Cases />}
+        {route === "customers" && <Customers />}
+        {route === "notifications" && <Notifications />}
+        {["faq", "quality", "risk"].includes(route) && (
+          <Insights
+            key={route}
+            page={route}
+            create={
+              identity.data.canEdit
+                ? (draft) => {
+                    setSource(draft);
+                    location.hash = "knowledge";
+                  }
+                : undefined
+            }
           />
+        )}
+        {route === "dashboard" && (
+          <div className="stack">
+            {center?.features.includes("cases") && <CaseSummary />}
+            {center?.features.some((f) =>
+              ["repeat", "fallback"].includes(f),
+            ) && (
+              <ActivitySummary repeat={center.features.includes("repeat")} />
+            )}
+            {center?.features.some((f) =>
+              ["risk", "quality", "emotion", "faq", "languages"].includes(f),
+            ) && <Insights page="summary" />}
+            <Dashboard
+              load={() => api.api.dashboard.$get()}
+              loadLive={() => api.api.live.$get()}
+            />
+          </div>
         )}
         {route === "live" && <Live />}
         {route === "history" && (
@@ -280,6 +362,7 @@ function Status({ value }: { value: string }) {
 }
 
 function Live() {
+  const { data: center } = useCenter();
   const { data, error, connection } = useLiveCalls(() => api.api.live.$get());
   const [selected, setSelected] = useState<string>();
   const [now, setNow] = useState(Date.now);
@@ -288,6 +371,19 @@ function Live() {
     return () => clearInterval(clock);
   }, []);
 
+  const features = center?.features ?? [];
+  const enabled = features.some((f) =>
+    ["risk", "emotion", "assist", "languages"].includes(f),
+  );
+  const analysis = useSWR(
+    enabled && data?.length ? "/api/insights/live" : null,
+    () => api.api.insights.live.$get(),
+    { refreshInterval: 5000 },
+  );
+  const rows = new Map(analysis.data?.map((row) => [row.id, row]));
+  const high = features.includes("risk")
+    ? data?.filter((call) => liveRisk(call, rows.get(call.id)) === "高").length
+    : 0;
   const current = data?.find((call) => call.id === selected) ?? data?.[0];
   const elapsed = current
     ? Math.max(0, Math.floor((now - Date.parse(current.started)) / 1000))
@@ -327,7 +423,14 @@ function Live() {
       <div className="panel section">
         <div className="section-head">
           <h2>進行中の通話</h2>
-          <span className="subtle">{data?.length ?? 0} 件</span>
+          <span className="inline">
+            {!!high && (
+              <span className="risk" data-risk="高">
+                高リスク {high}件
+              </span>
+            )}
+            <span className="subtle">{data?.length ?? 0} 件</span>
+          </span>
         </div>
         {error ? (
           <p role="alert" className="message">
@@ -344,10 +447,20 @@ function Live() {
                 <button
                   key={call.id}
                   className={current?.id === call.id ? "active-call" : ""}
+                  aria-pressed={current?.id === call.id}
                   onClick={() => setSelected(call.id)}
                 >
-                  <strong>{call.from}</strong>
-                  <Status value={call.status ?? "starting"} />
+                  <span className="call-line">
+                    <strong>{call.from}</strong>
+                    <Status value={call.status ?? "starting"} />
+                  </span>
+                  {enabled && (
+                    <CallSignals
+                      call={call}
+                      row={rows.get(call.id)}
+                      features={features}
+                    />
+                  )}
                 </button>
               ))}
             </div>
@@ -360,6 +473,28 @@ function Live() {
                     {duration}
                   </span>
                 </div>
+                {current.id && !current.id.startsWith("console-") && (
+                  <>
+                    {center?.features.includes("takeover") && (
+                      <Takeover id={current.id} />
+                    )}
+                    {center?.features.some((f) =>
+                      ["customers", "repeat", "cases"].includes(f),
+                    ) && <CallerInfo id={current.id} />}
+                  </>
+                )}
+                {enabled && (
+                  <LiveAnalysis
+                    call={current}
+                    row={rows.get(current.id)}
+                    failed={!!analysis.error}
+                    features={features}
+                  />
+                )}
+                <h4 className="live-transcript-title">
+                  <AudioLines size={16} />
+                  文字起こし
+                </h4>
                 <Transcripts items={current.transcripts ?? []} />
                 <Transfers items={current.transfers ?? []} />
               </div>
@@ -400,8 +535,12 @@ function Risk({
   );
 }
 function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
+  const { data: center } = useCenter();
   const [id, setId] = useState<string | undefined>(
-    () => /^#history\/(CA[a-f0-9]{32})$/i.exec(location.hash)?.[1],
+    () =>
+      /^#history\/(CA[a-f0-9]{32}|NT[a-zA-Z0-9_-]{1,128})$/i.exec(
+        location.hash,
+      )?.[1],
   );
   const [offset, setOffset] = useState(0);
   const [filters, setFilters] = useState({
@@ -615,6 +754,20 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                 <Transcripts items={call.transcripts ?? []} />
               </div>
             </section>
+            {center?.features.some((f) =>
+              ["customers", "repeat", "cases"].includes(f),
+            ) && <CallerInfo id={id} />}
+            {center?.features.some((f) =>
+              [
+                "risk",
+                "quality",
+                "emotion",
+                "faq",
+                "languages",
+                "promises",
+                "callback",
+              ].includes(f),
+            ) && <LiveInsights id={id} canEdit={!!create} />}
             {create && <KnowledgeSource call={call} create={create} />}
             <Transfers items={call.transfers ?? []} />
           </>
@@ -832,6 +985,13 @@ function Transfers({ items }: { items: NonNullable<CallRecord["transfers"]> }) {
           <li key={item.id}>
             {item.name} {item.number} <Status value={item.result} />{" "}
             {localDate(item.ended ?? item.started)}
+            {item.ntt?.resumed && <p>AI 復帰 {localDate(item.ntt.resumed)}</p>}
+            {(item.ntt?.phase === "alert" ||
+              Number(item.ntt?.failures ?? 0) >= 6) && (
+              <p role="alert">
+                回線の状態を確認できません。契約先の通話状況を確認してください。
+              </p>
+            )}
             <p>{item.purpose}</p>
           </li>
         ))}
@@ -969,7 +1129,7 @@ function Editor({
           <strong>公開版</strong>{" "}
           <span className="subtle">
             {version === "initial" ? "初期設定" : version.slice(0, 8)}
-            {agent && " Foundry " + agent}
+            {agent && " Live " + agent}
           </span>
         </div>
         {editable && (

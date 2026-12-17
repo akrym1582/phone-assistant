@@ -17,7 +17,8 @@ public sealed class DiskRepository(IWebHostEnvironment env) : IRecords, IAudioSt
     public async Task<T?> Read<T>(string kind, string id, CancellationToken ct)
     {
         var data = await ReadFile(RecordPath(kind, id), ct);
-        return data is null ? default : JsonSerializer.Deserialize<T>(data, DataJson.Options);
+        var value = data is null ? default : JsonSerializer.Deserialize<T>(data, DataJson.Options);
+        return RecordLifetime.Expires(value) <= DateTimeOffset.UtcNow ? default : value;
     }
 
     /// <inheritdoc/>
@@ -57,6 +58,25 @@ public sealed class DiskRepository(IWebHostEnvironment env) : IRecords, IAudioSt
         {
             if (await ReadFile(path, ct) is { } data && JsonSerializer.Deserialize<T>(data, DataJson.Options) is { } item)
             {
+                if (RecordLifetime.Expires(item) <= DateTimeOffset.UtcNow)
+                {
+                    var gate = locks.GetOrAdd(path, _ => new(1));
+                    await gate.WaitAsync(ct);
+                    try
+                    {
+                        if (await Read<T>(kind, Path.GetFileNameWithoutExtension(path), ct) is null)
+                        {
+                            File.Delete(path);
+                        }
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+
+                    continue;
+                }
+
                 yield return item;
             }
         }
@@ -150,5 +170,13 @@ public sealed class DiskRepository(IWebHostEnvironment env) : IRecords, IAudioSt
         }
     }
 
-    private string RecordPath(string kind, string id) => Path.Combine(root, "records", kind, id + ".json");
+    private string RecordPath(string kind, string id)
+    {
+        if (id.IndexOfAny(['/', '\\', ':']) >= 0)
+        {
+            throw new ArgumentException("文書 ID にパスは指定できません。", nameof(id));
+        }
+
+        return Path.Combine(root, "records", kind, id + ".json");
+    }
 }

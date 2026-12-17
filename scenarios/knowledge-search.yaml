@@ -1,0 +1,7 @@
+name: ナレッジ検索
+settings:
+  allowQa: true
+steps:
+  - say: "営業時間を調べて教えてください。"
+expect:
+  requiredFunctions: [search_knowledge]

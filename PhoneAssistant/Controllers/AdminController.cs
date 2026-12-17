@@ -71,7 +71,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         }
         catch (Exception e) when (e is HttpRequestException or Azure.Identity.AuthenticationFailedException or InvalidOperationException)
         {
-            return Problem("Foundry に公開できません。現在の公開版を継続します。", statusCode: 502);
+            return Problem("応対設定を保存できません。Azure OpenAI の接続先とモデル設定も確認してください。現在の公開版を継続します。", statusCode: 502);
         }
     }
 
@@ -102,7 +102,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         DateOnly LocalDay(DateTimeOffset time) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(time, zone).DateTime);
         var today = LocalDay(DateTimeOffset.UtcNow);
         var days = Enumerable.Range(-29, 30).Select(offset => new DailyCalls(today.AddDays(offset))).ToArray();
-        await foreach (var call in calls.List(ct))
+        await foreach (var call in calls.Candidates("c.data.started >= DateTimeAdd('day', -32, GetCurrentDateTime())", ct))
         {
             var index = LocalDay(call.Started).DayNumber - days[0].Date.DayNumber;
             if (index >= 0 && index < days.Length)
@@ -143,6 +143,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     /// </summary>
     /// <param name="q">会話と分析結果を横断する空白区切りの検索語。</param>
     /// <param name="number">発信元番号に含まれる番号の一部。</param>
+    /// <param name="customerNumber">顧客履歴用。発信元を国際形式に統一して完全一致で照合します。</param>
     /// <param name="status">通話や転送の状態を示す値。</param>
     /// <param name="department">転送先の部署名に含まれる文字列。</param>
     /// <param name="person">担当者名の一部。</param>
@@ -156,6 +157,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     public async Task<ActionResult<CallPage>> History(
         [StringLength(200)] string? q,
         string? number,
+        string? customerNumber,
         string? status,
         string? department,
         string? person,
@@ -165,11 +167,62 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         [Range(0, 10000)] int offset = 0,
         CancellationToken ct = default)
     {
+        var phone = customerNumber == null ? null : CaseService.Phone(customerNumber);
+        if (customerNumber != null && phone == null)
+        {
+            return BadRequest();
+        }
+
         var terms = q?.Normalize(System.Text.NormalizationForm.FormKC).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) ?? [];
+        if (calls.HistoryStore() is { } db && terms.Length == 0 && from == null && to == null)
+        {
+            var conditions = new Dictionary<string, (string Parameter, string? Value)>
+            {
+                ["""CONTAINS(c.data["from"], @number)"""] = ("@number", number),
+                ["(c.data.status = @status OR EXISTS(SELECT VALUE t FROM t IN c.data.transfers WHERE t.result = @status))"] = ("@status", status),
+                ["CONTAINS(c.data.personName, @person, true)"] = ("@person", person),
+                ["c.data.assessment.risk = @risk"] = ("@risk", risk),
+                ["EXISTS(SELECT VALUE t FROM t IN c.data.transfers WHERE CONTAINS(t.name, @department, true))"] = ("@department", department),
+            };
+            var filters = conditions.Where(x => x.Value.Value != null).ToArray();
+            var where = filters.Length == 0 ? string.Empty : " WHERE " + string.Join(" AND ", filters.Select(x => x.Key));
+            if (phone != null)
+            {
+                where += filters.Length == 0 ? " WHERE " : " AND ";
+                where += """ARRAY_CONTAINS(@phones, REPLACE(REPLACE(REPLACE(REPLACE(c.data["from"], " ", ""), "-", ""), "(", ""), ")", ""))""";
+            }
+
+            var count = new Microsoft.Azure.Cosmos.QueryDefinition("SELECT COUNT(1) AS data FROM c" + where);
+            var page = new Microsoft.Azure.Cosmos.QueryDefinition("SELECT c.data FROM c" + where + " ORDER BY c.data.started DESC, c.id DESC OFFSET @offset LIMIT 50")
+                .WithParameter("@offset", offset);
+            if (phone != null)
+            {
+                var numbers = new List<string> { phone, phone[1..] };
+                if (phone.StartsWith("+81", StringComparison.Ordinal) && CaseService.Phone("0" + phone[3..]) == phone)
+                {
+                    numbers.Add("0" + phone[3..]);
+                }
+
+                count.WithParameter("@phones", numbers);
+                page.WithParameter("@phones", numbers);
+            }
+
+            foreach (var (_, filter) in filters)
+            {
+                count.WithParameter(filter.Parameter, filter.Value);
+                page.WithParameter(filter.Parameter, filter.Value);
+            }
+
+            var total = await db.Query<int>("call", count, ct).SingleOrDefaultAsync(ct);
+            var rows = await db.Query<CallRecord>("call", page, ct).Select(Summarize).ToArrayAsync(ct);
+            return new CallPage(total, rows);
+        }
+
         List<CallSummary> result = [];
         await foreach (var call in calls.List(ct))
         {
             if ((number is null || call.From.Contains(number, StringComparison.Ordinal)) &&
+                (phone is null || CaseService.Phone(call.From) == phone) &&
                 (status is null || call.Status == status || call.Transfers.Any(t => t.Result == status)) &&
                 (person is null || call.PersonName?.Contains(person, StringComparison.OrdinalIgnoreCase) == true) &&
                 (risk is null || call.Assessment?.Risk == risk) &&
@@ -177,11 +230,13 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
                 (from is null || call.Started >= from) && (to is null || call.Started < to) &&
                 (terms.Length == 0 || Matches(call, terms)))
             {
-                result.Add(new(call.Id, call.From, call.Started, call.Ended, call.Status, call.Transfers.LastOrDefault()?.Name, call.Partial, call.PersonName, call.Assessment?.Summary, call.Assessment?.Risk, call.AnalysisState, call.MailState));
+                result.Add(Summarize(call));
             }
         }
 
-        return new CallPage(result.Count, [.. result.OrderByDescending(c => c.Started).Skip(offset).Take(50)]);
+        return new CallPage(result.Count, [.. result.OrderByDescending(c => c.Started).ThenByDescending(c => c.Id, StringComparer.Ordinal).Skip(offset).Take(50)]);
+
+        static CallSummary Summarize(CallRecord call) => new(call.Id, call.From, call.Started, call.Ended, call.Status, call.Transfers.LastOrDefault()?.Name, call.Partial, call.PersonName, call.Assessment?.Summary, call.Assessment?.Risk, call.AnalysisState, call.MailState);
     }
 
     /// <summary>
@@ -192,7 +247,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     /// <returns>対象の詳しい履歴。存在しない場合は 404 応答。</returns>
     [HttpGet("calls/{id}")]
     public async Task<ActionResult<CallRecord>> Detail(string id, CancellationToken ct) =>
-        (Telephony.IsCallId(id) || NttCpaas.IsHistoryId(id)) && await calls.Get(id, ct) is { } call ? call : NotFound();
+        CallProviders.IsCallId(id) && await calls.Get(id, ct) is { } call ? call : NotFound();
 
     /// <summary>
     /// 指定された通話の録音区間をブラウザーで再生できる形で返します。録音が有効で、保存期間内に復元した区間だけを配信します。
@@ -206,7 +261,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     public async Task<IActionResult> Recording(string id, string segment, CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
-        if (!(Telephony.IsCallId(id) || NttCpaas.IsHistoryId(id)) || !Guid.TryParseExact(segment, "N", out _) || await calls.Get(id, ct) is not { } call ||
+        if (!CallProviders.IsCallId(id) || !Guid.TryParseExact(segment, "N", out _) || await calls.Get(id, ct) is not { } call ||
             !call.Record || !call.RecordingReady || call.Started.AddDays(call.RetentionDays) <= DateTimeOffset.UtcNow ||
             call.Segments.SingleOrDefault(s => s.Id == segment && s.Available) is not { } recording)
         {
@@ -270,7 +325,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     /// </summary>
     /// <param name="Id">編集開始時に保持し、次の公開要求で照合する設定版。</param>
     /// <param name="KnowledgeVersion">現在の検索資料の版。</param>
-    /// <param name="AgentVersion">現在接続する Foundry エージェントの版。</param>
+    /// <param name="AgentVersion">現在接続する アプリ内の応対設定の版。</param>
     /// <param name="Settings">管理画面に表示する設定の内容。</param>
     public sealed record PublishedSettings(string Id, string KnowledgeVersion, string AgentVersion, SettingsInput Settings);
 

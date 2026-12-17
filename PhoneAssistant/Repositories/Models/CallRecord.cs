@@ -12,6 +12,16 @@ namespace PhoneAssistant.Models;
 /// <param name="KnowledgeVersion">この通話で検索対象としたナレッジの版。</param>
 public sealed record CallRecord(string Id, string From, DateTimeOffset Started, string PublicationId, string KnowledgeVersion)
 {
+    /// <summary>Gets the Twilio connection ticket. 同じ着信への古い音声接続や通知を識別します。</summary>
+    public TwilioLink? Twilio { get; init; }
+
+    /// <summary>Gets the current media generation. 保存元の接続を照合するためだけに使用します。</summary>
+    [JsonIgnore]
+    public string? MediaGeneration => Ntt?.Generation ?? Twilio?.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>Gets the conference link. 受電番号や履歴キーとは別に会議と AI 通話の生の ID を保持します。</summary>
+    public NttLink? Ntt { get; init; }
+
     /// <summary>Gets the ForwardedFrom value.</summary>
     /// <remarks>取得できた転送元番号。</remarks>
     public string? ForwardedFrom { get; init; }
@@ -113,10 +123,10 @@ public sealed record CallRecord(string Id, string From, DateTimeOffset Started, 
     public AudioSegment[] Segments { get; init; } = [];
 
     /// <summary>
-    /// Gets the Foundry sessions opened during the call.
+    /// Gets the AzureLive sessions opened during the call.
     /// </summary>
     /// <remarks>
-    /// 一つの着信で開いた Foundry セッションを取得します。発信者側の回線が同じでも AI の再接続は区別します。
+    /// 一つの着信で開いた AzureLive セッションを取得します。発信者側の回線が同じでも AI の再接続は区別します。
     /// </remarks>
     public AudioSegment[] AiSessions { get; init; } = [];
 
@@ -169,10 +179,10 @@ public sealed record CallRecord(string Id, string From, DateTimeOffset Started, 
     public Dictionary<string, int> DurableBatches { get; init; } = [];
 
     /// <summary>
-    /// Gets the final usage reports from closed Foundry sessions.
+    /// Gets the final usage reports from closed AzureLive sessions.
     /// </summary>
     /// <remarks>
-    /// 正常に閉じた Foundry セッションから得た最終使用量を取得します。後からサービス側の利用量と照合できます。
+    /// 正常に閉じた AzureLive セッションから得た最終使用量を取得します。後からサービス側の利用量と照合できます。
     /// </remarks>
     public string[] FinalUsage { get; init; } = [];
 
@@ -184,4 +194,9 @@ public sealed record CallRecord(string Id, string From, DateTimeOffset Started, 
     /// </remarks>
     [JsonPropertyName("ttl")]
     public int TimeToLive => Math.Max(1, (int)Math.Min(int.MaxValue, (Started.AddDays(RetentionDays) - DateTimeOffset.UtcNow).TotalSeconds));
+
+    /// <summary>Gets the immutable transcript block keys. Cosmos DB でのみ分割し、取得時に復元します。</summary>
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal string[]? TranscriptParts { get; init; }
 }

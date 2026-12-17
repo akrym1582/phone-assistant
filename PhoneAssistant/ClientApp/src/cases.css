@@ -1,0 +1,58 @@
+.cc {
+  margin-block: 1rem;
+  overflow-wrap: anywhere;
+}
+.cc:empty {
+  display: none;
+}
+.cc a {
+  color: #086865;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.cc details,
+.cc-grid {
+  background: var(--card, white);
+  border: 1px solid #dae3e9;
+  border-radius: 10px;
+  padding: 1rem;
+  margin-block: 0.65rem;
+}
+.cc summary {
+  cursor: pointer;
+  line-height: 1.8;
+  font-weight: 500;
+}
+.cc details[open] summary {
+  margin-bottom: 0.8rem;
+}
+.cc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 0.8rem;
+  align-items: end;
+}
+.cc-grid label {
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+}
+.cc input,
+.cc textarea,
+.cc select {
+  border: 1px solid #bccbd6;
+  border-radius: 6px;
+  padding: 0.55rem;
+  background: white;
+  min-width: 0;
+}
+.cc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+}
+.cc .cc-alert {
+  font-weight: bold;
+  color: #bd3b24;
+}

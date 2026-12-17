@@ -54,6 +54,12 @@
 
 ## ライブ監視
 
+[通話中の分析](insights.md#ライブ監視)を有効にした例です。左の一覧で高リスクの通話を選び、右の根拠と文字起こしを照らし合わせます。表示は架空のデータです。[スマートフォンでの表示](images/admin/live-insights-mobile.png)
+
+![リスクと感情を表示したライブ監視](images/admin/live-insights.png)
+
+以下は通話中の分析を無効にした例です。
+
 進行中の通話の件数、AI 応答中と転送中の状態、SSE の接続状況が表示されます。通話を選ぶと、その通話の経過時間と文字起こしを確認できます。
 
 ![ライブ監視画面。進行中の通話が2件あり、選んだ通話の発話が右側に表示されている](images/admin/live-monitor.png)
@@ -67,6 +73,8 @@
 ## 通話詳細と部分録音
 
 AI の応答区間の録音、話者別の文字起こし、切断情報を確認できます。「保存範囲と再生確認」を展開すると、欠落や AI 音声の再生確認を時間帯ごとに確認できます。画像は途中で切断した通話の例です。
+
+NTT CPaaS では送信済みの音声を確認できます。部署の電話を呼び出した通話は「転送結果」で確認します。たとえば「話中」の下に「AI 復帰」と時刻があれば、転送に失敗した後で AI が応対を引き継いだ記録です。部署の電話での会話は録音されません。[転送結果の見方](ntt-transfer.md#転送結果と障害の調査)
 
 ![通話詳細画面。部分録音の表示、音声プレーヤー、欠落区間と文字起こしが表示されている](images/admin/call-detail.png)
 
@@ -88,7 +96,7 @@ YAML のプロンプトと CSV のナレッジ、営業時間と案内、録音�
 
 - **Cosmos DB Emulator for Linux（vNext プレビュー）**。本体の `CosmosRecords` で設定版と通話履歴を保存し、管理画面から設定の公開と再取得、受電履歴の表示、SSE の接続を確認しました。[Cosmos DB Emulator の公式手順](https://learn.microsoft.com/azure/cosmos-db/emulator-linux)
 - **Azurite**。本体の `BlobAudio` で合成音の録音断片と文字起こしを保存し、WAV を復元しました。管理 API が WAV の範囲指定に `206 Partial Content` を返すことと、Chromium が6秒の音声を読み込んで再生できることを確認しました。[Azurite の公式手順](https://learn.microsoft.com/azure/storage/common/storage-use-azurite)
-- **Twilio と Foundry**。撮影環境では通話と文字起こしにサンプルデータを使用しました。Twilio の模擬 Webhook では署名なしの着信が拒否され、署名付きの着信に AI 接続用の TwiML が返り、終了通知で履歴が完了になるところまで確認しました。別途、模擬 WebSocket を使った自動テストで音声中継、割り込み、転送失敗後の復帰を確認しました。[通話の結合テスト](../PhoneAssistant.Tests/CallTests.cs)
-- **管理者認証**。撮影用のループバック環境では管理者の認証を代替しました。実際の Entra ID のサインイン、実番号への電話、Foundry による音声生成は導入環境での確認項目です。
+- **Twilio と Azure OpenAI Live**。撮影環境では通話と文字起こしにサンプルデータを使用しました。Twilio の模擬 Webhook では署名なしの着信が拒否され、署名付きの着信に AI 接続用の TwiML が返り、終了通知で履歴が完了になるところまで確認しました。別途、模擬 WebSocket を使った自動テストで音声中継、割り込み、転送失敗後の復帰を確認しました。[通話の結合テスト](../PhoneAssistant.Tests/CallTests.cs)
+- **管理者認証**。撮影用のループバック環境では管理者の認証を代替しました。実際の Entra ID のサインイン、実番号への電話、Azure OpenAI Live による音声生成は導入環境での確認項目です。
 
 [仕様書の目次](README.md)

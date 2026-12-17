@@ -23,9 +23,11 @@ internal static class AdminAudit
     internal static async Task Record(HttpContext context, RequestDelegate next)
     {
         var endpoint = context.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>();
-        if (context.User.Identity?.IsAuthenticated != true || endpoint?.ControllerTypeInfo.AsType() != typeof(AdminController) ||
-            endpoint.ActionName is not (nameof(AdminController.Publish) or nameof(AdminController.History) or
-            nameof(AdminController.Detail) or nameof(AdminController.Recording) or nameof(AdminController.Audit)))
+        var write = endpoint != null && context.Request.Path.StartsWithSegments("/api") &&
+            !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method);
+        if (context.User.Identity?.IsAuthenticated != true || endpoint is null ||
+            (!write && endpoint.ActionName is not (nameof(AdminController.Publish) or nameof(AdminController.History) or
+            nameof(AdminController.Detail) or nameof(AdminController.Recording) or nameof(AdminController.Audit))))
         {
             await next(context);
             return;
@@ -35,7 +37,7 @@ internal static class AdminAudit
         var user = context.User;
         var actorId = user.FindFirstValue("oid") ?? user.FindFirstValue(ClaimTypes.NameIdentifier);
         var id = context.Request.RouteValues["id"] as string;
-        var target = id != null && (Telephony.IsCallId(id) || NttCpaas.IsHistoryId(id)) ? id : null;
+        var target = id != null && CallProviders.IsCallId(id) ? id : null;
         var now = DateTimeOffset.UtcNow;
         var cursor = $"{now.UtcTicks:D19}-{Guid.NewGuid():N}";
         context.Items[CursorKey] = cursor;

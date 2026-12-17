@@ -16,4 +16,8 @@ namespace PhoneAssistant.Models;
 /// <param name="Answered">部署側が電話に出たことを確認した時刻。</param>
 /// <param name="OperatorId">ブラウザーで応答した担当者の登録用 ID。</param>
 public sealed record Transfer(string Id, string Delegation, string ToolCall, string DepartmentId, string Name, string Number,
-    string Purpose, DateTimeOffset Started, string Result, DateTimeOffset? Ended = null, DateTimeOffset? Answered = null, string? OperatorId = null);
+    string Purpose, DateTimeOffset Started, string Result, DateTimeOffset? Ended = null, DateTimeOffset? Answered = null, string? OperatorId = null)
+{
+    /// <summary>Gets the NTT transfer state. 他回線と旧履歴では空です。</summary>
+    public NttAttempt? Ntt { get; init; }
+}

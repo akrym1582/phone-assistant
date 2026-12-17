@@ -13,6 +13,9 @@ public sealed class Calls(IRecords records)
 {
     private ConsoleSession? console;
 
+    /// <summary>Gets the running test. テストの分析をプロセス内だけに保持するために使います。</summary>
+    internal ConsoleSession? ActiveTest => Volatile.Read(ref console);
+
     /// <summary>
     /// 着信を登録し、参照する公開版と録音条件を固定します。同じ Twilio 通知が再送された場合は、すでにある一件を使います。
     /// </summary>
@@ -81,6 +84,36 @@ public sealed class Calls(IRecords records)
         },
             ct);
 
+    /// <summary>外部操作を受け付ける直前に担当権を確認します。</summary>
+    /// <param name="id">元の履歴キー。</param>
+    /// <param name="attempt">認証済みの試行。</param>
+    /// <param name="ct">読み取り期限。</param>
+    /// <returns>転送予約の条件に使える現在の世代。失効時は空。</returns>
+    internal async Task<string?> OwnedGeneration(string id, string attempt, CancellationToken ct)
+    {
+        if (CallProviders.LeaseKind(id) is not { } kind)
+        {
+            return null;
+        }
+
+        var lease = await records.Read<MediaLease>(kind, id, ct);
+        return lease is { Phase: "active" } && lease.Attempt == attempt && lease.Due > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            ? lease.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+    }
+
+    /// <summary>履歴画面がストアのページングに対応している場合に使用します。</summary>
+    /// <returns>ローカルファイルの場合は空。</returns>
+    internal CosmosRecords? HistoryStore() => records as CosmosRecords;
+
+    /// <summary>定期実行する処理で終了済みの全通話を毎回転送しないよう、保存先で候補を絞ります。</summary>
+    /// <param name="condition">アプリ内の固定 SQL 条件。利用者の入力は渡しません。</param>
+    /// <param name="ct">読み取りの中断。</param>
+    /// <returns>ローカルでは後段で絞り込むため全件を返します。</returns>
+    internal IAsyncEnumerable<CallRecord> Candidates(string condition, CancellationToken ct) =>
+        records is CosmosRecords cosmos
+            ? cosmos.Query<CallRecord>("call", new Microsoft.Azure.Cosmos.QueryDefinition("SELECT c.data FROM c WHERE " + condition), ct)
+            : List(ct);
+
     /// <summary>履歴を作らずに、会話テストをライブ監視だけに表示します。</summary>
     /// <param name="publication">開始時の応対設定。</param>
     /// <returns>接続失敗や終了時に破棄すると表示を取り除くセッション。</returns>
@@ -96,7 +129,7 @@ public sealed class Calls(IRecords records)
     /// <returns>進行中の受電と、このプロセスで実行中の会話テスト。</returns>
     internal async IAsyncEnumerable<CallRecord> Live([EnumeratorCancellation] CancellationToken ct)
     {
-        await foreach (var call in List(ct))
+        await foreach (var call in Candidates("IS_NULL(c.data.ended)", ct))
         {
             if (call.Ended is null)
             {
@@ -123,6 +156,12 @@ public sealed class Calls(IRecords records)
         /// <summary>Gets the current live snapshot.</summary>
         /// <remarks>読み取り中の表示が変わらないように、更新時は新しいレコードに置き換えます。</remarks>
         internal CallRecord Current => current;
+
+        /// <summary>Gets or sets the in-memory analysis. 終了時にセッションと一緒に破棄します。</summary>
+        internal CallInsights? Analysis { get; set; }
+
+        /// <summary>Gets or sets the next retry time. 推論障害時の連続送信を抑えます。</summary>
+        internal DateTimeOffset RetryAfter { get; set; }
 
         /// <inheritdoc/>
         public void Dispose() => Interlocked.CompareExchange(ref owner.console, null, this);

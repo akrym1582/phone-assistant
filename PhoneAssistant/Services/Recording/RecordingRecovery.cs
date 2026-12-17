@@ -168,8 +168,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                         : segment with { Available = false, PlaybackRevision = null })],
                     RecordingReady = true,
                     Transcripts = transcripts.Count > 0
-                        ? RecordingWriter.Merge([], [.. transcripts.Concat(old.Transcripts.Where(t => old.Segments.Any(segment =>
-                            segment.OperatorAudio && segment.TranscriptionStatus == "completed" && segment.Id == t.Segment))).OrderBy(t => t.At)])
+                        ? RestoredTranscripts(old, transcripts)
                         : old.Transcripts,
                 },
                 ct);
@@ -207,9 +206,9 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                     }
                 }
 
-                await foreach (var record in calls.List(stoppingToken))
+                await foreach (var record in calls.Candidates("IS_NULL(c.data.ended) OR NOT c.data.recordingReady", stoppingToken))
                 {
-                    if (record.Ended is null && now - record.Updated > (record.Status is "transferring" or "human_connected" ? TimeSpan.FromHours(4) : TimeSpan.FromMinutes(2)))
+                    if (record.Ended is null && record.Twilio == null && record.Ntt is not { Generation.Length: > 0 } && now - record.Updated > (record.Status is "transferring" or "human_connected" ? TimeSpan.FromHours(4) : TimeSpan.FromMinutes(2)))
                     {
                         await calls.Update(
                             record.Id,
@@ -234,6 +233,14 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                 log.LogError(e, "Recording recovery will retry");
             }
         }
+    }
+
+    private static Transcript[] RestoredTranscripts(CallRecord call, List<Transcript> transcripts)
+    {
+        var completed = call.Segments.Where(s => s.OperatorAudio && s.TranscriptionStatus == "completed")
+            .Select(s => s.Id).ToHashSet();
+        var offline = call.Transcripts.Where(t => completed.Contains(t.Segment));
+        return RecordingWriter.Merge([], [.. transcripts.Where(t => !completed.Contains(t.Segment)).Concat(offline).OrderBy(t => t.At)]);
     }
 
     private static void AppendRange(List<TimeRange> ranges, DateTimeOffset from, DateTimeOffset to, string kind, string track)

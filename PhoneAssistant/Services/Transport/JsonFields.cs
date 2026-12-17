@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace PhoneAssistant.Services;
 
 /// <summary>
-/// Twilio と Foundry で値が文字列として届く場合や、省略される場合を同じ方法で扱うための読み取り補助です。
+/// Twilio と AzureLive で値が文字列として届く場合や、省略される場合を同じ方法で扱うための読み取り補助です。
 /// </summary>
 public static class JsonFields
 {

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Azure.Core;
 using PhoneAssistant.Models;
 
 namespace PhoneAssistant.Services;
@@ -6,11 +7,13 @@ namespace PhoneAssistant.Services;
 /// <summary>受電キーのない対話端末で、公開済みの応対設定を音声で試します。</summary>
 /// <param name="options">テストモードの判定に使う起動設定。</param>
 /// <param name="settings">公開済みのエージェントとナレッジ。</param>
-/// <param name="foundry">音声セッションの接続先。</param>
+/// <param name="liveConnection">音声セッションの接続先。</param>
 /// <param name="calls">ライブ監視に会話中だけ文字起こしを表示します。</param>
 /// <param name="lifetime">シナリオ完了時にホストを終了します。</param>
+/// <param name="credential">シナリオ採点時の認証に使います。</param>
+/// <param name="clients">シナリオ採点の HTTP 接続。</param>
 /// <param name="scenario">指定時は音声デバイスを使わず一度だけ実行します。</param>
-internal sealed class ConsoleConversation(PhoneOptions options, SettingsService settings, ILiveConnection foundry, Calls calls, IHostApplicationLifetime lifetime, ConversationScenario? scenario = null) : BackgroundService
+internal sealed class ConsoleConversation(PhoneOptions options, SettingsService settings, ILiveConnection liveConnection, Calls calls, IHostApplicationLifetime lifetime, TokenCredential credential, IHttpClientFactory clients, ConversationScenario? scenario = null) : BackgroundService
 {
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -24,17 +27,13 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
                 using var registration = lifetime.ApplicationStarted.Register(() => started.TrySetResult());
                 await started.Task.WaitAsync(stoppingToken);
                 var current = await settings.Current(stoppingToken);
-                if (string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint) &&
-                    (string.IsNullOrWhiteSpace(options.FoundryProject) || string.IsNullOrEmpty(current.AgentVersion)))
-                {
-                    throw new InvalidOperationException("AzureOpenAIEndpoint または公開済みの Foundry エージェントが必要です。");
-                }
-
-                await Talk(current with { Knowledge = SettingsService.ParseKnowledge(current.Settings.KnowledgeCsv) }, stoppingToken);
+                var publication = current with { Knowledge = SettingsService.ParseKnowledge(current.Settings.KnowledgeCsv) };
+                var passed = await scenario.Execute((session, token) => Talk(publication, token, session), stoppingToken);
+                Environment.ExitCode = passed ? 0 : 1;
             }
             catch (Exception error)
             {
-                Console.Error.WriteLine($"シナリオ失敗（{scenario.Position}）。{error.Message}");
+                Console.Error.WriteLine($"シナリオ失敗。{error.Message}");
                 Environment.ExitCode = 1;
             }
             finally
@@ -50,10 +49,9 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
             return;
         }
 
-        var direct = !string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint);
-        if (!direct && string.IsNullOrWhiteSpace(options.FoundryProject))
+        if (string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint))
         {
-            Console.WriteLine("Phone:FoundryProject または AzureOpenAIEndpoint、LiveModel、ResponsesModel を設定して再起動してください。");
+            Console.WriteLine("Phone__AzureOpenAIEndpoint、Phone__LiveModel、Phone__ResponsesModel を設定して再起動してください。");
             return;
         }
 
@@ -72,20 +70,7 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
                 var publication = await settings.Current(stoppingToken);
                 if (string.IsNullOrEmpty(publication.AgentVersion))
                 {
-                    if (direct)
-                    {
-                        publication = publication with { Knowledge = SettingsService.ParseKnowledge(publication.Settings.KnowledgeCsv) };
-                    }
-                    else
-                    {
-                        Console.WriteLine("初期設定を Foundry に公開して会話を始めるには Y を押してください。他のキーで戻ります。");
-                        if (await ReadKey(stoppingToken) != ConsoleKey.Y)
-                        {
-                            continue;
-                        }
-
-                        publication = await settings.Publish(publication.Settings, publication.Id, stoppingToken);
-                    }
+                    publication = publication with { Knowledge = SettingsService.ParseKnowledge(publication.Settings.KnowledgeCsv) };
                 }
 
                 await Talk(publication, stoppingToken);
@@ -195,18 +180,32 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         }
     }
 
-    private async Task Talk(Publication publication, CancellationToken ct)
+    private async Task Talk(Publication publication, CancellationToken ct, ScenarioSession? session = null)
     {
         using var live = calls.BeginConsole(publication);
-        using var trace = new ConversationTrace(Console.Out);
-        var service = string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint) ? "Foundry" : "Azure OpenAI Live";
-        trace.Log($"接続開始 {service} Live={options.LiveModel} Responses={options.ResponsesModel} 設定版={publication.Id}");
+        _ = AzureInference.Endpoint(options);
+        var script = session?.Script;
+        var person = publication.Settings.People.SingleOrDefault(p => p.Enabled && p.Number == script?.Caller.ForwardedFrom);
+        var version = person != null && publication.Versions.TryGetValue(person.Number, out var custom) ? custom : publication.AgentVersion;
+        using var trace = new ConversationTrace(Console.Out, session);
+        trace.Log($"接続開始 Azure OpenAI Live Live={options.LiveModel} Responses={options.ResponsesModel} 設定版={publication.Id}");
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
         startup.CancelAfter(TimeSpan.FromSeconds(20));
         var prompts = SettingsService.Customize(
-            SettingsService.ParsePrompts(publication.Settings.PromptsYaml), null, publication.Settings.People.Length > 0);
-        var greeting = new ConsoleGreeting(string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint) ? null : prompts.Greeting);
-        using var socket = await foundry.Connect(publication.AgentVersion, prompts, startup.Token);
+            SettingsService.ParsePrompts(publication.Settings.PromptsYaml), person, publication.Settings.People.Length > 0);
+        if (script != null)
+        {
+            prompts = prompts with
+            {
+                AllowTransfer = script.Settings.AllowTransfer ?? person?.AllowTransfer ?? false,
+                AllowQa = script.Settings.AllowQa ?? person?.AllowQa ?? (script.Caller.ForwardedFrom != null),
+                ScenarioLanguage = script.Language,
+            };
+            trace.Departments = prompts.AllowTransfer ? publication.Settings.Departments.Where(d => d.Enabled).ToArray() : [];
+        }
+
+        var greeting = new ConsoleGreeting(prompts.Greeting);
+        using var socket = await liveConnection.Connect(version, prompts, startup.Token);
         var started = await CallRelay.WaitFor(socket, "session.started", startup.Token);
         var format = started.GetProperty("session").GetProperty("audio").GetProperty("format");
         var remote = AudioFormat.Parse(format.Text("type"), format.Integer("rate"), format.Integer("channels", 1));
@@ -216,7 +215,8 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         trace.Log($"接続完了 {format.Text("type")} {remote.Rate} Hz");
         if (audio is null)
         {
-            await scenario!.Run(socket, live, publication, trace, remote, prompts.Greeting, ct);
+            await session!.Run(socket, live, publication, trace, remote, prompts.Greeting, ct);
+            await new ScenarioEvaluator(options, credential, clients).Evaluate(session, person, ct);
             return;
         }
 

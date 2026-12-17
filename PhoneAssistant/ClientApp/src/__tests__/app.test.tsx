@@ -233,7 +233,7 @@ describe("設定と部署", () => {
       "+81312345678",
     );
     await user.click(screen.getByRole("button", { name: "公開する" }));
-    expect(await screen.findByText(/Foundry v2/)).toBeVisible();
+    expect(await screen.findByText(/Live v2/)).toBeVisible();
     expect(screen.getByRole("textbox", { name: "部署名" })).toHaveValue("請求");
   });
 
@@ -260,6 +260,52 @@ describe("設定と部署", () => {
 });
 
 describe("ライブ監視", () => {
+  it("一覧のバッジと選択した通話の分析を通話 ID で対応させる", async () => {
+    const second = { ...call, id: "console-test", from: "AI 会話テスト" };
+    mockApi({
+      "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
+      "GET /api/center": { data: { features: ["risk", "emotion", "assist"] } },
+      "GET /api/live": { data: [call, second] },
+      "GET /api/insights/live": {
+        data: [
+          {
+            id: second.id,
+            live: true,
+            risk: "低",
+            emotion: "平静",
+            reason: "営業時間の照会",
+            updated: started,
+          },
+          {
+            id: call.id,
+            live: true,
+            risk: "高",
+            emotion: "不安",
+            previousEmotion: "困惑",
+            emotionReason: "確認を急いでいる",
+            reason: "誤送信の可能性",
+            suggestion: "送信先を確認",
+            updated: started,
+          },
+        ],
+      },
+    });
+    const { user } = openPage();
+    await user.click(
+      await screen.findByRole("button", {
+        name: /819011112222.*高リスク.*不安/,
+      }),
+    );
+    expect(screen.getByText("確認を急いでいる")).toBeVisible();
+    expect(screen.getByText("困惑")).toBeVisible();
+    expect(screen.getByText("送信先を確認")).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: /AI 会話テスト.*低リスク.*平静/ }),
+    );
+    expect(screen.getByText("営業時間の照会")).toBeVisible();
+    expect(screen.queryByText("誤送信の可能性")).toBeNull();
+  });
+
   it("再接続時に差分が先に届いても終了した通話を消す", async () => {
     const replacement = {
       ...call,
@@ -495,7 +541,7 @@ it("個人設定のQAを無効のまま部署転送だけ許可して公開で�
   }
   await user.click(screen.getByLabelText("部署転送"));
   await user.click(screen.getByRole("button", { name: "公開する" }));
-  expect(await screen.findByText(/Foundry personal/)).toBeVisible();
+  expect(await screen.findByText(/Live personal/)).toBeVisible();
 });
 
 describe("ナレッジ", () => {
@@ -741,4 +787,37 @@ it("閲覧者が監査画面を直接開いても監査 API を要求しない",
   openPage("#audit");
   expect(await screen.findByRole("alert")).toHaveTextContent("編集権限");
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+it("業務機能設定で対応案件と折り返しを有効化する", async () => {
+  const initial = {
+    version: 0,
+    features: [],
+    languages: [],
+    delayMinutes: 30,
+    repeatHours: 24,
+    department: "",
+    departmentEmails: {},
+    rubric: "",
+    supervisor: "",
+  };
+  const save = vi.fn();
+  mockApi({
+    "GET /api/identity": { data: { name: "担当者", canEdit: true } },
+    "GET /api/settings": { data: publication },
+    "GET /api/center": { data: initial },
+    "PUT /api/center": (config) => {
+      const value = JSON.parse(config.data);
+      save(value);
+      return { data: { ...value, version: 1 } };
+    },
+  });
+  const { user } = openPage("#center");
+  await user.click(await screen.findByRole("checkbox", { name: "対応案件" }));
+  await user.click(screen.getByRole("checkbox", { name: "折り返しを登録" }));
+  await user.click(screen.getByRole("button", { name: "保存する" }));
+  expect(await screen.findByText("保存しました。")).toBeVisible();
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({ features: ["cases", "callback"] }),
+  );
 });

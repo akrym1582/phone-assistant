@@ -5,7 +5,7 @@ namespace PhoneAssistant.Models;
 /// </summary>
 /// <param name="Id">通話に保存する設定版の識別子。</param>
 /// <param name="KnowledgeVersion">内容が変わったときにだけ更新する検索資料の版。</param>
-/// <param name="AgentVersion">Foundry に接続するとき固定する音声エージェントの版。</param>
+/// <param name="AgentVersion">接続時に固定する音声エージェントの版。</param>
 /// <param name="Settings">この版で有効な管理設定。</param>
 /// <param name="Knowledge">公開時の検証を通った検索資料。</param>
 public sealed record Publication(string Id, string KnowledgeVersion, string AgentVersion, SettingsInput Settings, Knowledge[] Knowledge)
@@ -22,7 +22,7 @@ public sealed record Publication(string Id, string KnowledgeVersion, string Agen
     /// Gets the built-in settings available before the first publication.
     /// </summary>
     /// <remarks>
-    /// 公開版がまだ存在しないときに管理画面へ表示する初期値を取得します。実際に受電を開始するには Foundry の版を作る初回公開が必要です。
+    /// 公開版がまだ存在しないときに管理画面へ表示する初期値を取得します。実際に受電を開始するには 応対設定の版を作る初回公開が必要です。
     /// </remarks>
     public static Publication Initial { get; } = new(
         "initial",

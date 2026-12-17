@@ -10,10 +10,12 @@ namespace PhoneAssistant.Controllers;
 /// <param name="calls">再送の判定にも使う履歴。</param>
 /// <param name="recordings">保存期限を登録するサービス。</param>
 /// <param name="relay">認証後の音声中継。</param>
+/// <param name="transfers">子通話の通知を永続化する窓口。</param>
+/// <param name="recovery">音声試行の保存と切断の検出。</param>
 [Route("ntt")]
 [ApiExplorerSettings(IgnoreApi = true)]
 public sealed class NttCpaasController(NttCpaas ntt, SettingsService settings, Calls calls,
-    RecordingWriter recordings, CallRelay relay) : ControllerBase
+    RecordingWriter recordings, CallRelay relay, NttTransfers transfers, NttRecovery recovery) : ControllerBase
 {
     /// <summary>着信に応答し、案内が完了した通話だけを AI へ接続します。</summary>
     /// <param name="notification">Calls API のイベント。</param>
@@ -50,6 +52,17 @@ public sealed class NttCpaasController(NttCpaas ntt, SettingsService settings, C
         }
 
         var current = await calls.Get(id, ct);
+        if (current is null && type is "CALL_ESTABLISHED" or "CALL_FAILED" or "CALL_FINISHED")
+        {
+            await transfers.Notify(id[2..], type, properties, ct);
+            if (type != "CALL_ESTABLISHED")
+            {
+                await recovery.ChildEnded(id[2..], ct);
+            }
+
+            return Ok();
+        }
+
         if (current is null || current.Ended is not null)
         {
             return Ok();
@@ -58,6 +71,11 @@ public sealed class NttCpaasController(NttCpaas ntt, SettingsService settings, C
         if (type is "CALL_FINISHED" or "CALL_FAILED")
         {
             await Finish(type == "CALL_FAILED" ? "failed" : "completed");
+            if (current.Ntt != null)
+            {
+                await recovery.Lost(id, current.Ntt.Generation, ct);
+            }
+
             return Ok();
         }
 
@@ -95,11 +113,11 @@ public sealed class NttCpaasController(NttCpaas ntt, SettingsService settings, C
                 }
                 else
                 {
-                    await ntt.Connect(id, ct);
+                    await recovery.Start(current, ct);
                 }
             }
         }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or InvalidDataException or JsonException or KeyNotFoundException && !ct.IsCancellationRequested)
         {
             await Finish("failed");
             await ntt.Send(id, "hangup", new { }, ct);
@@ -127,7 +145,7 @@ public sealed class NttCpaasController(NttCpaas ntt, SettingsService settings, C
             old => old.Ended is not null ? old : old with
             {
                 Ended = DateTimeOffset.UtcNow,
-                Status = status,
+                Status = old.Transfers.LastOrDefault() is { Ntt: not null, Answered: not null } ? "transferred" : status,
                 RecordingReady = old.Segments.Length == 0,
             },
             ct);

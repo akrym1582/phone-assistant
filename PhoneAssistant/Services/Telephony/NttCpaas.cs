@@ -11,7 +11,7 @@ namespace PhoneAssistant.Services;
 /// <param name="options">契約先の URL、資格情報と受電番号。</param>
 /// <param name="twilio">既存設定が有効な場合に優先する受電先。</param>
 /// <param name="clients">別ホストへのリダイレクトを禁止したクライアントの供給元。</param>
-public sealed class NttCpaas(PhoneOptions options, Telephony twilio, IHttpClientFactory clients)
+public sealed partial class NttCpaas(PhoneOptions options, Telephony twilio, IHttpClientFactory clients)
 {
     /// <summary>Gets a value indicating whether NTT CPaaS receives calls.</summary>
     /// <remarks>両方設定されたときは Twilio を優先します。</remarks>
@@ -73,29 +73,6 @@ public sealed class NttCpaas(PhoneOptions options, Telephony twilio, IHttpClient
     /// <param name="header">通知の認証ヘッダー。</param>
     /// <returns>有効な契約の通知なら true。</returns>
     internal bool Authorized(string header) => Enabled && Equal(header, "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("phone:" + options.NttCpaasWebhookSecret)));
-
-    /// <summary>接続要求が元の通話に対応するか調べます。</summary>
-    /// <param name="id">元通話の履歴キー。</param>
-    /// <param name="token">接続時に返された値。</param>
-    /// <returns>照合できた場合は true。</returns>
-    internal bool CanStream(string id, string token) => Enabled && IsHistoryId(id) && Equal(token, Token(id));
-
-    /// <summary>案内後に WebSocket を通話へ追加します。</summary>
-    /// <param name="id">元通話の履歴キー。</param>
-    /// <param name="ct">処理の中止通知。</param>
-    /// <returns>接続要求が完了するまでのタスク。</returns>
-    internal Task Connect(string id, CancellationToken ct) => Send(
-        id,
-        "connect",
-        new
-        {
-            callRequest = new
-            {
-                endpoint = new { type = "WEBSOCKET", websocketEndpointConfigId = options.NttCpaasWebsocketEndpointConfigId },
-                customData = new { historyId = id, token = Token(id) },
-            },
-        },
-        ct);
 
     /// <summary>設定したホストだけへ通話操作を送ります。</summary>
     /// <param name="id">元通話の履歴キー。</param>

@@ -78,6 +78,29 @@ export function Dashboard({
           <strong className="text-xl tabular-nums" aria-live="polite">
             {live.error ? "取得失敗" : calls ? calls.length + " 件" : "—"}
           </strong>
+          {calls && !live.error && realIds?.length ? (
+            <span className="subtle">
+              {[
+                ["answering", "AI 対応"],
+                ["web_connected", "有人対応"],
+                ["transferring", "呼び出し"],
+              ]
+                .map(
+                  ([status, label]) =>
+                    label +
+                    " " +
+                    calls.filter(
+                      (c) =>
+                        !c.id.startsWith("console-") &&
+                        (c.status === "human_connected"
+                          ? "web_connected"
+                          : c.status) === status,
+                    ).length +
+                    "件",
+                )
+                .join(" ・ ")}
+            </span>
+          ) : null}
           {calls && !live.error && tests > 0 && (
             <span className="subtle">うち AI 会話テスト {tests} 件</span>
           )}

@@ -26,16 +26,48 @@ using Xunit;
 namespace PhoneAssistant.Tests;
 
 /// <summary>
-/// 署名のある電話接続、AI の関数、管理画面の認可を実際の API 経由で確認します。Twilio や Foundry を模擬するため実際の発信や課金は発生しません。
+/// 署名のある電話接続、AI の関数、管理画面の認可を実際の API 経由で確認します。Twilio や AzureLive を模擬するため実際の発信や課金は発生しません。
 /// </summary>
-public sealed class CallTests
+public sealed partial class CallTests
 {
     private const string Id = "CA00000000000000000000000000000001";
+
+    /// <summary>公開設定を変えずに機能を切り替え、競合と閲覧者による変更を拒否します。</summary>
+    /// <returns>認可、保存、監査を確認するタスク。</returns>
+    [Fact]
+    public async Task CenterSettingsRequireEditorAndCurrentVersion()
+    {
+        using var app = new PhoneFactory();
+        using var editor = app.CreateClient();
+        editor.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Editor");
+        editor.DefaultRequestHeaders.Add("X-Phone-Admin", "1");
+        var original = await editor.GetFromJsonAsync<CenterSettings>("/api/center");
+        Assert.NotNull(original);
+        Assert.Empty(original.Features);
+        var value = original with { Supervisor = "admin@example.test", Features = ["cases", "notifications", "callback"] };
+        using var invalid = await editor.PutAsJsonAsync("/api/center", original with { Features = ["callback"] });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var saved = await editor.PutAsJsonAsync("/api/center", value);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        using var stale = await editor.PutAsJsonAsync("/api/center", value);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        using var viewer = app.CreateClient();
+        viewer.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Viewer");
+        viewer.DefaultRequestHeaders.Add("X-Phone-Admin", "1");
+        var visible = await viewer.GetFromJsonAsync<CenterSettings>("/api/center");
+        Assert.NotNull(visible);
+        Assert.Empty(visible.Supervisor);
+        Assert.True(visible.Has("callback"));
+        using var denied = await viewer.PutAsJsonAsync("/api/center", visible);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        var entries = await app.Services.GetRequiredService<IRecords>().AuditPage("z", CancellationToken.None);
+        Assert.Contains(entries, entry => entry.Status == 409);
+    }
 
     /// <summary>
     /// 関数の要求を受け取っても、委任が正常に完了するまで実行に進まず、失敗や再送で実行されないことを確認します。
     /// </summary>
-    /// <param name="final">委任を終了させる Foundry イベント。</param>
+    /// <param name="final">委任を終了させる AzureLive イベント。</param>
     /// <param name="count">実行候補として返すべき関数の件数。</param>
     [Theory]
     [InlineData("response.completed", 1)]
@@ -69,7 +101,7 @@ public sealed class CallTests
         var calls = new Calls(files.Repository);
         var updates = new FakeUpdates();
         var telephony = new Telephony(new() { PublicOrigin = "https://example.test" });
-        var tools = new CallTools(calls, telephony, updates);
+        var tools = new CallTools(calls, new(telephony, updates));
         var publication = Publication.Initial with
         {
             Settings = Publication.Initial.Settings with
@@ -109,7 +141,7 @@ public sealed class CallTests
         using var files = new TestFiles();
         var calls = new Calls(files.Repository);
         var updates = new FakeUpdates();
-        var tools = new CallTools(calls, new(new()), updates);
+        var tools = new CallTools(calls, new(new Telephony(new()), updates));
         var publication = Publication.Initial with
         {
             Knowledge = [new("a", "営業", "見積もり", "営業にお尋ねください", string.Empty),
@@ -150,32 +182,41 @@ public sealed class CallTests
         Assert.Equal(status, (await http.SendAsync(query)).StatusCode);
     }
 
-    /// <summary>端末入力を要求する通常モードと区別し、接続前に誤った台本を拒否します。</summary>
+    /// <summary>無効なファイルの後も実行し、エスケープされた結果を三形式で保存します。</summary>
+    /// <returns>ディレクトリを順に検証するタスク。</returns>
     [Fact]
-    public void ScenarioRequiresNonEmptyLines()
+    public async Task ScenarioRequiresNonEmptyLines()
     {
         Assert.Null(ConversationScenario.Load([]));
         Assert.Throws<InvalidDataException>(() => ConversationScenario.Load(["--scenario"]));
-        var path = Path.GetTempFileName();
+        var folder = Directory.CreateTempSubdirectory();
         try
         {
-            foreach (var yaml in new[] { string.Empty, "[]", "- '  '", "- null" })
-            {
-                File.WriteAllText(path, yaml);
-                Assert.Throws<InvalidDataException>(() => ConversationScenario.Load(["--scenario", path]));
-            }
-
-            File.WriteAllText(path, "- [");
-            Assert.ThrowsAny<YamlDotNet.Core.YamlException>(() => ConversationScenario.Load(["--scenario", path]));
-            File.WriteAllText(path, "- こんにちは");
-            Assert.NotNull(ConversationScenario.Load(["--scenario", path]));
+            var path = folder.FullName;
+            File.WriteAllText(Path.Combine(path, "1.yaml"), "- 旧形式");
+            File.WriteAllText(Path.Combine(path, "2.yml"), "steps: [{say: '  '}]");
+            File.WriteAllText(Path.Combine(path, "3.yaml"), "name: '<test>'\nsteps: [{say: こんにちは}]\nexpect: {forbiddenFunctions: [request_transfer]}");
+            var suite = ConversationScenario.Load(["--scenario", path, "--report", path]);
+            Assert.NotNull(suite);
+            var scripts = new List<ScenarioScript>();
+            var passed = await suite.Execute(
+                (session, _) =>
+                {
+                    scripts.Add(session.Script);
+                    return Task.CompletedTask;
+                },
+                CancellationToken.None);
+            Assert.False(passed);
+            Assert.Equal("request_transfer", Assert.Single(Assert.Single(scripts).Expect!.ForbiddenFunctions));
+            Assert.Contains("&lt;test&gt;", File.ReadAllText(Path.Combine(path, "index.html")));
+            Assert.Equal("2", System.Xml.Linq.XDocument.Load(Path.Combine(path, "junit.xml")).Root!.Attribute("failures")!.Value);
+            using var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(path, "results.json")));
+            Assert.True(json.RootElement[2].GetProperty("passed").GetBoolean());
         }
         finally
         {
-            File.Delete(path);
+            folder.Delete(true);
         }
-
-        Assert.Throws<FileNotFoundException>(() => ConversationScenario.Load(["--scenario", path]));
     }
 
     /// <summary>挨拶と委任の完了を待ち、最後の音声が終わってからだけ接続を閉じます。</summary>
@@ -191,8 +232,13 @@ public sealed class CallTests
         var wire = new Connection("test");
         using var socket = new JsonSocket(new TestSocket(wire));
         using var log = new StringWriter();
-        using var trace = new ConversationTrace(log);
-        var scenario = new ConversationScenario("test.yaml", ["こんにちは", "失礼します"]);
+        var script = new ScenarioScript
+        {
+            Steps = [new() { Say = "こんにちは" }, new() { Say = "失礼します" }],
+            Expect = new() { ForbiddenFunctions = ["search_knowledge"], MinimumQualityScore = 80, CaseCreated = false, Transferred = false },
+        };
+        var scenario = new ScenarioSession(script, new("test.yaml"));
+        using var trace = new ConversationTrace(log, scenario);
         var run = scenario.Run(socket, live, Publication.Initial, trace, AudioFormat.Twilio, "挨拶", ct);
         var silence = await wire.Receive("session.input_audio.append", ct);
         await wire.Send(new { type = "session.output_audio.delta", delta = silence.Text("audio") }, ct);
@@ -215,6 +261,12 @@ public sealed class CallTests
         await wire.Send(new { type = "session.closed" }, ct);
         await run.WaitAsync(ct);
         Assert.Contains("シナリオ完了（2/2）", log.ToString());
+        using var mock = new ScenarioTransport();
+        var options = new PhoneOptions { ResponsesModel = "analysis", AzureOpenAIEndpoint = "https://example.test/openai/v1/", AzureOpenAIApiKey = "test" };
+        await new ScenarioEvaluator(options, new UnavailableSpeechCredential(), mock).Evaluate(scenario, null, ct);
+        Assert.Equal(2, scenario.Result.Failures.Count);
+        Assert.Contains("禁止関数", scenario.Result.Failures[0]);
+        Assert.Contains("79", scenario.Result.Failures[1]);
     }
 
     /// <summary>無音だけでは挨拶を完了せず、待機期限で終了します。</summary>
@@ -227,7 +279,7 @@ public sealed class CallTests
         live.Connected();
         using var socket = new JsonSocket(new TestSocket(new Connection("test")));
         using var trace = new ConversationTrace(TextWriter.Null);
-        var scenario = new ConversationScenario("test.yaml", ["テスト"]) { Timeout = TimeSpan.FromMilliseconds(100) };
+        var scenario = new ScenarioSession(new() { Steps = [new() { Say = "テスト" }] }, new("test.yaml")) { Timeout = TimeSpan.FromMilliseconds(100) };
         await Assert.ThrowsAsync<TimeoutException>(() => scenario.Run(socket, live, Publication.Initial, trace, AudioFormat.Twilio, "挨拶", CancellationToken.None));
         Assert.Empty(live.Current.Transcripts);
     }
@@ -332,25 +384,26 @@ public sealed class CallTests
         Assert.Contains("<Stream", await response.Content.ReadAsStringAsync());
         Assert.Equal("starting", (await calls.Get(Id, ct))!.Status);
 
-        using var twilio = await OpenMedia(app, app.Services.GetRequiredService<Telephony>().StreamToken(Id), ct);
-        var foundry = await StartFoundry(app, ct);
-        var context = (await foundry.Receive("session.instructions.append", ct)).Text("instructions");
+        using var twilio = await OpenMedia(app, MediaToken(await response.Content.ReadAsStringAsync(ct)), ct);
+        var liveConnection = await StartAzureLive(app, ct);
+        var context = liveConnection.Continuation;
         Assert.Contains(status, context);
         Assert.Contains("営業", context);
         Assert.Contains("見積もり", context);
-        await EndMedia(twilio, foundry, ct);
+        await liveConnection.Receive("session.input_audio.append", ct);
+        await EndMedia(twilio, liveConnection, ct);
     }
 
     /// <summary>
     /// 電話側と AI 側で μ-law が一致し、AI の接続を切り替えても通話全体の記録を維持できることを確認します。
     /// </summary>
-    /// <param name="reconnect">試験中に Foundry の接続を一度中断するかどうか。</param>
-    /// <param name="partial">Foundry の切断が履歴に現れるべきかどうか。</param>
+    /// <param name="reconnect">試験中に AzureLive の接続を一度中断するかどうか。</param>
+    /// <param name="partial">AzureLive の切断が履歴に現れるべきかどうか。</param>
     /// <returns>双方向中継と通話履歴を検証するテストのタスク。</returns>
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, true)]
-    public async Task WebSocketRelaysPcmuAndPersistsAcrossFoundryReconnect(bool reconnect, bool partial)
+    public async Task WebSocketRelaysPcmuAndPersistsAcrossAzureLiveReconnect(bool reconnect, bool partial)
     {
         using var app = new PhoneFactory();
         using var http = app.CreateClient();
@@ -370,7 +423,7 @@ public sealed class CallTests
         Assert.Contains("<Say", twiml);
         Assert.Contains("<Connect>", twiml);
         Assert.Contains("wss://example.test/twilio/media", twiml);
-        var token = app.Services.GetRequiredService<Telephony>().StreamToken(Id);
+        var token = MediaToken(twiml);
         using var twilio = await OpenMedia(app, token, ct);
         var raw = Convert.ToBase64String(Enumerable.Repeat((byte)0xE8, 160).ToArray());
         for (var n = 0; n < 15; n++)
@@ -378,7 +431,7 @@ public sealed class CallTests
             await twilio.Send(new { @event = "media", media = new { timestamp = n * 20, payload = raw } }, ct);
         }
 
-        var first = await app.Foundry.Connections.Reader.ReadAsync(ct);
+        var first = await app.AzureLive.Connections.Reader.ReadAsync(ct);
         Assert.Equal("1", first.Version);
         await first.Send(new { type = "session.started", session = new { audio = new { format = new { type = "audio/pcmu", rate = 8000 } } } }, ct);
         var output = Convert.ToBase64String(new byte[160]);
@@ -394,22 +447,25 @@ public sealed class CallTests
         if (reconnect)
         {
             first.Drop();
-            last = await app.Foundry.Connections.Reader.ReadAsync(ct);
+            last = await app.AzureLive.Connections.Reader.ReadAsync(ct);
             await last.Send(new { type = "session.started", session = new { audio = new { format = new { type = "audio/pcmu", rate = 8000 } } } }, ct);
-            var context = await last.Receive("session.instructions.append", ct);
-            Assert.Contains("再接続", context.Text("instructions"));
+            Assert.Contains("再接続", last.Continuation);
+            await last.Receive("session.input_audio.append", ct);
         }
 
         await twilio.Send(new { @event = "stop" }, ct);
         _ = await last.Receive("session.close", ct);
+        await last.Send(new { type = "session.output_transcript.delta", event_id = "late", delta = "承りました", start_ms = 120, end_ms = 230 }, ct);
         await last.Send(new { type = "session.closed", usage = new { input_seconds = 1 } }, ct);
         Assert.Null(await twilio.Receive(ct));
+        await EndTwilio(app);
         var calls = app.Services.GetRequiredService<Calls>();
         var record = (await calls.Get(Id, ct))!;
         Assert.NotNull(record.Ended);
         Assert.Equal(reconnect ? 2 : 1, record.AiSessions.Length);
-        Assert.Equal(partial, record.Disconnects.Any(d => d.Connection == "foundry"));
-        Assert.Contains("見積もり", Assert.Single(record.Transcripts).Text);
+        Assert.Equal(partial, record.Disconnects.Any(d => d.Connection == "live"));
+        Assert.Contains(record.Transcripts, t => t.Text.Contains("見積もり", StringComparison.Ordinal));
+        Assert.Contains(record.Transcripts, t => t.Text.Contains("承りました", StringComparison.Ordinal));
         Assert.Single(record.FinalUsage);
     }
 
@@ -442,7 +498,7 @@ public sealed class CallTests
         using var response = await http.SendAsync(request, TestContext.Token);
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Null(await app.Services.GetRequiredService<Calls>().Get(Id, TestContext.Token));
-        Assert.False(app.Foundry.Connections.Reader.TryRead(out _));
+        Assert.False(app.AzureLive.Connections.Reader.TryRead(out _));
     }
 
     /// <summary>
@@ -458,7 +514,7 @@ public sealed class CallTests
         var rejected = await Assert.ThrowsAsync<InvalidOperationException>(
             () => client.ConnectAsync(new Uri("ws://localhost/twilio/media"), TestContext.Token));
         Assert.Contains("401", rejected.Message);
-        Assert.False(app.Foundry.Connections.Reader.TryRead(out _));
+        Assert.False(app.AzureLive.Connections.Reader.TryRead(out _));
     }
 
     /// <summary>
@@ -478,7 +534,7 @@ public sealed class CallTests
         var call = (await calls.Get(Id, ct))!;
         Assert.Equal("starting", call.Status);
         Assert.Empty(call.Segments);
-        Assert.False(app.Foundry.Connections.Reader.TryRead(out _));
+        Assert.False(app.AzureLive.Connections.Reader.TryRead(out _));
     }
 
     /// <summary>
@@ -523,7 +579,7 @@ public sealed class CallTests
         var transfer = Assert.Single(finished.Transfers);
         Assert.Equal("completed", transfer.Result);
         Assert.NotNull(transfer.Ended);
-        Assert.False(app.Foundry.Connections.Reader.TryRead(out _));
+        Assert.False(app.AzureLive.Connections.Reader.TryRead(out _));
     }
 
     /// <summary>
@@ -539,10 +595,10 @@ public sealed class CallTests
         var calls = app.Services.GetRequiredService<Calls>();
         var settings = await app.Services.GetRequiredService<SettingsService>().Publish(Publication.Initial.Settings, "initial", ct);
         await calls.Start(Id, "+819012345678", settings, ct);
-        using var twilio = await OpenMedia(app, app.Services.GetRequiredService<Telephony>().StreamToken(Id), ct);
-        var foundry = await StartFoundry(app, ct);
+        using var twilio = await OpenMedia(app, await InitialToken(app, ct), ct);
+        var liveConnection = await StartAzureLive(app, ct);
         var speech = Convert.ToBase64String(new byte[160]);
-        await foundry.Send(new { type = "session.output_audio.delta", delta = speech }, ct);
+        await liveConnection.Send(new { type = "session.output_audio.delta", delta = speech }, ct);
         Assert.Equal("media", (await twilio.Receive(ct))!.Value.Text("event"));
         var mark = (await twilio.Receive(ct))!.Value.GetProperty("mark").Text("name");
 
@@ -553,7 +609,8 @@ public sealed class CallTests
 
         Assert.Equal("clear", (await twilio.Receive(ct))!.Value.Text("event"));
         await twilio.Send(new { @event = "mark", mark = new { name = mark } }, ct);
-        await EndMedia(twilio, foundry, ct);
+        await EndMedia(twilio, liveConnection, ct);
+        await EndTwilio(app);
         await app.Services.GetRequiredService<RecordingRecovery>().Recover(Id, ct);
         var record = (await calls.Get(Id, ct))!;
         Assert.Contains(record.Ranges, range => range.Track == "assistant" && range.Kind == "cleared");
@@ -570,7 +627,7 @@ public sealed class CallTests
         using var files = new TestFiles();
         var calls = new Calls(files.Repository);
         var updates = new FakeUpdates { Failure = new TimeoutException() };
-        var tools = new CallTools(calls, new Telephony(new() { PublicOrigin = "https://example.test" }), updates);
+        var tools = new CallTools(calls, new(new Telephony(new() { PublicOrigin = "https://example.test" }), updates));
         var publication = Publication.Initial with
         {
             Settings = Publication.Initial.Settings with
@@ -688,11 +745,11 @@ public sealed class CallTests
 
         var calls = app.Services.GetRequiredService<Calls>();
         await calls.Start(Id, "+819012345678", publication, ct);
-        using var twilio = await OpenMedia(app, app.Services.GetRequiredService<Telephony>().StreamToken(Id), ct);
-        var foundry = await StartFoundry(app, ct);
+        using var twilio = await OpenMedia(app, await InitialToken(app, ct), ct);
+        var liveConnection = await StartAzureLive(app, ct);
         await Delegate("list", "list_departments", """{"purpose":"見積もり"}""");
         await Delegate("transfer", "request_transfer", """{"departmentId":"sales","confirmed":true,"purpose":"見積もり"}""");
-        Assert.Contains("少々お待ちください", (await foundry.Receive("session.instructions.append", ct)).Text("instructions"));
+        Assert.Contains("少々お待ちください", (await liveConnection.Receive("session.instructions.append", ct)).Text("instructions"));
         var invite = (await ReadHub(a, "target", "Incoming")).GetProperty("arguments")[0].Text("id");
         Assert.Equal(invite, (await ReadHub(b, "target", "Incoming")).GetProperty("arguments")[0].Text("id"));
 
@@ -747,7 +804,7 @@ public sealed class CallTests
 
         Assert.Equal(160, Convert.FromBase64String(output).Length);
         await browser.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "disconnect", ct);
-        Assert.Contains("operator-disconnected", (await foundry.Receive("session.instructions.append", ct)).Text("instructions"));
+        Assert.Contains("operator-disconnected", (await liveConnection.Receive("session.instructions.append", ct)).Text("instructions"));
         var saved = (await calls.Get(Id, ct))!;
         Assert.Equal("answering", saved.Status);
         var transfer = Assert.Single(saved.Transfers);
@@ -755,8 +812,8 @@ public sealed class CallTests
         Assert.Equal("operator-disconnected", transfer.Result);
         var segment = Assert.Single(saved.Segments, segment => segment.OperatorAudio && segment.Ended is not null);
         await twilio.Send(new { @event = "stop" }, ct);
-        _ = await foundry.Receive("session.close", ct);
-        await foundry.Send(new { type = "session.closed" }, ct);
+        _ = await liveConnection.Receive("session.close", ct);
+        await liveConnection.Send(new { type = "session.closed" }, ct);
         while (await twilio.Receive(ct) is not null)
         {
             // 人の音声フレームの後続マークとクリアを読み切ってから終了を確認します。
@@ -768,6 +825,7 @@ public sealed class CallTests
             return;
         }
 
+        await EndTwilio(app);
         await app.Services.GetRequiredService<RecordingRecovery>().Recover(Id, ct);
         var restored = Assert.Single((await calls.Get(Id, ct))!.Segments, item => item.Id == segment.Id);
         Assert.True(restored.Available);
@@ -815,9 +873,32 @@ public sealed class CallTests
         async Task Delegate(string id, string name, string arguments)
         {
             var item = new { type = "function_call", status = "completed", name, call_id = id, arguments };
-            await foundry.Send(new { type = "response.event", delegation_id = id, @event = new { type = "response.output_item.done", item } }, ct);
-            await foundry.Send(new { type = "response.event", delegation_id = id, @event = new { type = "response.completed" } }, ct);
+            await liveConnection.Send(new { type = "response.event", delegation_id = id, @event = new { type = "response.output_item.done", item } }, ct);
+            await liveConnection.Send(new { type = "response.event", delegation_id = id, @event = new { type = "response.completed" } }, ct);
         }
+    }
+
+    /// <summary>顧客履歴は表記違いを含め、先頭だけ一致する別番号を除きます。</summary>
+    /// <returns>発信元を指定した履歴検索を待つタスク。</returns>
+    [Fact]
+    public async Task CustomerHistoryMatchesNormalizedNumbers()
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        var ct = TestContext.Token;
+        var records = app.Services.GetRequiredService<IRecords>();
+        foreach (var number in new[] { "+81312345678", "81312345678", "0312345678", "03 (1234) 5678", "+813123456789", "anonymous" })
+        {
+            var id = Guid.NewGuid().ToString("N");
+            await records.Update<CallRecord>("call", id, _ => new(id, number, DateTimeOffset.UtcNow, "v1", "v1"), ct);
+        }
+
+        http.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Viewer");
+        var found = await http.GetFromJsonAsync<JsonElement>("/api/calls?customerNumber=%2B81312345678", ct);
+        Assert.Equal(4, found.GetProperty("total").GetInt32());
+        var partial = await http.GetFromJsonAsync<JsonElement>("/api/calls?number=%2B81312345678", ct);
+        Assert.Equal(2, partial.GetProperty("total").GetInt32());
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync("/api/calls?customerNumber=anonymous", ct)).StatusCode);
     }
 
     /// <summary>文字起こしと要約を横断して検索し、監査に機密情報が残らないことを確認します。</summary>
@@ -1159,6 +1240,7 @@ public sealed class CallTests
         }
 
         Assert.Equal(new[] { "answer", "say", "connect" }, app.Ntt.Actions);
+        Assert.Equal(new NttLink("room", "media", "1"), (await app.Services.GetRequiredService<Calls>().Get("NTabc", ct))!.Ntt);
         var data = app.Ntt.Body.GetProperty("callRequest").GetProperty("customData");
         var client = app.Server.CreateWebSocketClient();
         var uri = new Uri("ws://localhost/ntt/media");
@@ -1171,6 +1253,8 @@ public sealed class CallTests
                 ["content-type"] = "audio/l16;rate=8000",
                 ["token"] = token,
                 ["historyId"] = data.Text("historyId"),
+                ["generation"] = data.Text("generation"),
+                ["attemptId"] = data.Text("attemptId"),
             };
             await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(hello).AsMemory(), WebSocketMessageType.Text, true, ct);
             return socket;
@@ -1179,20 +1263,34 @@ public sealed class CallTests
         var buffer = new byte[320];
         using var rejected = await Open("invalid");
         Assert.Equal(WebSocketMessageType.Close, (await rejected.ReceiveAsync(buffer.AsMemory(), ct)).MessageType);
-        Assert.False(app.Foundry.Connections.Reader.TryRead(out _));
+        Assert.False(app.AzureLive.Connections.Reader.TryRead(out _));
         using var media = await Open(data.Text("token"));
-        var foundry = await StartFoundry(app, ct);
-        await foundry.Send(new { type = "session.output_audio.delta", delta = Convert.ToBase64String(new byte[160]) }, ct);
+        var liveConnection = await StartAzureLive(app, ct);
+        await liveConnection.Send(new { type = "session.output_audio.delta", delta = Convert.ToBase64String(new byte[160]) }, ct);
         var frame = await media.ReceiveAsync(buffer.AsMemory(), ct);
         Assert.Equal(WebSocketMessageType.Binary, frame.MessageType);
         Assert.Equal(320, frame.Count);
         await media.SendAsync(buffer.AsMemory(), WebSocketMessageType.Binary, true, ct);
-        var input = await foundry.Receive("session.input_audio.append", ct);
+        var input = await liveConnection.Receive("session.input_audio.append", ct);
         Assert.Equal(new byte[160], Convert.FromBase64String(input.Text("audio")));
+        await EndNttMedia(media, liveConnection, ct);
+    }
+
+    private static async Task EndNttMedia(WebSocket media, Connection? live, CancellationToken ct)
+    {
         await media.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", ct);
-        _ = await foundry.Receive("session.close", ct);
-        await foundry.Send(new { type = "session.closed" }, ct);
-        Assert.Equal(WebSocketMessageType.Close, (await media.ReceiveAsync(buffer.AsMemory(), ct)).MessageType);
+        if (live != null)
+        {
+            await live.Receive("session.close", ct);
+            await live.Send(new { type = "session.closed" }, ct);
+        }
+
+        // 中継は録音と区間終了の保存後に Close を返すため、一時ストアを破棄する前に受け取ります。
+        var frame = new byte[320];
+        while ((await media.ReceiveAsync(frame.AsMemory(), ct)).MessageType != WebSocketMessageType.Close)
+        {
+            // 切断前に送信済みの音声を読み切ります。
+        }
     }
 
     private static Task SendText(WebSocket socket, string text, CancellationToken ct) =>
@@ -1229,18 +1327,18 @@ public sealed class CallTests
         return twilio;
     }
 
-    private static async Task<Connection> StartFoundry(PhoneFactory app, CancellationToken ct)
+    private static async Task<Connection> StartAzureLive(PhoneFactory app, CancellationToken ct)
     {
-        var foundry = await app.Foundry.Connections.Reader.ReadAsync(ct);
-        await foundry.Send(new { type = "session.started", session = new { audio = new { format = new { type = "audio/pcmu", rate = 8000 } } } }, ct);
-        return foundry;
+        var liveConnection = await app.AzureLive.Connections.Reader.ReadAsync(ct);
+        await liveConnection.Send(new { type = "session.started", session = new { audio = new { format = new { type = "audio/pcmu", rate = 8000 } } } }, ct);
+        return liveConnection;
     }
 
-    private static async Task EndMedia(JsonSocket twilio, Connection foundry, CancellationToken ct)
+    private static async Task EndMedia(JsonSocket twilio, Connection liveConnection, CancellationToken ct)
     {
         await twilio.Send(new { @event = "stop" }, ct);
-        _ = await foundry.Receive("session.close", ct);
-        await foundry.Send(new { type = "session.closed" }, ct);
+        _ = await liveConnection.Receive("session.close", ct);
+        await liveConnection.Send(new { type = "session.closed" }, ct);
         Assert.Null(await twilio.Receive(ct));
     }
 
@@ -1279,8 +1377,22 @@ public sealed class CallTests
         return http.SendAsync(request);
     }
 
+    private sealed class ScenarioTransport : HttpMessageHandler, IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(this, false);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var text = """{"score":79,"callback":false,"promise":false,"highRisk":false,"reason":"確認不足","missing":[]}""";
+            var result = new { output = new[] { new { type = "message", content = new[] { new { type = "output_text", text } } } } };
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(result) });
+        }
+    }
+
     private sealed class NttHandler : HttpMessageHandler
     {
+        public ConferenceHandler? Conference { get; set; }
+
         public List<string> Actions { get; } = [];
 
         public JsonElement Body { get; private set; }
@@ -1288,9 +1400,19 @@ public sealed class CallTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Equal("App key", request.Headers.Authorization?.ToString());
+            if (Conference != null)
+            {
+                return await Conference.Handle(request, cancellationToken);
+            }
+
             Assert.StartsWith("https://ntt.test/calls/1/calls/abc/", request.RequestUri!.AbsoluteUri);
             Actions.Add(request.RequestUri.Segments.Last());
             Body = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken);
+            if (Actions.Last() == "connect")
+            {
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { conference = new { id = "room" }, call = new { id = "media" } }) };
+            }
+
             return new(HttpStatusCode.OK);
         }
     }
@@ -1320,7 +1442,7 @@ public sealed class CallTests
 
         public NttHandler Ntt { get; } = new();
 
-        public FakeFoundry Foundry { get; } = new();
+        public FakeAzureLive AzureLive { get; } = new();
 
         public bool ConfigureLiveCaptions { get; init; }
 
@@ -1338,6 +1460,7 @@ public sealed class CallTests
             }));
             builder.ConfigureTestServices(services =>
             {
+                services.AddHttpClient("Twilio").ConfigurePrimaryHttpMessageHandler(() => new ParentLookup());
                 services.AddHttpClient("NttCpaas").ConfigurePrimaryHttpMessageHandler(() => Ntt);
                 services.RemoveAll<PhoneOptions>();
                 services.AddSingleton(new PhoneOptions
@@ -1363,7 +1486,7 @@ public sealed class CallTests
                 services.AddSingleton<IRecords>(repository);
                 services.AddSingleton<IAudioStore>(repository);
                 services.AddSingleton<IAgentPublisher, SettingsTests.TestPublisher>();
-                services.AddSingleton<ILiveConnection>(Foundry);
+                services.AddSingleton<ILiveConnection>(AzureLive);
                 services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, FakeAuthentication>("Test", _ => { });
             });
         }
@@ -1412,13 +1535,13 @@ public sealed class CallTests
         }
     }
 
-    private sealed class FakeFoundry : ILiveConnection
+    private sealed class FakeAzureLive : ILiveConnection
     {
         public Channel<Connection> Connections { get; } = Channel.CreateUnbounded<Connection>();
 
         public async Task<JsonSocket> Connect(string version, Prompts prompts, CancellationToken ct)
         {
-            var wire = new Connection(version);
+            var wire = new Connection(version) { Continuation = prompts.Continuation };
             await Connections.Writer.WriteAsync(wire, ct);
             return new(new TestSocket(wire));
         }
@@ -1426,6 +1549,8 @@ public sealed class CallTests
 
     private sealed record Connection(string Version)
     {
+        public string? Continuation { get; init; }
+
         public Channel<byte[]> Inbound { get; } = Channel.CreateUnbounded<byte[]>();
 
         public Channel<byte[]> Outbound { get; } = Channel.CreateUnbounded<byte[]>();

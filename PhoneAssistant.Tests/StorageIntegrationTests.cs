@@ -86,13 +86,28 @@ public sealed class StorageIntegrationTests
         var database = (await cosmos.CreateDatabaseAsync(resourceName, cancellationToken: ct)).Database;
         try
         {
-            var container = (await database.CreateContainerAsync(new ContainerProperties("records", "/kind"), cancellationToken: ct)).Container;
+            var properties = new ContainerProperties("records", "/kind");
+            properties.IndexingPolicy.CompositeIndexes.Add(
+            [
+                new CompositePath { Path = "/data/started", Order = CompositePathSortOrder.Descending },
+                new CompositePath { Path = "/id", Order = CompositePathSortOrder.Descending },
+            ]);
+            var container = (await database.CreateContainerAsync(properties, cancellationToken: ct)).Container;
             var blobs = blobService.GetBlobContainerClient(resourceName);
             await blobs.CreateAsync(cancellationToken: ct);
             try
             {
                 var records = new CosmosRecords(container);
                 await VerifyStorage(records, new BlobAudio(blobs), ct);
+                var now = DateTimeOffset.UtcNow;
+                var lease = new MediaLease("NTtest", 1, "test", "opening", 0, now.AddSeconds(30), now.AddHours(1));
+                await records.Update<MediaLease>("nttlease", lease.Id, _ => lease, ct);
+                var contenders = Enumerable.Range(0, 4).Select(index =>
+                    new CosmosRecords(container).Update<MediaLease>("nttlease", lease.Id, old => old!.Owner == null ? old with { Owner = $"owner-{index}" } : old, ct));
+                var owners = await Task.WhenAll(contenders);
+                Assert.NotNull(owners[0].Owner);
+                Assert.Single(owners.Select(o => o.Owner).Distinct());
+                await VerifyTwilioOwnership(container, ct);
                 var entry = new AuditEntry("001", DateTimeOffset.UtcNow, "Tester", null, "History", null, 200);
                 await records.Update<AuditEntry>("audit", entry.Id, _ => entry, ct);
                 Assert.Equal(entry.Id, Assert.Single(await records.AuditPage("002", ct)).Id);
@@ -109,6 +124,31 @@ public sealed class StorageIntegrationTests
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             await database.DeleteAsync(cancellationToken: cleanup.Token);
         }
+    }
+
+    private static async Task VerifyTwilioOwnership(Container container, CancellationToken ct)
+    {
+        const string id = "CA00000000000000000000000000000002";
+        var options = new PhoneOptions { PublicOrigin = "https://example.test", TwilioAuthToken = Guid.NewGuid().ToString("N") };
+        var phone = new Telephony(options);
+        TwilioRecovery Worker(CosmosRecords store) => new(new Calls(store), store, phone, options, TimeProvider.System, NullLogger<TwilioRecovery>.Instance);
+        var records = new CosmosRecords(container);
+        var calls = new Calls(records);
+        using var first = Worker(records);
+        using var second = Worker(new CosmosRecords(container));
+        await calls.Start(id, "anonymous", Publication.Initial, ct);
+        await first.Open(id, "案内", null, ct);
+        var initial = (await calls.Get(id, ct))!;
+        var token = phone.StreamToken(initial.Twilio!.Key(id));
+        var owners = await Task.WhenAll(first.Accept(initial, token, ct), second.Accept(initial, token, ct));
+        var owner = Assert.Single(owners, item => item != null)!;
+        await calls.Update(id, old => old with { Status = "answering" }, ct);
+        await Task.WhenAll(first.Redirect(id, owner.Attempt, ct), second.Redirect(id, owner.Attempt, ct));
+        var next = (await calls.Get(id, ct))!;
+        Assert.Equal(2, next.Twilio!.Generation);
+        Assert.Null(await calls.OwnedGeneration(id, owner.Attempt, ct));
+        Assert.Null(await second.Accept(next, token, ct));
+        Assert.NotNull(await second.Accept(next, phone.StreamToken(next.Twilio.Key(id)), ct));
     }
 
     private static BlobServiceClient CreateBlobService()
@@ -178,6 +218,16 @@ public sealed class StorageIntegrationTests
         Assert.NotNull(wav);
         Assert.Equal("RIFF"u8.ToArray(), wav[..4]);
         Assert.Equal(44 + (160 * 4), wav.Length);
+
+        await calls.Start("NTdomestic", "050-0000-0101", published, ct);
+        await calls.Start("NTinternational", "815000000101", published, ct);
+        await calls.Start("NTother", "+8150000001012", published, ct);
+        var admin = new Controllers.AdminController(settings, calls, audio);
+        var page = (await admin.History(null, null, call.From, null, null, null, null, null, null, ct: ct)).Value;
+        Assert.NotNull(page);
+        Assert.Equal(3, page.Total);
+        Assert.Equal(3, page.Items.Length);
+        Assert.DoesNotContain(page.Items, item => item.Id == "NTother");
     }
 
     private static string Required(string name) =>

@@ -5,13 +5,28 @@ targetScope = 'resourceGroup'
 @maxLength(14)
 param prefix string
 param location string = resourceGroup().location
-param foundryAccountName string
-param foundryProject string
-param foundryResourceGroup string = resourceGroup().name
+param openAIAccountName string
+param azureOpenAIEndpoint string = 'https://${openAIAccountName}.openai.azure.com/openai/v1/'
+param openAIResourceGroup string = resourceGroup().name
 param liveDeployment string
 param responsesDeployment string
 param entraTenantId string = tenant().tenantId
 param entraClientId string
+
+@description('NTT CPaaS 使用時は契約先の HTTPS オリジンを指定。空の場合は Twilio を使用します。')
+param nttBaseUrl string = ''
+param nttNumber string = ''
+param nttWebsocketEndpointConfigId string = ''
+param twilioRecoveryEnabled bool = true
+param nttRecoveryEnabled bool = true
+param nttTransferEnabled bool = true
+
+@minValue(1)
+@maxValue(3)
+@description('ブラウザー受電と手動介入は単一インスタンスのみ。')
+param instanceCount int = 1
+
+var useNtt = !empty(nttBaseUrl)
 
 var suffix = uniqueString(subscription().id, resourceGroup().id)
 var webName = '${prefix}-phone-${suffix}'
@@ -120,6 +135,30 @@ resource docs 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@202
     resource: {
       id: container
       defaultTtl: -1
+      indexingPolicy: {
+        automatic: true
+        indexingMode: 'consistent'
+        compositeIndexes: [
+          [
+            {
+              path: '/data/started'
+              order: 'descending'
+            }
+            {
+              path: '/id'
+              order: 'descending'
+            }
+          ]
+        ]
+        includedPaths: [
+          { path: '/*' }
+        ]
+        excludedPaths: [
+          { path: '/data/transcriptParts/*' }
+          { path: '/data/finalUsage/*' }
+          { path: '/data/durableBatches/*' }
+        ]
+      }
       partitionKey: {
         paths: [
           '/kind'
@@ -150,6 +189,7 @@ resource plan 'Microsoft.Web/serverfarms@2024-04-01' = {
   kind: 'linux'
   sku: {
     name: 'B1'
+    capacity: instanceCount
   }
   properties: {
     reserved: true
@@ -165,6 +205,7 @@ resource web 'Microsoft.Web/sites@2024-04-01' = {
   }
   properties: {
     serverFarmId: plan.id
+    clientAffinityEnabled: instanceCount == 1
     httpsOnly: true
     siteConfig: {
       alwaysOn: true
@@ -184,7 +225,7 @@ resource settings 'Microsoft.Web/sites/config@2024-04-01' = {
     ASPNETCORE_ENVIRONMENT: 'Production'
     Phone__PublicOrigin: 'https://${web.properties.defaultHostName}'
     Phone__LaunchVite: 'false'
-    Phone__FoundryProject: 'https://${foundryAccountName}.services.ai.azure.com/api/projects/${foundryProject}'
+    Phone__AzureOpenAIEndpoint: azureOpenAIEndpoint
     Phone__LiveModel: liveDeployment
     Phone__ResponsesModel: responsesDeployment
     Phone__CosmosEndpoint: cosmos.properties.documentEndpoint
@@ -195,9 +236,17 @@ resource settings 'Microsoft.Web/sites/config@2024-04-01' = {
     Phone__EntraTenantId: entraTenantId
     Phone__EntraClientId: entraClientId
     Phone__EntraClientSecret: '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/entra-client-secret/)'
-    Phone__TwilioAccountSid: '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-account-sid/)'
-    Phone__TwilioAuthToken: '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-auth-token/)'
-    Phone__TwilioNumber: '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-number/)'
+    Phone__TwilioAccountSid: useNtt ? '' : '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-account-sid/)'
+    Phone__TwilioAuthToken: useNtt ? '' : '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-auth-token/)'
+    Phone__TwilioRecoveryEnabled: string(!useNtt && twilioRecoveryEnabled)
+    Phone__TwilioNumber: useNtt ? '' : '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-number/)'
+    Phone__NttCpaasBaseUrl: nttBaseUrl
+    Phone__NttCpaasNumber: nttNumber
+    Phone__NttCpaasWebsocketEndpointConfigId: nttWebsocketEndpointConfigId
+    Phone__NttCpaasTransferEnabled: string(nttTransferEnabled)
+    Phone__NttCpaasRecoveryEnabled: string(useNtt && nttRecoveryEnabled)
+    Phone__NttCpaasApiKey: useNtt ? '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/ntt-api-key/)' : ''
+    Phone__NttCpaasWebhookSecret: useNtt ? '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/ntt-webhook-secret/)' : ''
   }
 }
 
@@ -231,12 +280,11 @@ resource cosmosRole 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@20
   }
 }
 
-module foundryRole 'foundry-access.bicep' = {
-  name: '${webName}-foundry-access'
-  scope: resourceGroup(foundryResourceGroup)
+module openAIRole 'openai-access.bicep' = {
+  name: '${webName}-openai-access'
+  scope: resourceGroup(openAIResourceGroup)
   params: {
-    accountName: foundryAccountName
-    projectName: foundryProject
+    accountName: openAIAccountName
     principalId: web.identity.principalId
   }
 }

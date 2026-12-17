@@ -1,0 +1,7 @@
+name: 中国語応対
+language: zh-CN
+steps:
+  - say: "请明天给我回电话。"
+expect:
+  callbackRequired: true
+  requiredTopics: [中国語での返答]

@@ -1,4 +1,20 @@
-- "もしもし、テストの田中と申します。"
-- "山田さんはいらっしゃいますか？"
-- "明日の打ち合わせについて、折り返しをお願いします。"
-- "よろしくお願いします。失礼します。"
+name: 折り返し受付テスト
+language: ja-JP
+caller:
+  phone: "+81300000000"
+settings:
+  allowQa: false
+  allowTransfer: false
+  notify: true
+steps:
+  - say: "田中と申します。"
+  - say: "山田さんはいらっしゃいますか？"
+  - say: "明日の午前中に折り返してください。"
+  - say: "よろしくお願いします。失礼します。"
+expect:
+  callbackRequired: true
+  transferred: false
+  caseCreated: true
+  forbiddenFunctions: [request_transfer, search_knowledge]
+  requiredTopics: [折り返し]
+  minimumQualityScore: 80
