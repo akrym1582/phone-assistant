@@ -1205,7 +1205,7 @@ public sealed class CallTests
     {
         public Channel<Connection> Connections { get; } = Channel.CreateUnbounded<Connection>();
 
-        public async Task<JsonSocket> Connect(string version, CancellationToken ct)
+        public async Task<JsonSocket> Connect(string version, Prompts prompts, CancellationToken ct)
         {
             var wire = new Connection(version);
             await Connections.Writer.WriteAsync(wire, ct);

@@ -222,7 +222,7 @@ sealed class DemoTwilio : ITwilioUpdates
 
 sealed class DemoFoundry : ILiveConnection
 {
-    public Task<JsonSocket> Connect(string version, CancellationToken ct) =>
+    public Task<JsonSocket> Connect(string version, Prompts prompts, CancellationToken ct) =>
         Task.FromException<JsonSocket>(new InvalidOperationException("The screenshot fixture has no external voice session."));
 }
 

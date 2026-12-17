@@ -41,6 +41,18 @@ public sealed class PhoneOptions
     /// </remarks>
     public string TwilioNumber { get; set; } = string.Empty;
 
+    /// <summary>Gets or sets the AzureOpenAIEndpoint setting.</summary>
+    /// <remarks>Azure OpenAI の /openai/v1/ URL を指定します。空なら Foundry を使います。</remarks>
+    public string AzureOpenAIEndpoint { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the AzureOpenAIApiKey setting.</summary>
+    /// <remarks>Azure OpenAI の推論専用キーです。空なら Entra 認証を使います。</remarks>
+    public string AzureOpenAIApiKey { get; set; } = string.Empty;
+
+    /// <summary>Gets or sets the ManagedIdentityClientId setting.</summary>
+    /// <remarks>ユーザー割り当て ID のクライアント ID です。空なら既定の認証を使います。</remarks>
+    public string ManagedIdentityClientId { get; set; } = string.Empty;
+
     /// <summary>
     /// Gets or sets the URL of the Foundry project hosting the agent.
     /// </summary>

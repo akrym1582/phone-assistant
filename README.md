@@ -40,10 +40,26 @@
 
 **受電履歴** のリスクは新規通話で取得できた文字起こしに基づく AI の参考判定です。通常業務は低、不審な勧誘や強い苦情は中、詐欺や重大な被害の疑いは高とします。情報不足・失敗・過去の未評価は区別します。電話転送後など記録されない区間は判定できません。理由と推奨対応は詳細画面で確認できます。
 
+### Azure OpenAI v1 から GPT-Live に接続する
+
+App Service の環境変数に次の値を設定します。Live API と Responses API が利用できるリソースを選んでください。
+
+| 環境変数 | 設定値 |
+| --- | --- |
+| `Phone__AzureOpenAIEndpoint` | `https://<resource>.openai.azure.com/openai/v1/` |
+| `Phone__LiveModel` | GPT-Live のデプロイ名 |
+| `Phone__ResponsesModel` | 委任と通話後の分析に使う Responses 対応モデルのデプロイ名 |
+| `Phone__AzureOpenAIApiKey` | キー認証時だけ Key Vault 参照などで指定。省略時は Entra 認証 |
+| `Phone__ManagedIdentityClientId` | ユーザー割り当てマネージド ID のクライアント ID（GUID）。システム割り当ての場合は省略 |
+
+`AzureOpenAIEndpoint` は `FoundryProject` より優先されます。設定公開時にはアプリ内に版を保存し、着信時に [Live API](https://developers.openai.com/api/reference/resources/live/primary-websocket/) の `/openai/v1/live/sessions` に WebSocket で接続します。公開だけでは接続確認はできません。接続方式を切り替えたら設定を再公開し、テスト会話で確認してください。直接接続を使わない場合はエンドポイントとキーを両方省略し、従来の Foundry プロジェクトを指定します。
+
+ユーザー割り当て ID は事前に App Service に関連付け、利用する Cosmos DB、Blob、Speech、Graph、AI への権限を付与します。既存の Bicep はシステム割り当て用です。キー認証は Live と Responses にのみ適用されます。開発時にクライアント ID を省略すると Graph 以外は DefaultAzureCredential を使います。
+
 ### 分析とメールの環境設定
 
-- 分析には `Phone__FoundryProject` と同じアカウントの OpenAI v1 Responses API と `Phone__ResponsesModel` を使います。実行 ID にアカウントでの推論権限（Cognitive Services OpenAI User など）を付与し、JSON モード対応モデルを指定します。
-- メールは Microsoft Graph の `POST /v1.0/users/{送信元}/sendMail` で送ります。Graph 認証は Development を含む全環境でシステム割り当てマネージド ID を使用します。ローカルの Azure CLI サインインでは送信できません。App Service のシステム割り当てマネージド ID に Graph のアプリケーション権限 `Mail.Send` を付与し、Exchange Online で送信対象のメールボックスに権限を限定してください。管理画面のサインイン権限とは別です。
+- 分析には直接接続先または `Phone__FoundryProject` と同じアカウントの OpenAI v1 Responses API と `Phone__ResponsesModel` を使います。Entra 認証時は実行 ID にアカウントでの推論権限（Cognitive Services OpenAI User など）を付与し、JSON モード対応モデルを指定します。
+- メールは Microsoft Graph の `POST /v1.0/users/{送信元}/sendMail` で送ります。Graph 認証は Development を含む全環境でマネージド ID（既定はシステム割り当て） を使用します。ローカルの Azure CLI サインインでは送信できません。App Service で選択したマネージド ID に Graph のアプリケーション権限 `Mail.Send` を付与し、Exchange Online で送信対象のメールボックスに権限を限定してください。管理画面のサインイン権限とは別です。
 - 固定の送信元を使う場合は `Phone__EmailSender`（appsettings の `Phone.EmailSender`）に送信元メールボックスの UPN を設定します。空なら個人別設定の報告先を送信元にも使います。この場合は宛先本人のメールアドレスが送信可能な Microsoft 365 メールボックスの UPN と一致する必要があります。外部宛ては固定の送信元を指定してください。詳細リンクには `Phone__PublicOrigin` を使います。
 - 終了後に録音復元と文字起こしを最大5分待ち、分析は最大3回試みます。分析できない場合も本人宛てに着信情報を送ります。宛先は着信時の公開版に固定されます。メールには要約・折り返し・応対結果を含め、録音やリスク判定は添付しません。「送信受付済」は Graph が要求を受け付けた状態です。結果不明時には自動再送せず、運用担当者がサービス側の履歴を確認してください。
 
@@ -141,7 +157,7 @@ dotnet run --project PhoneAssistant
 `Phone__TwilioAuthToken` と `Phone__NttCpaasApiKey` を両方空にして起動すると、電話とブラウザーの受電が停止し、対話端末から会話できます。管理画面を使わずに試すには次の手順で起動します。
 
 1. マイクとスピーカーがある PC に SDL2 を用意します。Ubuntu は `libsdl2-2.0-0`、macOS は `brew install sdl2`、Windows は実行環境と同じアーキテクチャの `SDL2.dll` を PATH の通った場所に置きます。
-2. `Phone__FoundryProject` にプロジェクト URL、`Phone__LiveModel` と `Phone__ResponsesModel` にデプロイ名を設定します。開発環境では `az login` などで Foundry にアクセスできるアカウントにサインインします。
+2. Azure OpenAI v1 の場合は上記の直接接続設定を使います。Foundry の場合は `Phone__FoundryProject` にプロジェクト URL、`Phone__LiveModel` と `Phone__ResponsesModel` にデプロイ名を設定します。開発環境では `az login` などで Foundry にアクセスできるアカウントにサインインします。
 3. リポジトリ直下で `dotnet run --project PhoneAssistant -- --Phone:LaunchVite=false` を実行します。Enter で開始します。初回は Y で初期プロンプトとナレッジを公開します。公開済みの場合はその版を使います。
 4. 既定のマイクに話しかけると、既定のスピーカーから AI が応答します。Enter で会話を終了し、Ctrl+C でアプリを終了します。
 

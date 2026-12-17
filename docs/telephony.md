@@ -20,7 +20,11 @@
 
 着信と通話ステータスの Webhook は Twilio に登録します。音声ストリームと転送試行のコールバック先は、アプリが都度 TwiML に設定します。 [Twilio 連携コード](../PhoneAssistant/Controllers/TwilioController.cs) · [Media Streams の公式イベント仕様](https://www.twilio.com/docs/voice/media-streams/websocket-messages)
 
-## Foundry と音声中継
+## GPT-Live と音声中継
+
+- Azure OpenAI v1 の直接接続では、基底 URL のスキームを wss に変更し、`live/sessions` を追加します。最初の `session.start` でモデル、個人別の指示と許可された関数、Responses 委任、PCMU 8 kHz、`store=false` を指定し、`session.started` を待ちます。挨拶は `session.input` の developer メッセージで指示するため、文言や発話開始はモデルに依存します。
+
+### Foundry プロジェクト経由
 
 - Foundry の GPT-Live Voice Agent のプレビューを使用します。エージェントの定義は `kind: voice`、`sub_protocol: live`、`model_type: self_deployed` で、入出力の音声形式は `audio/pcmu`・8 kHz です。
 - WebSocket は、プロジェクト URL 配下の `/agents/{agent}/endpoint/protocols/voice/live/sessions` に接続します。クエリに `api-version=v1`、`agent_version_override={version}`、`store=false` を付けます。トークンのスコープは `https://ai.azure.com/.default`、プレビューのヘッダーは `Foundry-Features: VoiceAgents=V1Preview` です。

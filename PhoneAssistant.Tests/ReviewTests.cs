@@ -63,6 +63,8 @@ public sealed class ReviewTests
         var options = new PhoneOptions
         {
             FoundryProject = "https://sample.services.ai.azure.com/api/projects/test",
+            AzureOpenAIEndpoint = sender.Length == 0 ? "https://sample.openai.azure.com/openai/v1/" : string.Empty,
+            AzureOpenAIApiKey = sender.Length == 0 ? "test-only" : string.Empty,
             EmailSender = sender,
         };
         var review = new CallReview(calls, settings, options, new Credential("analysis"), new Credential("graph"), http, NullLogger<CallReview>.Instance);
@@ -78,6 +80,8 @@ public sealed class ReviewTests
         await review.Process(ended, ct);
         var analyzed = await calls.Get(call.Id, ct);
         Assert.Equal("高", analyzed?.Assessment?.Risk);
+        Assert.Equal(sender.Length == 0 ? "https://sample.openai.azure.com/openai/v1/responses" : "https://sample.services.ai.azure.com/openai/v1/responses", http.AnalysisEndpoint);
+        Assert.Equal(sender.Length == 0 ? "test-only" : "Bearer analysis", http.AnalysisAuth);
         await Task.WhenAll(review.Process(analyzed!, ct), review.Process(analyzed!, ct));
         await review.Process(ended, ct);
         Assert.Equal("accepted", (await calls.Get(call.Id, ct))?.MailState);
@@ -90,6 +94,55 @@ public sealed class ReviewTests
         Assert.Equal("insufficient", (await calls.Get(silent.Id, ct))?.AnalysisState);
     }
 
+    /// <summary>Live の開始時にモデル、挨拶、権限を固定し、認証情報は本文に含めません。</summary>
+    /// <param name="key">空の場合は Entra トークンを使用します。</param>
+    /// <returns>模擬認証と公開を待つタスク。</returns>
+    [Theory]
+    [InlineData("")]
+    [InlineData("test-only")]
+    public async Task LiveStart(string key)
+    {
+        var options = new PhoneOptions
+        {
+            AzureOpenAIEndpoint = "https://sample.openai.azure.com/openai/v1/",
+            AzureOpenAIApiKey = key,
+            LiveModel = "voice-deployment",
+            ResponsesModel = "backend",
+        };
+        using var http = new Transport();
+        var credential = new Credential("analysis");
+        var ct = TestContext.Token;
+        var header = await AzureInference.Header(options, credential, ct);
+        Assert.Equal(key.Length == 0 ? ("Authorization", "Bearer analysis") : ("api-key", key), header);
+        Assert.Equal("wss://sample.openai.azure.com/openai/v1/live/sessions", AzureInference.LiveEndpoint(options).AbsoluteUri);
+        var foundry = new Foundry(options, credential, http);
+        var prompts = new Prompts("system", "hello", "routing", "fallback") { AllowTransfer = false };
+        var version = await foundry.Publish(prompts, ct);
+        Assert.True(foundry.CanReuse(version));
+        Assert.False(foundry.CanReuse("1"));
+        Assert.False(new Foundry(new PhoneOptions(), credential, http).CanReuse(version));
+        var start = JsonSerializer.SerializeToElement(foundry.Start(prompts));
+        Assert.Equal("session.start", start.Text("type"));
+        Assert.DoesNotContain("test-only", start.GetRawText());
+        var session = start.GetProperty("session");
+        Assert.Equal("voice-deployment", session.Text("model"));
+        Assert.False(session.GetProperty("store").GetBoolean());
+        Assert.Contains("hello", session.GetProperty("input")[0].GetProperty("content")[0].Text("text"));
+        Assert.Equal("audio/pcmu", session.GetProperty("audio").GetProperty("format").Text("type"));
+        var backend = session.GetProperty("delegation").GetProperty("responses");
+        Assert.Equal("backend", backend.Text("model"));
+        Assert.Equal(["search_knowledge", "record_knowledge_use"], backend.GetProperty("tools").EnumerateArray().Select(tool => tool.Text("name")));
+    }
+
+    /// <summary>暗号化されない接続先や異なる API パスにキーを送信しません。</summary>
+    /// <param name="url">拒否すべき接続先。</param>
+    [Theory]
+    [InlineData("http://example.org/openai/v1/")]
+    [InlineData("https://example.org/api/projects/test")]
+    [InlineData("https://example.org/openai/v1/?api-version=test")]
+    public void RejectInvalidEndpoint(string url) =>
+        Assert.Throws<InvalidOperationException>(() => AzureInference.LiveEndpoint(new PhoneOptions { AzureOpenAIEndpoint = url }));
+
     private sealed class Credential(string token) : TokenCredential
     {
         public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) => new(token, DateTimeOffset.MaxValue);
@@ -100,6 +153,10 @@ public sealed class ReviewTests
 
     private sealed class Transport : HttpMessageHandler, IHttpClientFactory
     {
+        public string? AnalysisEndpoint { get; private set; }
+
+        public string? AnalysisAuth { get; private set; }
+
         public string? Authorization { get; private set; }
 
         public string? Endpoint { get; private set; }
@@ -113,11 +170,14 @@ public sealed class ReviewTests
             object result = new { status = "Succeeded" };
             if (request.RequestUri!.AbsolutePath.EndsWith("/responses", StringComparison.Ordinal))
             {
+                AnalysisEndpoint = request.RequestUri.AbsoluteUri;
+                AnalysisAuth = request.Headers.TryGetValues("api-key", out var keys) ? keys.Single() : request.Headers.Authorization?.ToString();
                 var text = JsonSerializer.Serialize(new Assessment("高", "送金要求", "確認", "送金", "不明", "不明"));
                 result = new { output = new[] { new { type = "message", content = new[] { new { type = "output_text", text } } } } };
             }
             else if (request.Method == HttpMethod.Post)
             {
+                Assert.False(request.Headers.Contains("api-key"));
                 var body = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken);
                 Authorization = request.Headers.Authorization?.ToString();
                 Endpoint = request.RequestUri.AbsoluteUri;

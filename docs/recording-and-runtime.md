@@ -42,3 +42,7 @@
 | Key Vault / マネージド ID        | 電話サービスの資格情報と Entra のクライアントシークレットは Key Vault で管理します。Azure 上のサービス連携は App Service のマネージド ID を使います。                               |
 
 ローカルで Cosmos DB や Blob Storage の接続先を省略した場合は、該当するデータを `PhoneAssistant/App_Data` に保存します。初期インフラは Bicep で管理します。実環境での設定・導入手順は [プロジェクトの README](../README.md) を参照してください。 [アプリの構成](../PhoneAssistant/Program.cs) · [初期インフラ](../infra/main.bicep)
+
+### Azure OpenAI v1 を使う場合
+
+Phone__AzureOpenAIEndpoint に HTTPS の /openai/v1/ URL を指定すると、公開版の指示と個人別権限から GPT-Live セッションを作成し、通話後の分析を同じベース URL の Responses に送ります。不正な URL は拒否します。Phone__AzureOpenAIApiKey があればこの二つの接続だけで使用し、省略時は Entra 認証を使います。エンドポイントを省略すると従来の Foundry 接続を使います。Phone__ManagedIdentityClientId を指定すると Graph を含む Azure のトークン取得にそのユーザー割り当て ID を使用します。
