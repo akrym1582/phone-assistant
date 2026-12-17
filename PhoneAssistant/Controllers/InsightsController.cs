@@ -24,6 +24,29 @@ public sealed class InsightsController(IRecords records) : ControllerBase
         return rows.Where(x => x.Expires > DateTimeOffset.UtcNow).ToArray();
     }
 
+    /// <summary>通話中の分析だけを一覧と詳細にまとめて返します。閲覧で推論は実行しません。</summary>
+    /// <param name="calls">通話中の ID と会話テストの一時結果。</param>
+    /// <param name="ct">読み取りの中断。</param>
+    /// <returns>終了・失効した通話を除いた途中結果。</returns>
+    [HttpGet("live")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<CallInsights[]> Live([FromServices] Calls calls, CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var rows = new List<CallInsights>();
+        await foreach (var call in calls.Live(ct))
+        {
+            var row = call.Id.StartsWith("console-", StringComparison.Ordinal)
+                ? calls.ActiveTest?.Analysis : await records.Read<CallInsights>("insight", call.Id, ct);
+            if (row is { Live: true } && row.Id == call.Id && row.Expires > now)
+            {
+                rows.Add(row);
+            }
+        }
+
+        return rows.ToArray();
+    }
+
     /// <summary>発言の受付後に更新される分析を取得します。</summary>
     /// <param name="id">通話 ID。</param>
     /// <param name="ct">読み込みの中止。</param>

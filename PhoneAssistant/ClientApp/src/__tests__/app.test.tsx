@@ -260,6 +260,52 @@ describe("設定と部署", () => {
 });
 
 describe("ライブ監視", () => {
+  it("一覧のバッジと選択した通話の分析を通話 ID で対応させる", async () => {
+    const second = { ...call, id: "console-test", from: "AI 会話テスト" };
+    mockApi({
+      "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
+      "GET /api/center": { data: { features: ["risk", "emotion", "assist"] } },
+      "GET /api/live": { data: [call, second] },
+      "GET /api/insights/live": {
+        data: [
+          {
+            id: second.id,
+            live: true,
+            risk: "低",
+            emotion: "平静",
+            reason: "営業時間の照会",
+            updated: started,
+          },
+          {
+            id: call.id,
+            live: true,
+            risk: "高",
+            emotion: "不安",
+            previousEmotion: "困惑",
+            emotionReason: "確認を急いでいる",
+            reason: "誤送信の可能性",
+            suggestion: "送信先を確認",
+            updated: started,
+          },
+        ],
+      },
+    });
+    const { user } = openPage();
+    await user.click(
+      await screen.findByRole("button", {
+        name: /819011112222.*高リスク.*不安/,
+      }),
+    );
+    expect(screen.getByText("確認を急いでいる")).toBeVisible();
+    expect(screen.getByText("困惑")).toBeVisible();
+    expect(screen.getByText("送信先を確認")).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: /AI 会話テスト.*低リスク.*平静/ }),
+    );
+    expect(screen.getByText("営業時間の照会")).toBeVisible();
+    expect(screen.queryByText("誤送信の可能性")).toBeNull();
+  });
+
   it("再接続時に差分が先に届いても終了した通話を消す", async () => {
     const replacement = {
       ...call,

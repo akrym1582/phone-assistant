@@ -12,6 +12,7 @@ type Insight = {
   severe: boolean;
   summary: string;
   emotion: string;
+  emotionReason?: string;
   risk: string;
   reason: string;
   urgency: string;
@@ -79,7 +80,12 @@ function Details({ row }: { row: Insight }) {
           リスク {row.risk} {row.reason}
         </p>
       )}
-      {row.emotion && <p>感情の推定 {row.emotion}</p>}
+      {row.emotion && (
+        <p>
+          感情の推定 {row.emotion}
+          {row.emotionReason && `（${row.emotionReason}）`}
+        </p>
+      )}
       {row.suggestion && (
         <p className="whitespace-pre-line">担当者向け提案 {row.suggestion}</p>
       )}
