@@ -1211,7 +1211,7 @@ public sealed partial class CallTests
         }
 
         Assert.Equal(new[] { "answer", "say", "connect" }, app.Ntt.Actions);
-        Assert.Equal(new NttLink("room", "media"), (await app.Services.GetRequiredService<Calls>().Get("NTabc", ct))!.Ntt);
+        Assert.Equal(new NttLink("room", "media", "1"), (await app.Services.GetRequiredService<Calls>().Get("NTabc", ct))!.Ntt);
         var data = app.Ntt.Body.GetProperty("callRequest").GetProperty("customData");
         var client = app.Server.CreateWebSocketClient();
         var uri = new Uri("ws://localhost/ntt/media");
@@ -1224,6 +1224,8 @@ public sealed partial class CallTests
                 ["content-type"] = "audio/l16;rate=8000",
                 ["token"] = token,
                 ["historyId"] = data.Text("historyId"),
+                ["generation"] = data.Text("generation"),
+                ["attemptId"] = data.Text("attemptId"),
             };
             await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(hello).AsMemory(), WebSocketMessageType.Text, true, ct);
             return socket;

@@ -93,6 +93,14 @@ public sealed class StorageIntegrationTests
             {
                 var records = new CosmosRecords(container);
                 await VerifyStorage(records, new BlobAudio(blobs), ct);
+                var now = DateTimeOffset.UtcNow;
+                var lease = new NttLease("NTtest", 1, "test", "opening", 0, now.AddSeconds(30), now.AddHours(1));
+                await records.Update<NttLease>("nttlease", lease.Id, _ => lease, ct);
+                var contenders = Enumerable.Range(0, 4).Select(index =>
+                    new CosmosRecords(container).Update<NttLease>("nttlease", lease.Id, old => old!.Owner == null ? old with { Owner = $"owner-{index}" } : old, ct));
+                var owners = await Task.WhenAll(contenders);
+                Assert.NotNull(owners[0].Owner);
+                Assert.Single(owners.Select(o => o.Owner).Distinct());
                 var entry = new AuditEntry("001", DateTimeOffset.UtcNow, "Tester", null, "History", null, 200);
                 await records.Update<AuditEntry>("audit", entry.Id, _ => entry, ct);
                 Assert.Equal(entry.Id, Assert.Single(await records.AuditPage("002", ct)).Id);

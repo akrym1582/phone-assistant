@@ -13,6 +13,20 @@ param responsesDeployment string
 param entraTenantId string = tenant().tenantId
 param entraClientId string
 
+@description('NTT CPaaS 使用時は契約先の HTTPS オリジンを指定。空の場合は Twilio を使用します。')
+param nttBaseUrl string = ''
+param nttNumber string = ''
+param nttWebsocketEndpointConfigId string = ''
+param nttRecoveryEnabled bool = false
+param nttTransferEnabled bool = true
+
+@minValue(1)
+@maxValue(3)
+@description('ブラウザー受電と手動介入は単一インスタンスのみ。')
+param instanceCount int = 1
+
+var useNtt = !empty(nttBaseUrl)
+
 var suffix = uniqueString(subscription().id, resourceGroup().id)
 var webName = '${prefix}-phone-${suffix}'
 var storageName = '${prefix}${suffix}'
@@ -174,6 +188,7 @@ resource plan 'Microsoft.Web/serverfarms@2024-04-01' = {
   kind: 'linux'
   sku: {
     name: 'B1'
+    capacity: instanceCount
   }
   properties: {
     reserved: true
@@ -189,6 +204,7 @@ resource web 'Microsoft.Web/sites@2024-04-01' = {
   }
   properties: {
     serverFarmId: plan.id
+    clientAffinityEnabled: instanceCount == 1
     httpsOnly: true
     siteConfig: {
       alwaysOn: true
@@ -219,9 +235,16 @@ resource settings 'Microsoft.Web/sites/config@2024-04-01' = {
     Phone__EntraTenantId: entraTenantId
     Phone__EntraClientId: entraClientId
     Phone__EntraClientSecret: '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/entra-client-secret/)'
-    Phone__TwilioAccountSid: '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-account-sid/)'
-    Phone__TwilioAuthToken: '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-auth-token/)'
-    Phone__TwilioNumber: '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-number/)'
+    Phone__TwilioAccountSid: useNtt ? '' : '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-account-sid/)'
+    Phone__TwilioAuthToken: useNtt ? '' : '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-auth-token/)'
+    Phone__TwilioNumber: useNtt ? '' : '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-number/)'
+    Phone__NttCpaasBaseUrl: nttBaseUrl
+    Phone__NttCpaasNumber: nttNumber
+    Phone__NttCpaasWebsocketEndpointConfigId: nttWebsocketEndpointConfigId
+    Phone__NttCpaasTransferEnabled: string(nttTransferEnabled)
+    Phone__NttCpaasRecoveryEnabled: string(useNtt && nttRecoveryEnabled)
+    Phone__NttCpaasApiKey: useNtt ? '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/ntt-api-key/)' : ''
+    Phone__NttCpaasWebhookSecret: useNtt ? '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/ntt-webhook-secret/)' : ''
   }
 }
 

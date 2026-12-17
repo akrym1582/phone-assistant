@@ -22,9 +22,16 @@ public sealed class CallTools(Calls calls, Telephony telephony, ITwilioUpdates u
     /// <param name="publication">同じ通話を通して使用する公開版。</param>
     /// <param name="request">委任と関数呼び出しを特定できる要求。</param>
     /// <param name="ct">外部連携や記録更新を中止するためのトークン。</param>
+    /// <param name="attempt">NTT の音声接続を受理した試行。旧接続からの操作を拒否します。</param>
     /// <returns>委任側が応対を続けるための結果またはエラー情報。</returns>
-    public async Task<object> Execute(string call, Publication publication, FunctionRequest request, CancellationToken ct)
+    public async Task<object> Execute(string call, Publication publication, FunctionRequest request, CancellationToken ct, string? attempt = null)
     {
+        var generation = attempt == null ? null : await calls.OwnedGeneration(call, attempt, ct);
+        if (attempt != null && generation == null)
+        {
+            return new { error = "音声接続の担当が変わりました。" };
+        }
+
         if (publication.Settings.People.Length > 0)
         {
             var record = await calls.Get(call, ct) ?? throw new InvalidOperationException();
@@ -62,7 +69,7 @@ public sealed class CallTools(Calls calls, Telephony telephony, ITwilioUpdates u
 
                 return new { departments = departments.Select(d => new { d.Id, d.Name, d.Description, d.Examples }) };
             case "request_transfer":
-                return await Transfer(call, publication, request, fields, ct);
+                return await Transfer(call, publication, request, fields, generation, ct);
             default:
                 return new { error = "未定義の関数です。" };
         }
@@ -134,7 +141,7 @@ public sealed class CallTools(Calls calls, Telephony telephony, ITwilioUpdates u
     private bool Eligible(string call, Department department) =>
         department.Enabled && (!NttCpaas.IsHistoryId(call) || ntt?.CanDial(department) == true);
 
-    private async Task<object> Transfer(string call, Publication publication, FunctionRequest request, JsonElement fields, CancellationToken ct)
+    private async Task<object> Transfer(string call, Publication publication, FunctionRequest request, JsonElement fields, string? generation, CancellationToken ct)
     {
         var departmentId = fields.Text("departmentId");
         if (!fields.TryGetProperty("confirmed", out var confirmed) || confirmed.ValueKind != JsonValueKind.True ||
@@ -167,7 +174,7 @@ public sealed class CallTools(Calls calls, Telephony telephony, ITwilioUpdates u
 
         var reserved = await calls.Update(
             call,
-            old => old.Ended is not null || (conference && (old.Status != "answering" || old.Ntt == null || old.PublicationId != publication.Id)) || old.Transfers.Any(t =>
+            old => old.Ended is not null || (generation != null && old.Ntt?.Generation != generation) || (conference && (old.Status != "answering" || old.Ntt == null || old.PublicationId != publication.Id)) || old.Transfers.Any(t =>
             (t.Delegation == request.Delegation && t.ToolCall == request.CallId) || t.Result is "dialing" or "uncertain" or "answered")
                 ? old : old with { Transfers = [.. old.Transfers, reservation], Status = "transferring" },
             ct);

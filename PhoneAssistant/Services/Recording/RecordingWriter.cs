@@ -60,17 +60,18 @@ public sealed class RecordingWriter(
     public Capture Begin(CallRecord call, string segment, int seconds)
     {
         var capture = new Capture(call.Record);
-        capture.Completion = Persist(call.Id, segment, seconds, capture.Events.Reader);
+        capture.Completion = Persist(call.Id, call.Ntt?.Generation, segment, seconds, capture);
         return capture;
     }
 
-    private async Task Persist(string call, string segment, int seconds, ChannelReader<CaptureEvent> reader)
+    private async Task Persist(string call, string? generation, string segment, int seconds, Capture capture)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(seconds));
+        var reader = capture.Events.Reader;
         var sequence = 0;
         var heartbeat = DateTimeOffset.UtcNow;
-        while (await timer.WaitForNextTickAsync())
+        while (true)
         {
+            await capture.Signal.WaitAsync(TimeSpan.FromSeconds(seconds));
             List<CaptureEvent> events = [];
             while (reader.TryRead(out var item))
             {
@@ -82,7 +83,7 @@ public sealed class RecordingWriter(
                 var batch = sequence++;
                 try
                 {
-                    await SaveWithRetry(call, segment, batch, events);
+                    await SaveWithRetry(call, generation, segment, batch, events);
                 }
                 catch (Exception e)
                 {
@@ -113,7 +114,7 @@ public sealed class RecordingWriter(
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 try
                 {
-                    await calls.Update(call, old => old.Ended is null ? old with { Updated = heartbeat } : old, timeout.Token);
+                    await calls.Update(call, old => old.Ended is null && old.Ntt?.Generation == generation ? old with { Updated = heartbeat } : old, timeout.Token);
                 }
                 catch (Exception e)
                 {
@@ -128,7 +129,7 @@ public sealed class RecordingWriter(
         }
     }
 
-    private async Task SaveWithRetry(string call, string segment, int batch, List<CaptureEvent> events)
+    private async Task SaveWithRetry(string call, string? generation, string segment, int batch, List<CaptureEvent> events)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -152,7 +153,7 @@ public sealed class RecordingWriter(
 
                 await calls.Update(
                     call,
-                    old => old.DurableBatches.GetValueOrDefault(segment, -1) >= batch ? old : old with
+                    old => old.Ntt?.Generation != generation || old.DurableBatches.GetValueOrDefault(segment, -1) >= batch ? old : old with
                     {
                         Transcripts = old.Ended is null ? Merge(old.Transcripts, transcriptions) : old.Transcripts,
                         DurableBatches = new(old.DurableBatches) { [segment] = batch },
@@ -193,6 +194,9 @@ public sealed class RecordingWriter(
         /// </remarks>
         public bool Dropped => Volatile.Read(ref dropped) != 0;
 
+        /// <summary>Gets the flush signal. 保存処理に発話の境界を知らせます。</summary>
+        internal SemaphoreSlim Signal { get; } = new(0, 1);
+
         /// <summary>
         /// Gets the bounded queue shared with the background writer.
         /// </summary>
@@ -223,7 +227,23 @@ public sealed class RecordingWriter(
         /// <summary>
         /// この接続から新しいイベントが来ないことを知らせます。保存済みかは完了タスクで確認できます。
         /// </summary>
-        public void Complete() => Events.Writer.TryComplete();
+        public void Complete()
+        {
+            Events.Writer.TryComplete();
+            Flush();
+        }
+
+        /// <summary>発話の確定時にチャンクの通常保存時刻を待たずに書き出します。</summary>
+        internal void Flush()
+        {
+            lock (Signal)
+            {
+                if (Signal.CurrentCount == 0)
+                {
+                    Signal.Release();
+                }
+            }
+        }
 
         private void Write(CaptureEvent item)
         {

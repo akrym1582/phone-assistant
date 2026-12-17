@@ -81,6 +81,18 @@ public sealed class Calls(IRecords records)
         },
             ct);
 
+    /// <summary>外部操作を受け付ける直前に担当権を確認します。</summary>
+    /// <param name="id">元の履歴キー。</param>
+    /// <param name="attempt">認証済みの試行。</param>
+    /// <param name="ct">読み取り期限。</param>
+    /// <returns>転送予約の条件に使える現在の世代。失効時は空。</returns>
+    internal async Task<string?> OwnedGeneration(string id, string attempt, CancellationToken ct)
+    {
+        var lease = await records.Read<NttLease>("nttlease", id, ct);
+        return lease is { Phase: "active" } && lease.Attempt == attempt && lease.Due > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            ? lease.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+    }
+
     /// <summary>履歴画面がストアのページングに対応している場合に使用します。</summary>
     /// <returns>ローカルファイルの場合は空。</returns>
     internal CosmosRecords? HistoryStore() => records as CosmosRecords;

@@ -16,39 +16,42 @@ public sealed partial class NttCpaas
         target.Enabled && !target.WebReception && SettingsService.NormalizeNumber("+" + From) != null &&
         SettingsService.NormalizeNumber(target.Number) is { } number && !Accepts(number);
 
-    /// <summary>再接続を試行に結び付け、以前の接続の再利用を防ぎます。</summary>
-    /// <param name="id">元の着信の履歴キー。</param>
-    /// <param name="generation">再接続の試行 ID。初回は空。</param>
-    /// <param name="token">接続時に返された署名。</param>
-    /// <returns>署名が正しければ真。</returns>
-    internal bool ValidGeneration(string id, string generation, string token) =>
-        Enabled && IsHistoryId(id) && Equal(token, Token(generation.Length == 0 ? id : id + ":" + generation));
+    /// <summary>初回と復旧の両方で保存した試行に署名を結び付けます。</summary>
+    /// <param name="lease">有効期限を持つ音声接続の予約。</param>
+    /// <param name="hello">接続先が返したカスタムデータ。</param>
+    /// <returns>署名と世代が一致すれば真。</returns>
+    internal bool Authenticate(NttLease lease, JsonElement hello) =>
+        Enabled && hello.Text("historyId") == lease.Id && hello.Text("attemptId") == lease.Attempt &&
+        hello.Text("generation") == Generation(lease) && Equal(hello.Text("token"), Signature(lease));
 
-    /// <summary>着信に音声通話を追加し、制御に必要な識別子を読み取ります。</summary>
-    /// <param name="id">元の着信の履歴キー。</param>
+    /// <summary>初回だけ着信に接続し、復旧時は既存会議へ音声通話を追加します。</summary>
+    /// <param name="lease">発信前に永続化した試行。</param>
+    /// <param name="conference">初回のみ空。会議消失時に着信への再接続は行いません。</param>
     /// <param name="ct">処理の中断通知。</param>
-    /// <param name="generation">再接続の試行 ID。初回は空。</param>
-    /// <returns>会議と通話の識別子。応答本文がなければ空。</returns>
-    internal async Task<NttLink?> Connect(string id, CancellationToken ct, string generation = "")
+    /// <returns>応答した会議と音声通話の ID。</returns>
+    internal async Task<NttLink> Connect(NttLease lease, string? conference, CancellationToken ct)
     {
+        var path = conference == null ? $"calls/{Raw(lease.Id[2..])}/connect" : $"conferences/{Raw(conference)}/call";
         var result = await Request(
             HttpMethod.Post,
-            $"calls/{Raw(id[2..])}/connect",
+            path,
             new
             {
                 callRequest = new
                 {
                     endpoint = new { type = "WEBSOCKET", websocketEndpointConfigId = options.NttCpaasWebsocketEndpointConfigId },
-                    customData = new { historyId = id, generation, token = Token(generation.Length == 0 ? id : id + ":" + generation) },
+                    customData = new { historyId = lease.Id, generation = Generation(lease), attemptId = lease.Attempt, token = Signature(lease) },
                 },
             },
             ct);
-        if (result.ValueKind == JsonValueKind.Undefined)
+        var room = Raw(result.GetProperty("conference").Text("id"));
+        var media = Raw(result.GetProperty("call").Text("id"));
+        if ((conference != null && room != conference) || media == lease.Id[2..])
         {
-            return null;
+            throw new InvalidDataException();
         }
 
-        return new(Raw(result.GetProperty("conference").Text("id")), Raw(result.GetProperty("call").Text("id")), generation);
+        return new(room, media, Generation(lease));
     }
 
     /// <summary>AI の送話と受話を同時に切り替えます。</summary>
@@ -120,7 +123,11 @@ public sealed partial class NttCpaas
         }
     }
 
+    private static string Generation(NttLease lease) => lease.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
     private static string Raw(string value) => IsHistoryId("NT" + value) ? value : throw new InvalidDataException();
+
+    private string Signature(NttLease lease) => Token(FormattableString.Invariant($"{lease.Id}:{lease.Generation}:{lease.Attempt}:{lease.TicketUntil}"));
 
     private async Task<JsonElement> Request(HttpMethod method, string path, object? body, CancellationToken ct, bool read = true)
     {

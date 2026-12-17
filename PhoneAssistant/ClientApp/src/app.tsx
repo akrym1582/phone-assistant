@@ -100,6 +100,8 @@ const statuses: Record<string, string> = {
   human_connected: "部署と通話中",
   answered: "応答あり",
   ntt_connecting: "AI 接続中",
+  ntt_recovering: "音声接続を復旧中",
+  ntt_alert: "音声接続の確認が必要",
   transferred: "転送完了",
   transfer_ended: "転送先との通話終了",
   completed: "完了",

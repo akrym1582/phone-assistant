@@ -159,6 +159,9 @@ public sealed class PhoneOptions
     /// </remarks>
     public bool LaunchVite { get; set; } = true;
 
+    /// <summary>Gets or sets a value indicating whether lost media can be restored. 同一会議への再参加を実回線で確認した場合に有効にします。</summary>
+    public bool NttCpaasRecoveryEnabled { get; set; }
+
     /// <summary>Gets or sets a value indicating whether NTT phone transfers are enabled. 既定は有効です。外線転送を使わない環境では明示的に無効にします。</summary>
     public bool NttCpaasTransferEnabled { get; set; } = true;
 

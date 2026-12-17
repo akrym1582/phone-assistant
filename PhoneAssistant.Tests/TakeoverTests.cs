@@ -121,8 +121,8 @@ public sealed partial class CallTests
         var options = app.Services.GetRequiredService<PhoneOptions>();
         ConfigureNtt(options);
         options.TwilioAccountSid = string.Empty;
-        await app.Services.GetRequiredService<Calls>().Update(call, old => old with { Status = "ntt_connecting" }, ct);
-        await app.Services.GetRequiredService<NttCpaas>().Connect(call, ct);
+        var current = await app.Services.GetRequiredService<Calls>().Update(call, old => old with { Status = "ntt_connecting" }, ct);
+        await app.Services.GetRequiredService<NttRecovery>().Start(current, ct);
         var data = app.Ntt.Body.GetProperty("callRequest").GetProperty("customData");
         var wire = await app.Server.CreateWebSocketClient().ConnectAsync(new Uri("ws://localhost/ntt/media"), ct);
         var hello = new Dictionary<string, string>
@@ -131,6 +131,8 @@ public sealed partial class CallTests
             ["content-type"] = "audio/l16;rate=8000",
             ["token"] = data.Text("token"),
             ["historyId"] = call,
+            ["generation"] = data.Text("generation"),
+            ["attemptId"] = data.Text("attemptId"),
         };
         await SendText(wire, JsonSerializer.Serialize(hello), ct);
         return wire;

@@ -74,12 +74,6 @@ public sealed partial class NttCpaas(PhoneOptions options, Telephony twilio, IHt
     /// <returns>有効な契約の通知なら true。</returns>
     internal bool Authorized(string header) => Enabled && Equal(header, "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("phone:" + options.NttCpaasWebhookSecret)));
 
-    /// <summary>接続要求が元の通話に対応するか調べます。</summary>
-    /// <param name="id">元通話の履歴キー。</param>
-    /// <param name="token">接続時に返された値。</param>
-    /// <returns>照合できた場合は true。</returns>
-    internal bool CanStream(string id, string token) => ValidGeneration(id, string.Empty, token);
-
     /// <summary>設定したホストだけへ通話操作を送ります。</summary>
     /// <param name="id">元通話の履歴キー。</param>
     /// <param name="action">Calls API の操作名。</param>

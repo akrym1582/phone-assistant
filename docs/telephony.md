@@ -70,7 +70,7 @@ WebSocket は通話別の照合値と 8 kHz L16 を確認し、公開版、録�
 | 発信者が切断 | AI は復帰しません。遅れて判明した C を含め、残る通話を個別に終了します。 |
 | 結果不明 | 発信要求を再送せず、試行 ID と会議参加者・個別通話・通知を照合します。接続状態が不明な間は録音と AI を再開しません。 |
 
-[Calls API 定義](https://docs.nttcpaas.com/openapi_voice.json) の `POST /calls/1/calls/{A}/connect` で得た会議 ID と B を保存します。B の `muted` と `deaf` は `PATCH /calls/1/conferences/{conferenceId}/call/{B}` で同時に切り替えます。C は `POST /calls/1/conferences/{conferenceId}/call` で発信し、`connectOnEarlyMedia` は無効にします。会議全体の終話操作は使いません。通知の到着順に依存しないよう子通話ごとに照合し、未照合の通知は5分間保留します。復帰時に B が切れていれば一度だけ再接続します。復帰できない場合は A が単独であることを確認し、可能なら再入電を案内して終了します。
+[Calls API 定義](https://docs.nttcpaas.com/openapi_voice.json) の `POST /calls/1/calls/{A}/connect` で得た会議 ID と B を保存します。B の `muted` と `deaf` は `PATCH /calls/1/conferences/{conferenceId}/call/{B}` で同時に切り替えます。C は `POST /calls/1/conferences/{conferenceId}/call` で発信し、`connectOnEarlyMedia` は無効にします。会議全体の終話操作は使いません。通知の到着順に依存しないよう子通話ごとに照合し、未照合の通知は5分間保留します。復帰時に B が切れていれば、[音声接続の自動復旧](ntt-recovery.md) が有効な場合だけ既存会議への再追加を試みます。復帰できない場合は A が単独であることを確認し、可能なら再入電を案内して終了します。
 
 #### 通知と状態の照合
 

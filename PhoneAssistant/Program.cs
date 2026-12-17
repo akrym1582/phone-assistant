@@ -34,6 +34,14 @@ else if (!string.IsNullOrWhiteSpace(options.AzureOpenAIApiKey))
     throw new InvalidOperationException("キー認証には Phone:AzureOpenAIEndpoint を指定してください。");
 }
 
+if (scenario == null && options.NttCpaasRecoveryEnabled &&
+    (string.IsNullOrWhiteSpace(options.CosmosEndpoint) || string.IsNullOrWhiteSpace(options.BlobEndpoint)))
+{
+    throw new InvalidOperationException("NTT 音声の自動復旧には共有の Phone__CosmosEndpoint と Phone__BlobEndpoint を指定してください。");
+}
+
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<NttRecovery>();
 builder.Services.AddSingleton(options);
 var identity = string.IsNullOrWhiteSpace(options.ManagedIdentityClientId)
     ? ManagedIdentityId.SystemAssigned
@@ -81,6 +89,7 @@ if (scenario is null)
     builder.Services.AddHostedService(sp => sp.GetRequiredService<RecordingRecovery>());
     builder.Services.AddHostedService<OperatorTranscription>();
     builder.Services.AddHostedService<NttTransferWorker>();
+    builder.Services.AddHostedService<NttRecoveryWorker>();
     builder.Services.AddHostedService<CallReview>();
     builder.Services.AddHostedService<InsightsWorker>();
     builder.Services.AddHostedService<NotificationWorker>();
