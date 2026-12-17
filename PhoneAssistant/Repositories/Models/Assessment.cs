@@ -13,16 +13,4 @@ public sealed record Assessment(
     string Advice,
     string Summary,
     string Caller,
-    string Callback)
-{
-    /// <summary>転送元不明の着信では AI の推定にかかわらず高リスクを維持します。</summary>
-    /// <param name="analysis">取得済みの分析。着信直後や発話不足の場合は空。</param>
-    /// <returns>転送元の確認が必要な理由と、取得できた要約を含む評価。</returns>
-    internal static Assessment UnknownForwarder(Assessment? analysis)
-    {
-        const string reason = "転送元を特定できないため高リスクです。";
-        return analysis is null
-            ? new("高", reason, "転送元番号と個人設定を確認してください。", string.Empty, "不明", "不明")
-            : analysis with { Risk = "高", Reason = reason + " 会話の分析：" + analysis.Reason };
-    }
-}
+    string Callback);

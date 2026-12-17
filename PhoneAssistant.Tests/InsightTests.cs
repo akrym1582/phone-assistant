@@ -43,7 +43,7 @@ public sealed class InsightTests
         using var files = new TestFiles();
         var store = files.Repository;
         var ct = TestContext.Token;
-        var config = (await CenterSettings.Load(store, ct)) with { Features = ["callback", "emotion", "quality", "faq", "languages"] };
+        var config = (await CenterSettings.Load(store, ct)) with { Features = ["cases", "risk", "callback", "emotion", "quality", "faq", "languages"] };
         var calls = new Calls(store);
         var call = await calls.Start("test", "+81300000000", Publication.Initial, ct);
         var now = DateTimeOffset.UtcNow;
@@ -62,7 +62,7 @@ public sealed class InsightTests
         await worker.Scan(config, ct);
         var row = await store.Read<CallInsights>("insight", call.Id, ct);
         Assert.NotNull(row);
-        Assert.Equal("高", row.Risk);
+        Assert.Equal("低", row.Risk);
         Assert.Equal("平静", row.Emotion);
         Assert.Equal("営業時間", Assert.Single(row.Gaps));
         Assert.Equal(80, Assert.Single(row.Quality).Score);

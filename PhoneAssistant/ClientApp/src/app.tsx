@@ -650,7 +650,7 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                   </p>
                 )}
                 <h2>
-                  リスク評価（転送元の確認と AI 分析）{" "}
+                  リスク評価（AI 分析）{" "}
                   <Risk
                     risk={call.assessment?.risk}
                     state={call.analysisState}
