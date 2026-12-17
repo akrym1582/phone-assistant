@@ -160,8 +160,8 @@ Windows では開発サーバーの自動起動時に PATH 上の `node.exe` で
 
 1. Windows では NAudio.WinMM を NuGet で自動取得するため、SDL2.dll の配置は不要です。既定のマイクとスピーカーを確認し、Windows のプライバシー設定でデスクトップアプリのマイク使用を許可してください。Ubuntu は `libsdl2-2.0-0`、macOS は `brew install sdl2` で SDL2 を用意します。
 2. Azure OpenAI v1 の場合は上記の直接接続設定を使います。Foundry の場合は `Phone__FoundryProject` にプロジェクト URL、`Phone__LiveModel` と `Phone__ResponsesModel` にデプロイ名を設定します。開発環境では `az login` などで Foundry にアクセスできるアカウントにサインインします。
-3. リポジトリ直下で `dotnet run --project PhoneAssistant -- --Phone:LaunchVite=false` を実行します。Enter で開始します。初回は Y で初期プロンプトとナレッジを公開します。公開済みの場合はその版を使います。
-4. 接続すると AI が公開済みの挨拶で電話に出ます。最初にこちらから話しかける必要はありません。第一声を待つ間（最大 3 秒）はマイクの音声を送りません。挨拶が聞こえたら用件を話してください。Enter で会話を終了し、Ctrl+C でアプリを終了します。
+3. リポジトリ直下で `dotnet run --project PhoneAssistant -- --Phone:LaunchVite=false` を実行します。起動と同時に会話テストを開始します。公開済みの設定があればその版を使います。未公開の場合、Azure OpenAI 直接接続では組み込みの設定を使い、Foundry では初回の公開時だけ Y で確認します。
+4. 接続すると AI が公開済みの挨拶で電話に出ます。最初にこちらから話しかける必要はありません。第一声を待つ間（最大 3 秒）はマイクの音声を送りません。挨拶が聞こえたら用件を話してください。Enter で会話を終了し、もう一度 Enter を押すと再開します。Ctrl+C でアプリを終了します。
 
 会話中はコンソールに「あなた」「AI」の文字起こし、委任の状態、関数名・引数・結果・処理時間を時刻付きで表示します。発話内容やナレッジの検索結果が含まれるので、ログを共有する前に個人情報や社内情報を確認してください。
 

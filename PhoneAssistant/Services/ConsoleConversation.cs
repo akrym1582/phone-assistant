@@ -17,28 +17,42 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
             return;
         }
 
+        var direct = !string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint);
+        if (!direct && string.IsNullOrWhiteSpace(options.FoundryProject))
+        {
+            Console.WriteLine("Phone:FoundryProject または AzureOpenAIEndpoint、LiveModel、ResponsesModel を設定して再起動してください。");
+            return;
+        }
+
+        var first = true;
         while (!stoppingToken.IsCancellationRequested)
         {
-            Console.WriteLine("AI 会話テスト（受電停止中） Enter で開始、Ctrl+C で終了");
             try
             {
-                await WaitForEnter(stoppingToken);
-                if (string.IsNullOrWhiteSpace(options.FoundryProject) && string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint))
+                if (!first)
                 {
-                    Console.WriteLine("Phone:FoundryProject または AzureOpenAIEndpoint、LiveModel、ResponsesModel を設定して再起動してください。");
-                    continue;
+                    Console.WriteLine("Enter で再試行、Ctrl+C で終了");
+                    await WaitForEnter(stoppingToken);
                 }
 
+                first = false;
                 var publication = await settings.Current(stoppingToken);
                 if (string.IsNullOrEmpty(publication.AgentVersion))
                 {
-                    Console.WriteLine("初期設定を公開して会話を始めるには Y を押してください。他のキーで戻ります。");
-                    if (await ReadKey(stoppingToken) != ConsoleKey.Y)
+                    if (direct)
                     {
-                        continue;
+                        publication = publication with { Knowledge = SettingsService.ParseKnowledge(publication.Settings.KnowledgeCsv) };
                     }
+                    else
+                    {
+                        Console.WriteLine("初期設定を Foundry に公開して会話を始めるには Y を押してください。他のキーで戻ります。");
+                        if (await ReadKey(stoppingToken) != ConsoleKey.Y)
+                        {
+                            continue;
+                        }
 
-                    publication = await settings.Publish(publication.Settings, publication.Id, stoppingToken);
+                        publication = await settings.Publish(publication.Settings, publication.Id, stoppingToken);
+                    }
                 }
 
                 await Talk(publication, stoppingToken);
