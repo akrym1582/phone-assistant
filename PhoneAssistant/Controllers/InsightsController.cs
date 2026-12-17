@@ -54,7 +54,7 @@ public sealed class InsightsController(IRecords records) : ControllerBase
     [HttpGet("{id}")]
     public async Task<ActionResult<CallInsights>> Insight(string id, CancellationToken ct)
     {
-        if (!Valid(id))
+        if (!CallProviders.IsCallId(id))
         {
             return NoContent();
         }
@@ -71,7 +71,7 @@ public sealed class InsightsController(IRecords records) : ControllerBase
     [Authorize(Policy = "Edit")]
     public async Task<IActionResult> Reanalyze(string id, CancellationToken ct)
     {
-        if (Request.Headers["X-Phone-Admin"] != "1" || !Valid(id))
+        if (Request.Headers["X-Phone-Admin"] != "1" || !CallProviders.IsCallId(id))
         {
             return BadRequest();
         }
@@ -88,6 +88,4 @@ public sealed class InsightsController(IRecords records) : ControllerBase
         await records.Update<InsightJob>("insightJob", id, _ => new(id, DateTimeOffset.UtcNow, 0, true), ct);
         return Accepted();
     }
-
-    private static bool Valid(string id) => Telephony.IsCallId(id) || NttCpaas.IsHistoryId(id);
 }

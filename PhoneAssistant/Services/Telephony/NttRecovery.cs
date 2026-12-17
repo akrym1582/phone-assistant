@@ -12,16 +12,34 @@ namespace PhoneAssistant.Services;
 /// <param name="clock">期限と排他制御の基準時刻。</param>
 /// <param name="log">番号や会話を含めない運用記録。</param>
 public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas api, PhoneOptions options,
-    TimeProvider clock, ILogger<NttRecovery> log)
+    TimeProvider clock, ILogger<NttRecovery> log) : IRecoveryProvider
 {
-    private const string Kind = "nttlease";
+    /// <summary>音声接続の所有者を照合する制御文書の種別。</summary>
+    internal const string Kind = "nttlease";
     private readonly NttLegStore legs = new(records);
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly MediaLeaseStore leases = new(records, Kind, clock);
 
+    /// <inheritdoc/>
+    bool IRecoveryProvider.Configured => api.Enabled;
+
     private DateTimeOffset Now => clock.GetUtcNow();
 
     private long Tick => Now.ToUnixTimeMilliseconds();
+
+    /// <inheritdoc/>
+    async ValueTask<bool> IRecoveryProvider.Wait(CancellationToken ct)
+    {
+        // 終了通知を受けた場合は、次の定期照合を待たずに再開します。
+        await wake.WaitAsync(TimeSpan.FromSeconds(3), ct);
+        return true;
+    }
+
+    /// <inheritdoc/>
+    IAsyncEnumerable<MediaLease> IRecoveryProvider.Due(CancellationToken ct) => Due(ct);
+
+    /// <inheritdoc/>
+    Task IRecoveryProvider.Process(MediaLease lease, CancellationToken ct) => Process(lease, ct);
 
     /// <summary>初回の発信要求を記録し、応答より先に WebSocket が到着しても認証できるようにします。</summary>
     /// <param name="call">着信履歴。</param>
@@ -169,11 +187,6 @@ public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas 
             // すでに監視の再開が予約されています。
         }
     }
-
-    /// <summary>終了通知を受けたプロセスでは次の周期を待たずに照合します。</summary>
-    /// <param name="ct">監視の停止。</param>
-    /// <returns>通知または定期監視までの待機。</returns>
-    internal Task Wait(CancellationToken ct) => wake.WaitAsync(TimeSpan.FromSeconds(3), ct);
 
     /// <summary>通知先が音声担当と異なる場合も、現在の B の終了だけを復旧要求にします。</summary>
     /// <param name="raw">回線の通話 ID。</param>

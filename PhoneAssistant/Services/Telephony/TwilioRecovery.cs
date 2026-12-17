@@ -13,15 +13,32 @@ namespace PhoneAssistant.Services;
 /// <param name="clock">接続期限の判定に使う時計。</param>
 /// <param name="log">履歴と世代による調査用の記録。</param>
 public sealed class TwilioRecovery(Calls calls, IRecords records, Telephony phone, PhoneOptions options,
-    TimeProvider clock, ILogger<TwilioRecovery> log) : BackgroundService
+    TimeProvider clock, ILogger<TwilioRecovery> log) : IRecoveryProvider, IDisposable
 {
-    private const string Kind = "twiliolease";
+    /// <summary>音声接続の所有者を照合する制御文書の種別。</summary>
+    internal const string Kind = "twiliolease";
+    private readonly PeriodicTimer timer = new(TimeSpan.FromSeconds(3), clock);
     private readonly MediaLeaseStore leases = new(records, Kind, clock);
+
+    /// <inheritdoc/>
+    bool IRecoveryProvider.Configured => phone.Configured;
 
     /// <summary>Gets a value indicating whether Twilio requires a single-use ticket. 無効時だけ従来の接続を許可します。</summary>
     internal bool Enabled => options.TwilioRecoveryEnabled;
 
     private DateTimeOffset Now => clock.GetUtcNow();
+
+    /// <inheritdoc/>
+    public void Dispose() => timer.Dispose();
+
+    /// <inheritdoc/>
+    ValueTask<bool> IRecoveryProvider.Wait(CancellationToken ct) => timer.WaitForNextTickAsync(ct);
+
+    /// <inheritdoc/>
+    IAsyncEnumerable<MediaLease> IRecoveryProvider.Due(CancellationToken ct) => leases.Due(ct);
+
+    /// <inheritdoc/>
+    Task IRecoveryProvider.Process(MediaLease lease, CancellationToken ct) => Check(lease, ct);
 
     /// <summary>初回案内または部署不通の案内を伴う音声接続を予約します。</summary>
     /// <param name="id">着信の識別子。</param>
@@ -220,33 +237,6 @@ public sealed class TwilioRecovery(Calls calls, IRecords records, Telephony phon
         }
 
         await leases.Change(checking, checking with { Phase = "closed", Due = long.MaxValue }, ct);
-    }
-
-    /// <summary>通知を失った場合は親通話を照会します。署名付きの継続要求がない間は通話を変更しません。</summary>
-    /// <param name="stoppingToken">アプリの停止通知。</param>
-    /// <returns>期限を過ぎた通話の監視。</returns>
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3), clock);
-        while (await timer.WaitForNextTickAsync(stoppingToken))
-        {
-            if (!phone.Configured)
-            {
-                continue;
-            }
-
-            try
-            {
-                await Parallel.ForEachAsync(
-                    leases.Due(stoppingToken),
-                    new ParallelOptions { CancellationToken = stoppingToken, MaxDegreeOfParallelism = 8 },
-                    async (lease, ct) => await Check(lease, ct));
-            }
-            catch (Exception e) when (!stoppingToken.IsCancellationRequested)
-            {
-                log.LogWarning("Twilio media check deferred {Error}", e.GetType().Name);
-            }
-        }
     }
 
     private async Task<VoiceResponse> Issue(CallRecord call, TwilioLink ticket, string? notice, CancellationToken ct)

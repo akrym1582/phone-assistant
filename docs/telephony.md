@@ -52,6 +52,15 @@ Twilio で受電したときは転送先を `<Dial>` で20秒間呼び出しま�
 
 ### 転送と音声復旧で共有する処理
 
+[CallProviders](../PhoneAssistant/Services/Telephony/CallProviders.cs) が着信履歴の ID から回線を選びます。形式が一致しない場合は転送や切断を行いません。転送予約の直前に [TransferPolicy](../PhoneAssistant/Services/Telephony/TransferPolicy.cs) が終話済みの通話、旧接続、同じ関数呼び出し、進行中や結果不明の転送を除外します。AI による転送の同意確認と、手動介入の権限確認は各操作の入口で行います。
+
+| 共通インターフェース | Twilio | NTT CPaaS |
+| --- | --- | --- |
+| [ITransferProvider](../PhoneAssistant/Services/Telephony/ITransferProvider.cs) | [TwilioTransferProvider](../PhoneAssistant/Services/Telephony/TwilioTransferProvider.cs) が電話への Dial とブラウザー受電を選択 | [NttTransferProvider](../PhoneAssistant/Services/Telephony/NttTransferProvider.cs) が契約・自局番号・公開版を確認し、音声停止後の会議発信を予約 |
+| [IRecoveryProvider](../PhoneAssistant/Services/Telephony/IRecoveryProvider.cs) | [TwilioRecovery](../PhoneAssistant/Services/Telephony/TwilioRecovery.cs) が親通話を定期照会し、署名付きの継続要求で再接続 | [NttRecovery](../PhoneAssistant/Services/Telephony/NttRecovery.cs) が定期監視と終了通知で会議の再参加条件を照合 |
+
+[MediaRecoveryWorker](../PhoneAssistant/Services/Telephony/MediaRecoveryWorker.cs) は回線ごとに独立して動作します。期限切れの接続は最大8件ずつ並列に照合し、1件の障害が他の通話の照合を中断しないようにします。
+
 Twilio と NTT CPaaS は [MediaRecovery](../PhoneAssistant/Services/Telephony/MediaRecovery.cs) で転送不成立時の案内、音声区間の終了処理、切断履歴と再接続の上限を共有します。転送先が応答しなかった場合は用件を引き継ぎ、自動で再発信しません。再転送には部署の再照会と発信者の明示的な同意が必要です。
 
 音声の再接続は復旧期限までに最大2回です。接続用の認証情報は最長15秒間有効で、復旧期限を超えません。すでに終了時刻がある録音区間は、再処理しても変更しません。

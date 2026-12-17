@@ -101,7 +101,7 @@ public sealed partial class CallTests
         var calls = new Calls(files.Repository);
         var updates = new FakeUpdates();
         var telephony = new Telephony(new() { PublicOrigin = "https://example.test" });
-        var tools = new CallTools(calls, telephony, updates);
+        var tools = new CallTools(calls, new(telephony, updates));
         var publication = Publication.Initial with
         {
             Settings = Publication.Initial.Settings with
@@ -141,7 +141,7 @@ public sealed partial class CallTests
         using var files = new TestFiles();
         var calls = new Calls(files.Repository);
         var updates = new FakeUpdates();
-        var tools = new CallTools(calls, new(new()), updates);
+        var tools = new CallTools(calls, new(new Telephony(new()), updates));
         var publication = Publication.Initial with
         {
             Knowledge = [new("a", "営業", "見積もり", "営業にお尋ねください", string.Empty),
@@ -627,7 +627,7 @@ public sealed partial class CallTests
         using var files = new TestFiles();
         var calls = new Calls(files.Repository);
         var updates = new FakeUpdates { Failure = new TimeoutException() };
-        var tools = new CallTools(calls, new Telephony(new() { PublicOrigin = "https://example.test" }), updates);
+        var tools = new CallTools(calls, new(new Telephony(new() { PublicOrigin = "https://example.test" }), updates));
         var publication = Publication.Initial with
         {
             Settings = Publication.Initial.Settings with

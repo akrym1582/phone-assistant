@@ -84,8 +84,8 @@ if (scenario is null)
     builder.Services.AddHostedService(sp => sp.GetRequiredService<RecordingRecovery>());
     builder.Services.AddHostedService<OperatorTranscription>();
     builder.Services.AddHostedService<NttTransferWorker>();
-    builder.Services.AddHostedService<NttRecoveryWorker>();
-    builder.Services.AddHostedService(sp => sp.GetRequiredService<TwilioRecovery>());
+    builder.Services.AddHostedService<MediaRecoveryWorker<NttRecovery>>();
+    builder.Services.AddHostedService<MediaRecoveryWorker<TwilioRecovery>>();
     builder.Services.AddHostedService<CallReview>();
     builder.Services.AddHostedService<InsightsWorker>();
     builder.Services.AddHostedService<NotificationWorker>();
@@ -98,6 +98,7 @@ else
 }
 
 builder.Services.AddHostedService<ConsoleConversation>();
+builder.Services.AddSingleton<CallProviders>();
 builder.Services.AddTransient<CallTools>();
 builder.Services.AddTransient<CallRelay>();
 if (builder.Environment.IsDevelopment() && options.LaunchVite)
@@ -243,7 +244,7 @@ app.MapControllers();
 OperatorMedia.Map(app);
 app.MapGet("/report/{id}", (string id, HttpContext context) =>
 {
-    if (!Telephony.IsCallId(id) && !NttCpaas.IsHistoryId(id))
+    if (!CallProviders.IsCallId(id))
     {
         return Results.NotFound();
     }
