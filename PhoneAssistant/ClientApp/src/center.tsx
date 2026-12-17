@@ -241,3 +241,15 @@ export function Center() {
     </form>
   );
 }
+
+type ActivityGroup={count:number;calls:{id:string;number:string;started:string}[]};
+export function ActivitySummary({repeat}:{repeat:boolean}){
+const {data}=useSWR("/api/center/activity",async path=>(await http.get<{hours:number;repeat:ActivityGroup;faults:ActivityGroup}>(path)).data,{refreshInterval:60000});
+if(!data)return null;
+function list(label:string,group:ActivityGroup){
+return <details><summary>{label} {group.count}件</summary>
+{group.calls.length===0?<p>対象なし</p>:<ol>{group.calls.map(c=><li key={c.id}><a href={"#history/"+c.id}>{new Date(c.started).toLocaleString("ja-JP")} {c.number}</a></li>)}</ol>}
+</details>
+}
+return <section className="panel section stack"><h2>直近 {data.hours} 時間の着信</h2><div className="center-grid">{repeat&&list("再入電",data.repeat)}{list("AI 接続の中断",data.faults)}</div><small>各一覧から最新20件の受電履歴を開けます。</small></section>
+}

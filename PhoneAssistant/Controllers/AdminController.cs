@@ -166,6 +166,32 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         CancellationToken ct = default)
     {
         var terms = q?.Normalize(System.Text.NormalizationForm.FormKC).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) ?? [];
+        if (calls.HistoryStore() is { } db && terms.Length == 0 && from == null && to == null)
+        {
+            var conditions = new Dictionary<string, (string Parameter, string? Value)>
+            {
+                ["""CONTAINS(c.data["from"], @number)"""] = ("@number", number),
+                ["(c.data.status = @status OR EXISTS(SELECT VALUE t FROM t IN c.data.transfers WHERE t.result = @status))"] = ("@status", status),
+                ["CONTAINS(c.data.personName, @person, true)"] = ("@person", person),
+                ["c.data.assessment.risk = @risk"] = ("@risk", risk),
+                ["EXISTS(SELECT VALUE t FROM t IN c.data.transfers WHERE CONTAINS(t.name, @department, true))"] = ("@department", department),
+            };
+            var filters = conditions.Where(x => x.Value.Value != null).ToArray();
+            var where = filters.Length == 0 ? string.Empty : " WHERE " + string.Join(" AND ", filters.Select(x => x.Key));
+            var count = new Microsoft.Azure.Cosmos.QueryDefinition("SELECT COUNT(1) AS data FROM c" + where);
+            var page = new Microsoft.Azure.Cosmos.QueryDefinition("SELECT c.data FROM c" + where + " ORDER BY c.data.started DESC, c.id DESC OFFSET @offset LIMIT 50")
+                .WithParameter("@offset", offset);
+            foreach (var (_, filter) in filters)
+            {
+                count.WithParameter(filter.Parameter, filter.Value);
+                page.WithParameter(filter.Parameter, filter.Value);
+            }
+
+            var total = await db.Query<int>("call", count, ct).SingleOrDefaultAsync(ct);
+            var rows = await db.Query<CallRecord>("call", page, ct).Select(Summarize).ToArrayAsync(ct);
+            return new CallPage(total, rows);
+        }
+
         List<CallSummary> result = [];
         await foreach (var call in calls.List(ct))
         {
@@ -177,11 +203,13 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
                 (from is null || call.Started >= from) && (to is null || call.Started < to) &&
                 (terms.Length == 0 || Matches(call, terms)))
             {
-                result.Add(new(call.Id, call.From, call.Started, call.Ended, call.Status, call.Transfers.LastOrDefault()?.Name, call.Partial, call.PersonName, call.Assessment?.Summary, call.Assessment?.Risk, call.AnalysisState, call.MailState));
+                result.Add(Summarize(call));
             }
         }
 
-        return new CallPage(result.Count, [.. result.OrderByDescending(c => c.Started).Skip(offset).Take(50)]);
+        return new CallPage(result.Count, [.. result.OrderByDescending(c => c.Started).ThenByDescending(c => c.Id, StringComparer.Ordinal).Skip(offset).Take(50)]);
+
+        static CallSummary Summarize(CallRecord call) => new(call.Id, call.From, call.Started, call.Ended, call.Status, call.Transfers.LastOrDefault()?.Name, call.Partial, call.PersonName, call.Assessment?.Summary, call.Assessment?.Risk, call.AnalysisState, call.MailState);
     }
 
     /// <summary>

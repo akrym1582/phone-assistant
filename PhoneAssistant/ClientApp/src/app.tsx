@@ -1,5 +1,5 @@
 import { Fragment } from "react";
-import { Center, useCenter } from "./center";
+import { Center, useCenter, ActivitySummary } from "./center";
 import { Cases, Customers, CallerInfo, CaseSummary } from "./cases";
 import { Insights, LiveInsights } from "./insights";
 import { Bell, Notifications } from "./notifications";
@@ -260,6 +260,7 @@ export function App() {
         {route === "dashboard" && (
           <div className="stack">
             {center?.features.includes("cases") && <CaseSummary />}
+            {center?.features.some(f=>["repeat","fallback"].includes(f))&&<ActivitySummary repeat={center.features.includes("repeat")}/>}
             {center?.features.some((f) =>
               ["risk", "quality", "emotion", "faq", "languages"].includes(f),
             ) && <Insights page="summary" />}

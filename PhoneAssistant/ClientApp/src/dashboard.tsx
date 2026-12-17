@@ -91,7 +91,7 @@ export function Dashboard({
                     " " +
                     calls.filter(
                       (c) =>
-                        !c.id.startsWith("console-") && c.status === status,
+                        !c.id.startsWith("console-") && (c.status === "human_connected" ? "web_connected" : c.status) === status,
                     ).length +
                     "件",
                 )

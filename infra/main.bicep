@@ -125,6 +125,18 @@ resource docs 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@202
       indexingPolicy: {
         automatic: true
         indexingMode: 'consistent'
+        compositeIndexes: [
+          [
+            {
+              path: '/data/started'
+              order: 'descending'
+            }
+            {
+              path: '/id'
+              order: 'descending'
+            }
+          ]
+        ]
         includedPaths: [
           { path: '/*' }
         ]

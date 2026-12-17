@@ -81,6 +81,10 @@ public sealed class Calls(IRecords records)
         },
             ct);
 
+    /// <summary>履歴画面がストアのページングに対応している場合に使用します。</summary>
+    /// <returns>ローカルファイルの場合は空。</returns>
+    internal CosmosRecords? HistoryStore() => records as CosmosRecords;
+
     /// <summary>定期実行する処理で終了済みの全通話を毎回転送しないよう、保存先で候補を絞ります。</summary>
     /// <param name="condition">アプリ内の固定 SQL 条件。利用者の入力は渡しません。</param>
     /// <param name="ct">読み取りの中断。</param>
