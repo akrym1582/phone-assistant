@@ -47,7 +47,7 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
             {
                 return;
             }
-            catch (DllNotFoundException)
+            catch (DllNotFoundException) when (!OperatingSystem.IsWindows())
             {
                 Console.WriteLine("SDL2 の音声ライブラリをインストールしてください。");
             }
@@ -76,7 +76,7 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         }
     }
 
-    private static async Task Capture(ConsoleAudio audio, JsonSocket socket, AudioRoute input, ConsoleGreeting greeting, CancellationToken ct)
+    private static async Task Capture(IConsoleAudio audio, JsonSocket socket, AudioRoute input, ConsoleGreeting greeting, CancellationToken ct)
     {
         var frame = new byte[640];
         var silence = Convert.ToBase64String(input.Transform(frame));
@@ -109,7 +109,7 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         }
     }
 
-    private static async Task Listen(ConsoleAudio audio, JsonSocket socket, AudioRoute output, Publication publication, ConversationTrace trace, ConsoleGreeting greeting, CancellationToken ct)
+    private static async Task Listen(IConsoleAudio audio, JsonSocket socket, AudioRoute output, Publication publication, ConversationTrace trace, ConsoleGreeting greeting, CancellationToken ct)
     {
         var delegation = new Delegations();
         while (await socket.Receive(ct) is { } message)
@@ -170,7 +170,7 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         var format = started.GetProperty("session").GetProperty("audio").GetProperty("format");
         var remote = AudioFormat.Parse(format.Text("type"), format.Integer("rate"), format.Integer("channels", 1));
         var local = new AudioFormat(Codec.Pcm16, 16000, 1);
-        using var audio = new ConsoleAudio();
+        using IConsoleAudio audio = OperatingSystem.IsWindows() ? new WindowsConsoleAudio() : new ConsoleAudio();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         trace.Log($"接続完了 {format.Text("type")} {remote.Rate} Hz");
         trace.Log("Enter でマイクとスピーカーを停止します。");
