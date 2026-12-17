@@ -742,3 +742,36 @@ it("閲覧者が監査画面を直接開いても監査 API を要求しない",
   expect(await screen.findByRole("alert")).toHaveTextContent("編集権限");
   expect(request).toHaveBeenCalledTimes(1);
 });
+
+it("業務機能設定で対応案件と折り返しを有効化する", async () => {
+  const initial = {
+    version: 0,
+    features: [],
+    languages: [],
+    delayMinutes: 30,
+    repeatHours: 24,
+    department: "",
+    departmentEmails: {},
+    rubric: "",
+    supervisor: "",
+  };
+  const save = vi.fn();
+  mockApi({
+    "GET /api/identity": { data: { name: "担当者", canEdit: true } },
+    "GET /api/settings": { data: publication },
+    "GET /api/center": { data: initial },
+    "PUT /api/center": (config) => {
+      const value = JSON.parse(config.data);
+      save(value);
+      return { data: { ...value, version: 1 } };
+    },
+  });
+  const { user } = openPage("#center");
+  await user.click(await screen.findByRole("checkbox", { name: "対応案件" }));
+  await user.click(screen.getByRole("checkbox", { name: "折り返しを登録" }));
+  await user.click(screen.getByRole("button", { name: "保存する" }));
+  expect(await screen.findByText("保存しました。")).toBeVisible();
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({ features: ["cases", "callback"] }),
+  );
+});

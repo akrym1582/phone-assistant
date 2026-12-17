@@ -4,6 +4,13 @@ import type { AuditEntry } from "./api/@types";
 import { Button } from "./components/ui/button";
 
 const actions: Record<string, string> = {
+  ConfigureCenter: "業務機能設定",
+  SaveCase: "案件更新",
+  SaveCustomer: "顧客更新",
+  DeleteCustomer: "顧客削除",
+  ReadNotification: "通知既読",
+  Reanalyze: "再分析",
+  TakeOver: "有人介入",
   Publish: "設定公開",
   History: "履歴検索",
   Detail: "通話詳細",

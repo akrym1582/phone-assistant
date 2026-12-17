@@ -1,3 +1,21 @@
+import { LiveInsights } from "./insights";
+import { CallerInfo } from "./cases";
+import { useCenter } from "./center";
+import { useLiveCalls } from "./use-live-calls";
+import type { CallRecord } from "./api/@types";
+import axios from "axios";
+function Support({ attempt }: { attempt: string }) {
+  const { data } = useLiveCalls(
+    async () => (await axios.get<CallRecord[]>("/api/live")).data,
+  );
+  const call = data?.find((c) => c.transfers?.some((t) => t.id === attempt));
+  return call ? (
+    <>
+      <CallerInfo id={call.id} />
+      <LiveInsights id={call.id} />
+    </>
+  ) : null;
+}
 import { HubConnectionBuilder, HttpTransportType } from "@microsoft/signalr";
 import { useEffect, useRef, useState } from "react";
 import type { HubConnection } from "@microsoft/signalr";
@@ -20,6 +38,8 @@ type Invitation = {
 type Profile = { id: string; departments: string[] };
 
 export function OperatorPage() {
+  const { data: center } = useCenter();
+  const [attempt, setAttempt] = useState("");
   const [profile, setProfile] = useState<Profile>();
   const [waiting, setWaiting] = useState(false);
   const [working, setWorking] = useState(false);
@@ -194,6 +214,7 @@ export function OperatorPage() {
         ) {
           if (!connected) {
             connected = true;
+            setAttempt(invite.id);
             setActive(session);
           }
           session.node.port.postMessage(event.data, [event.data]);
@@ -285,6 +306,7 @@ export function OperatorPage() {
               </Button>
             </div>
           </div>
+          {center?.features.includes("assist") && <Support attempt={attempt} />}
           <OperatorMonitor session={active} captions={captions} />
         </div>
       ) : (

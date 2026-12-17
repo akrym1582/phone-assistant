@@ -48,3 +48,6 @@ CI は生成 API クライアントを除く React ソースと C# の行・分�
 - [Repositories/Models](../PhoneAssistant/Repositories/Models) は Cosmos DB とローカル保存で共用する通話履歴・公開設定・監査・保存期限のモデルと、Cosmos DB の文書形式をまとめています。
 - [Models](../PhoneAssistant/Models) は API 表示用の集計・通知、音声チャンクとフレーム、起動設定と応対指示に分かれています。
 - [Services](../PhoneAssistant/Services) は通話処理、通信事業者、AI、音声変換、録音、ブラウザー受電、コンソール会話、管理、設定、通信の役割別に分かれています。
+
+- [コールセンターの構成・設定・運用](center.md)
+- [会話シナリオの一括テスト](scenarios.md)

@@ -653,3 +653,49 @@ tr:last-child td {
 .operator-partial {
   color: var(--muted);
 }
+
+.sidebar nav {
+  overflow-y: auto;
+  min-height: 0;
+  scrollbar-width: thin;
+}
+.sidebar nav .group-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #adc4e6;
+  letter-spacing: 0.06em;
+  margin: 12px 12px 1px;
+}
+.top h1 {
+  margin-right: auto;
+}
+.center-settings fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.center-settings legend {
+  font-weight: 650;
+  margin-bottom: 10px;
+}
+.center-grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+}
+.center-grid label.inline {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 500;
+}
+.center-grid input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: #2563eb;
+}
+@media (max-width: 800px) {
+  .sidebar nav .group-label {
+    display: none;
+  }
+}

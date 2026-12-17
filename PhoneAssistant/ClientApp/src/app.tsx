@@ -1,3 +1,18 @@
+import { Fragment } from "react";
+import { Center, useCenter } from "./center";
+import { Cases, Customers, CallerInfo, CaseSummary } from "./cases";
+import { Insights, LiveInsights } from "./insights";
+import { Bell, Notifications } from "./notifications";
+import { Takeover } from "./takeover";
+import {
+  ListChecks,
+  Contact,
+  BellRing,
+  MessagesSquare,
+  Gauge,
+  TriangleAlert,
+  SlidersHorizontal,
+} from "lucide-react";
 import { Audit } from "./audit";
 import { KnowledgeSource, type DraftSource } from "./knowledge-source";
 import { useLiveCalls } from "./use-live-calls";
@@ -49,14 +64,27 @@ const routes = [
   { id: "live", name: "ライブ監視", icon: Radio },
   { id: "history", name: "受電履歴", icon: History },
   { id: "operator", name: "受電", icon: Phone },
+  { id: "cases", name: "対応案件", icon: ListChecks },
+  { id: "customers", name: "顧客管理", icon: Contact },
+  { id: "notifications", name: "通知一覧", icon: BellRing },
+  { id: "knowledge", name: "ナレッジ", icon: BookOpen },
+  { id: "faq", name: "FAQ 不足分析", icon: MessagesSquare },
+  { id: "quality", name: "応対品質分析", icon: Gauge },
+  { id: "risk", name: "リスク分析", icon: TriangleAlert },
   { id: "departments", name: "部署", icon: Building2 },
   { id: "people", name: "個人別設定", icon: Users },
-  { id: "knowledge", name: "ナレッジ", icon: BookOpen },
+  { id: "center", name: "業務機能設定", icon: SlidersHorizontal },
   { id: "audit", name: "操作監査ログ", icon: ShieldCheck },
   { id: "settings", name: "設定", icon: Settings2 },
 ] as const;
 type Route = (typeof routes)[number]["id"];
 
+const headings: Partial<Record<Route, string>> = {
+  live: "電話対応",
+  cases: "業務管理",
+  knowledge: "AI・品質管理",
+  departments: "管理",
+};
 const localDate = (value?: string | null) =>
   value
     ? new Intl.DateTimeFormat("ja-JP", {
@@ -117,6 +145,10 @@ export function App() {
     return () => window.removeEventListener("hashchange", update);
   }, []);
 
+  const { data: center } = useCenter(
+    !!identity.data &&
+      (identity.data.canEdit || !["audit", "center"].includes(route)),
+  );
   if (!identity.data) {
     return (
       <main className="login">
@@ -159,16 +191,24 @@ export function App() {
         </div>
         <nav aria-label="管理メニュー">
           {routes
-            .filter((item) => item.id !== "audit" || identity.data?.canEdit)
+            .filter(
+              (item) =>
+                !["audit", "center"].includes(item.id) ||
+                identity.data?.canEdit,
+            )
             .map(({ id, name, icon: Icon }) => (
-              <a
-                key={id}
-                href={"#" + id}
-                aria-current={id === route ? "page" : undefined}
-              >
-                <Icon size={19} />
-                {name}
-              </a>
+              <Fragment key={id}>
+                {headings[id] && (
+                  <span className="group-label">{headings[id]}</span>
+                )}
+                <a
+                  href={"#" + id}
+                  aria-current={id === route ? "page" : undefined}
+                >
+                  <Icon size={19} />
+                  {name}
+                </a>
+              </Fragment>
             ))}
         </nav>
         <div className="account">
@@ -192,12 +232,42 @@ export function App() {
             <selected.icon size={24} />
           </div>
           <h1>{selected.name}</h1>
+          {center?.features.includes("notifications") && <Bell />}
         </header>
-        {route === "dashboard" && (
-          <Dashboard
-            load={() => api.api.dashboard.$get()}
-            loadLive={() => api.api.live.$get()}
+        {route === "center" &&
+          (identity.data.canEdit ? (
+            <Center />
+          ) : (
+            <p role="alert">編集権限が必要です。</p>
+          ))}
+        {route === "cases" && <Cases />}
+        {route === "customers" && <Customers />}
+        {route === "notifications" && <Notifications />}
+        {["faq", "quality", "risk"].includes(route) && (
+          <Insights
+            key={route}
+            page={route}
+            create={
+              identity.data.canEdit
+                ? (draft) => {
+                    setSource(draft);
+                    location.hash = "knowledge";
+                  }
+                : undefined
+            }
           />
+        )}
+        {route === "dashboard" && (
+          <div className="stack">
+            {center?.features.includes("cases") && <CaseSummary />}
+            {center?.features.some((f) =>
+              ["risk", "quality", "emotion", "faq", "languages"].includes(f),
+            ) && <Insights page="summary" />}
+            <Dashboard
+              load={() => api.api.dashboard.$get()}
+              loadLive={() => api.api.live.$get()}
+            />
+          </div>
         )}
         {route === "live" && <Live />}
         {route === "history" && (
@@ -280,6 +350,7 @@ function Status({ value }: { value: string }) {
 }
 
 function Live() {
+  const { data: center } = useCenter();
   const { data, error, connection } = useLiveCalls(() => api.api.live.$get());
   const [selected, setSelected] = useState<string>();
   const [now, setNow] = useState(Date.now);
@@ -360,6 +431,19 @@ function Live() {
                     {duration}
                   </span>
                 </div>
+                {current.id && !current.id.startsWith("console-") && (
+                  <>
+                    {center?.features.includes("takeover") && (
+                      <Takeover id={current.id} />
+                    )}
+                    {center?.features.some((f) =>
+                      ["customers", "repeat", "cases"].includes(f),
+                    ) && <CallerInfo id={current.id} />}
+                    {center?.features.some((f) =>
+                      ["risk", "assist", "languages"].includes(f),
+                    ) && <LiveInsights id={current.id} />}
+                  </>
+                )}
                 <Transcripts items={current.transcripts ?? []} />
                 <Transfers items={current.transfers ?? []} />
               </div>
@@ -400,8 +484,12 @@ function Risk({
   );
 }
 function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
+  const { data: center } = useCenter();
   const [id, setId] = useState<string | undefined>(
-    () => /^#history\/(CA[a-f0-9]{32})$/i.exec(location.hash)?.[1],
+    () =>
+      /^#history\/(CA[a-f0-9]{32}|NT[a-zA-Z0-9_-]{1,128})$/i.exec(
+        location.hash,
+      )?.[1],
   );
   const [offset, setOffset] = useState(0);
   const [filters, setFilters] = useState({
@@ -615,6 +703,20 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                 <Transcripts items={call.transcripts ?? []} />
               </div>
             </section>
+            {center?.features.some((f) =>
+              ["customers", "repeat", "cases"].includes(f),
+            ) && <CallerInfo id={id} />}
+            {center?.features.some((f) =>
+              [
+                "risk",
+                "quality",
+                "emotion",
+                "faq",
+                "languages",
+                "promises",
+                "callback",
+              ].includes(f),
+            ) && <LiveInsights id={id} canEdit={!!create} />}
             {create && <KnowledgeSource call={call} create={create} />}
             <Transfers items={call.transfers ?? []} />
           </>

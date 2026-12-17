@@ -4,6 +4,10 @@
 
 動作や連携の詳細は [システム仕様書](docs/README.md) を参照してください。
 
+## コールセンターを設定する
+
+新規構築時は [業務機能の導入手順](docs/center.md) を参照してください。管理画面の **業務機能設定** で案件管理、通知、手動介入、AI 分析、多言語応対などを個別に有効化します。初期状態ではすべて無効です。新しいデータ領域を使用してください。
+
 ## 管理画面を使う
 
 [画面付きガイド](docs/admin-screens.md)で、ダッシュボードの読み方、受電履歴から AI 通話要約を開く手順、着信制限と休業日の設定を確認できます。
@@ -55,6 +59,8 @@ App Service の環境変数に次の値を設定します。Live API と Respons
 | `Phone__ResponsesModel` | 委任と通話後の分析に使う Responses 対応モデルのデプロイ名 |
 | `Phone__AzureOpenAIApiKey` | キー認証時だけ Key Vault 参照などで指定。省略時は Entra 認証 |
 | `Phone__ManagedIdentityClientId` | ユーザー割り当てマネージド ID のクライアント ID（GUID）。システム割り当ての場合は省略 |
+
+`Phone__FoundryProject` は省略できます。省略時は `Phone__AzureOpenAIEndpoint` の下の `responses` を使い、委任、通話後の分析、会話中の支援、YAML 採点にはすべて `Phone__ResponsesModel` のデプロイ名を指定します。音声接続には別途 `Phone__LiveModel` が必要です。
 
 `AzureOpenAIEndpoint` は `FoundryProject` より優先されます。設定公開時にはアプリ内に版を保存し、着信時に [Live API](https://developers.openai.com/api/reference/resources/live/primary-websocket/) の `/openai/v1/live/sessions` に WebSocket で接続します。公開だけでは接続確認はできません。接続方式を切り替えたら設定を再公開し、テスト会話で確認してください。直接接続を使わない場合はエンドポイントとキーを両方省略し、従来の Foundry プロジェクトを指定します。
 
@@ -211,13 +217,11 @@ dotnet publish PhoneAssistant -c Release -o ./publish
 
 ## YAML で AI 会話を自動テストする
 
-Azure OpenAI の接続設定または公開済みの Foundry エージェントを使います。リポジトリ直下の [scenario.yaml](scenario.yaml) を参考に、UTF-8 の文字列配列に発信者の発言を順に書いてください。ファイルは実行時の作業ディレクトリからの相対パスまたは絶対パスで指定します。
+[新形式のサンプル](scenario.yaml) と [一括実行用の台本](scenarios) を参照してください。発行先にはテスト用のファイルを別途用意します。開発時はリポジトリ直下で `dotnet run --project PhoneAssistant -- --scenario ../scenario.yaml` を実行できます。
 
-```yaml
-- "テストの田中です。"
-- "折り返しをお願いします。"
+```powershell
+PhoneAssistant.exe --scenario scenario.yaml
+PhoneAssistant.exe --scenario ./scenarios --report ./results
 ```
 
-発行先では `PhoneAssistant.exe --scenario scenario.yaml`、開発時は `dotnet run --project PhoneAssistant -- --scenario ../scenario.yaml` で起動します。発行先にはテスト用 YAML を別途用意してください。
-
-AI の挨拶後、応答を待ちながら一件ずつ送信し、最後の応答後に自動終了します。終了コードは成功時 0、入力不備や応答待ちのタイムアウト（各 60 秒）などの失敗時 1 です。双方の発言と関数の実行内容がログに出るので架空の情報を使ってください。実行中はライブ監視でも発言を確認できます。音声デバイスやキー入力は不要です。電話や通知は送信しません。Live への指示で発言を疑似的に再現するため、音声認識は対象外です。
+[シナリオの書き方と合否判定](docs/scenarios.md) に沿って、架空の発言を `steps` に並べます。音声デバイスは不要です。旧形式の文字列配列を使う場合は、各発言を `say` に移してください。
