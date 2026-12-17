@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Text.Json;
 using PhoneAssistant.Models;
 using PhoneAssistant.Repositories;
 
@@ -9,6 +11,8 @@ namespace PhoneAssistant.Services;
 /// <param name="records">複数の処理が更新する通話履歴のストア。</param>
 public sealed class Calls(IRecords records)
 {
+    private ConsoleSession? console;
+
     /// <summary>
     /// 着信を登録し、参照する公開版と録音条件を固定します。同じ Twilio 通知が再送された場合は、すでにある一件を使います。
     /// </summary>
@@ -75,4 +79,81 @@ public sealed class Calls(IRecords records)
             return ReferenceEquals(old, next) ? old : next with { Updated = DateTimeOffset.UtcNow };
         },
             ct);
+
+    /// <summary>履歴を作らずに、会話テストをライブ監視だけに表示します。</summary>
+    /// <param name="publication">開始時の応対設定。</param>
+    /// <returns>接続失敗や終了時に破棄すると表示を取り除くセッション。</returns>
+    internal ConsoleSession BeginConsole(Publication publication)
+    {
+        var session = new ConsoleSession(this, publication);
+        Volatile.Write(ref console, session);
+        return session;
+    }
+
+    /// <summary>管理画面の初期取得と更新通知で同じ通話を表示します。</summary>
+    /// <param name="ct">一覧取得を中止するためのトークン。</param>
+    /// <returns>進行中の受電と、このプロセスで実行中の会話テスト。</returns>
+    internal async IAsyncEnumerable<CallRecord> Live([EnumeratorCancellation] CancellationToken ct)
+    {
+        await foreach (var call in List(ct))
+        {
+            if (call.Ended is null)
+            {
+                yield return call;
+            }
+        }
+
+        if (Volatile.Read(ref console) is { } session)
+        {
+            yield return session.Current;
+        }
+    }
+
+    /// <summary>会話テストの受信処理から、閲覧者に一貫した状態を渡します。</summary>
+    /// <param name="owner">テストの表示先。</param>
+    /// <param name="publication">会話中の設定版。</param>
+    internal sealed class ConsoleSession(Calls owner, Publication publication) : IDisposable
+    {
+        private volatile CallRecord current = new($"console-{Guid.NewGuid():N}", "AI 会話テスト", DateTimeOffset.UtcNow, publication.Id, publication.KnowledgeVersion)
+        {
+            Record = false,
+        };
+
+        /// <summary>Gets the current live snapshot.</summary>
+        /// <remarks>読み取り中の表示が変わらないように、更新時は新しいレコードに置き換えます。</remarks>
+        internal CallRecord Current => current;
+
+        /// <inheritdoc/>
+        public void Dispose() => Interlocked.CompareExchange(ref owner.console, null, this);
+
+        /// <summary>音声デバイスの準備ができた時点で応答中に切り替えます。</summary>
+        internal void Connected()
+        {
+            var now = DateTimeOffset.UtcNow;
+            current = current with { Status = "answering", Updated = now, AiSessions = [new(current.Id, now)] };
+        }
+
+        /// <summary>音声や関数の引数は保持せず、話者別の発話だけを実通話と同じ規則で結合します。</summary>
+        /// <param name="message">音声セッションから届いた文字起こしの断片。</param>
+        internal void Transcript(JsonElement message)
+        {
+            var text = message.Text("delta");
+            if (text.Length == 0)
+            {
+                return;
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            var start = current.AiSessions[0].Started;
+            var fallback = (int)(now - start).TotalMilliseconds;
+            var at = start.AddMilliseconds(message.Integer("start_ms", fallback));
+            var until = start.AddMilliseconds(message.Integer("end_ms", fallback));
+            var speaker = message.Text("type") == "session.input_transcript.delta" ? "caller" : "assistant";
+            current = current with
+            {
+                Updated = now,
+                Transcripts = RecordingWriter.Merge(current.Transcripts, [new(current.Id, speaker, at, until, text)]),
+            };
+        }
+    }
 }

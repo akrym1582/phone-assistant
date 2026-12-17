@@ -7,7 +7,8 @@ namespace PhoneAssistant.Services;
 /// <param name="options">テストモードの判定に使う起動設定。</param>
 /// <param name="settings">公開済みのエージェントとナレッジ。</param>
 /// <param name="foundry">音声セッションの接続先。</param>
-internal sealed class ConsoleConversation(PhoneOptions options, SettingsService settings, ILiveConnection foundry) : BackgroundService
+/// <param name="calls">ライブ監視に会話中だけ文字起こしを表示します。</param>
+internal sealed class ConsoleConversation(PhoneOptions options, SettingsService settings, ILiveConnection foundry, Calls calls) : BackgroundService
 {
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -123,7 +124,7 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         }
     }
 
-    private static async Task Listen(IConsoleAudio audio, JsonSocket socket, AudioRoute output, Publication publication, ConversationTrace trace, ConsoleGreeting greeting, CancellationToken ct)
+    private static async Task Listen(Calls.ConsoleSession live, IConsoleAudio audio, JsonSocket socket, AudioRoute output, Publication publication, ConversationTrace trace, ConsoleGreeting greeting, CancellationToken ct)
     {
         var delegation = new Delegations();
         while (await socket.Receive(ct) is { } message)
@@ -140,7 +141,11 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
                     }
 
                     break;
+                case "session.input_transcript.delta":
+                    live.Transcript(message);
+                    break;
                 case "session.output_transcript.delta":
+                    live.Transcript(message);
                     if (!string.IsNullOrWhiteSpace(message.Text("delta")))
                     {
                         greeting.Observe();
@@ -172,6 +177,7 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
 
     private async Task Talk(Publication publication, CancellationToken ct)
     {
+        using var live = calls.BeginConsole(publication);
         using var trace = new ConversationTrace(Console.Out);
         var service = string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint) ? "Foundry" : "Azure OpenAI Live";
         trace.Log($"接続開始 {service} Live={options.LiveModel} Responses={options.ResponsesModel} 設定版={publication.Id}");
@@ -186,10 +192,11 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         var local = new AudioFormat(Codec.Pcm16, 16000, 1);
         using IConsoleAudio audio = OperatingSystem.IsWindows() ? new WindowsConsoleAudio() : new ConsoleAudio();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        live.Connected();
         trace.Log($"接続完了 {format.Text("type")} {remote.Rate} Hz");
         trace.Log("Enter でマイクとスピーカーを停止します。");
         var input = Capture(audio, socket, new(local, remote), greeting, stop.Token);
-        var output = Listen(audio, socket, new(remote, local), publication, trace, greeting, stop.Token);
+        var output = Listen(live, audio, socket, new(remote, local), publication, trace, greeting, stop.Token);
         var end = WaitForEnter(stop.Token);
         var finished = await Task.WhenAny(input, output, end);
         await stop.CancelAsync();

@@ -84,12 +84,9 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     public async Task<ActionResult<CallRecord[]>> Live(CancellationToken ct)
     {
         List<CallRecord> result = [];
-        await foreach (var call in calls.List(ct))
+        await foreach (var call in calls.Live(ct))
         {
-            if (call.Ended is null)
-            {
-                result.Add(call);
-            }
+            result.Add(call);
         }
 
         return result.OrderByDescending(c => c.Started).ToArray();
@@ -237,13 +234,8 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         do
         {
             HashSet<string> present = [];
-            await foreach (var call in calls.List(ct))
+            await foreach (var call in calls.Live(ct))
             {
-                if (call.Ended is not null)
-                {
-                    continue;
-                }
-
                 present.Add(call.Id);
                 if (!versions.TryGetValue(call.Id, out var updated) || updated != call.Updated)
                 {

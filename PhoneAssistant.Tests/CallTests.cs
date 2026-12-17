@@ -150,6 +150,56 @@ public sealed class CallTests
         Assert.Equal(status, (await http.SendAsync(query)).StatusCode);
     }
 
+    /// <summary>会話テストは閲覧者のライブ一覧と通知だけに現れ、終了後は消えます。</summary>
+    /// <returns>接続中、文字起こしの更新、削除の通知を待つタスク。</returns>
+    [Fact]
+    public async Task ConsoleConversationIsLiveOnly()
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        http.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Viewer");
+        var calls = app.Services.GetRequiredService<Calls>();
+        using var session = calls.BeginConsole(Publication.Initial);
+        using var response = await http.GetAsync("/api/live/events", HttpCompletionOption.ResponseHeadersRead, ct);
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct));
+        var initial = await Next();
+        Assert.Equal("starting", initial.Call!.Status);
+        session.Connected();
+        session.Transcript(JsonSerializer.SerializeToElement(new { type = "session.output_transcript.delta", delta = "もし", start_ms = 0, end_ms = 100 }));
+        session.Transcript(JsonSerializer.SerializeToElement(new { type = "session.output_transcript.delta", delta = "もし", start_ms = 100, end_ms = 200 }));
+        session.Transcript(JsonSerializer.SerializeToElement(new { type = "session.input_transcript.delta", delta = "こんにちは" }));
+        var live = Assert.Single((await http.GetFromJsonAsync<CallRecord[]>("/api/live", ct))!);
+        Assert.Equal("AI 会話テスト", live.From);
+        Assert.Equal("answering", live.Status);
+        Assert.False(live.Record);
+        Assert.Equal(["assistant", "caller"], live.Transcripts.Select(t => t.Speaker));
+        Assert.Equal(["もしもし", "こんにちは"], live.Transcripts.Select(t => t.Text));
+        Assert.Null(await calls.Get(live.Id, ct));
+        Assert.Equal(0, (await http.GetFromJsonAsync<JsonElement>("/api/calls", ct)).GetProperty("total").GetInt32());
+        var update = await Next();
+        Assert.Equal(live.Transcripts, update.Call!.Transcripts);
+        session.Dispose();
+        Assert.Equal(new LiveChange(live.Id, null), await Next());
+        Assert.Empty((await http.GetFromJsonAsync<CallRecord[]>("/api/live", ct))!);
+
+        async Task<LiveChange> Next()
+        {
+            while (await reader.ReadLineAsync(ct) is { } line)
+            {
+                if (line == "event: update")
+                {
+                    var data = await reader.ReadLineAsync(ct) ?? throw new EndOfStreamException();
+                    Assert.StartsWith("data: ", data);
+                    return JsonSerializer.Deserialize<LiveChange>(data[6..], DataJson.Options)!;
+                }
+            }
+
+            throw new EndOfStreamException();
+        }
+    }
+
     /// <summary>
     /// 閲覧者は設定を変更できず、ライブ監視を接続し直すと古い一覧を入れ替える通知を受け取れることを確認します。
     /// </summary>
