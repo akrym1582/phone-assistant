@@ -164,9 +164,9 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
     /// <summary>公開時と接続時に同じ挨拶と権限を使えるよう、転送元に合わせて指示を組み立てます。</summary>
     /// <param name="common">氏名を展開する前の共通指示。</param>
     /// <param name="person">有効な転送元。未通知や未登録なら空。</param>
-    /// <param name="hasPeople">個人設定がある場合は転送元不明の着信で部署転送を許可しません。</param>
+    /// <param name="rules">着信に適用する応対条件。</param>
     /// <returns>本人の氏名と許可範囲を反映した指示。</returns>
-    internal static Prompts Customize(Prompts common, Person? person, bool hasPeople)
+    internal static Prompts Customize(Prompts common, Person? person, ForwardingRules rules)
     {
         var name = person?.Name.Trim() ?? "担当者";
         string Expand(string template) => template.Replace("{name}", name, StringComparison.Ordinal);
@@ -192,17 +192,19 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
         }
         else
         {
-            system += "\n転送元の氏名は推測せず、質問を受け付け、公開ナレッジに基づいて回答してください。";
+            system += "\n転送元の氏名は推測しないでください。" + (rules.AllowQa
+                ? "質問を受け付け、公開ナレッジに基づいて回答してください。"
+                : "質問に回答せず、ご用件を伺ってください。");
         }
 
-        var transfer = person?.AllowTransfer ?? !hasPeople;
+        var transfer = rules.AllowTransfer;
         return new(
             Expand(system),
             Expand(greeting),
             transfer ? Expand(common.Routing) : string.Empty,
             transfer ? Expand(common.Fallback) : "回答できない場合は伝言を受け付けてください。")
         {
-            AllowQa = person?.AllowQa ?? true,
+            AllowQa = rules.AllowQa,
             AllowTransfer = transfer,
         };
     }
@@ -226,6 +228,18 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
         Validate(settings);
         var proposals = options?.KnowledgeProposalsEnabled == true && prior.Settings.KnowledgeCsv != settings.KnowledgeCsv
             ? await KnowledgeProposals.ValidatePublication(records, prior, knowledge, ct) : prior.ProposalVersions;
+        if (settings.UnknownForwarder is { } fallback)
+        {
+            var email = fallback.Email?.Trim() ?? string.Empty;
+            if ((fallback.Notify || email.Length > 0) &&
+                (!System.Net.Mail.MailAddress.TryCreate(email, out var mailbox) || mailbox.Address != email || email.Any(char.IsControl)))
+            {
+                throw new FormatException("転送元が不明な場合の報告先メールアドレスを確認してください。");
+            }
+
+            settings = settings with { UnknownForwarder = fallback with { Email = email } };
+        }
+
         var numbers = new HashSet<string>();
         var people = new List<Person>();
         foreach (var person in settings.People ?? throw new FormatException("個人設定を確認してください。"))
@@ -242,18 +256,18 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
 
         settings = settings with { People = [.. people] };
         var id = Guid.NewGuid().ToString("N");
-        const int revision = 1;
+        const int revision = 2;
         var reusable = prior.PromptRevision == revision && prior.Settings.PromptsYaml == settings.PromptsYaml;
-        var hasPeople = people.Count > 0;
-        var agent = reusable && hasPeople == (prior.Settings.People.Length > 0) && publisher.CanReuse(prior.AgentVersion)
-            ? prior.AgentVersion : await publisher.Publish(Customize(prompts, null, hasPeople), ct);
+        var common = Customize(prompts, null, settings.Resolve(null).Rules);
+        var agent = reusable && common == Customize(prompts, null, prior.Settings.Resolve(null).Rules) && publisher.CanReuse(prior.AgentVersion)
+            ? prior.AgentVersion : await publisher.Publish(common, ct);
         var next = new Publication(id, prior.Settings.KnowledgeCsv == settings.KnowledgeCsv ? prior.KnowledgeVersion : id, agent, settings, knowledge) { PromptRevision = revision, ProposalVersions = proposals };
         foreach (var person in people.Where(p => p.Enabled))
         {
-            var custom = Customize(prompts, person, true);
-            var previous = prior.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == person.Number);
+            var custom = Customize(prompts, person, settings.Resolve(person.Number).Rules);
+            var (previous, priorRules) = prior.Settings.Resolve(person.Number);
             next.Versions[person.Number] = previous != null && prior.Versions.TryGetValue(person.Number, out var version) && publisher.CanReuse(version) &&
-                reusable && Customize(prompts, previous, true) == custom
+                reusable && Customize(prompts, previous, priorRules) == custom
                 ? version : await publisher.Publish(custom, ct);
         }
 

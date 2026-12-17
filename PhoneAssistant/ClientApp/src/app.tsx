@@ -20,7 +20,7 @@ import { useLiveCalls } from "./use-live-calls";
 import { Dashboard } from "./dashboard";
 import { Reception } from "./reception";
 import { lazy, Suspense } from "react";
-import { People } from "./people";
+import { People, UnknownForwarder } from "./people";
 import { OperatorPage } from "./operator";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
@@ -1152,12 +1152,21 @@ function Editor({
         </div>
       )}
       {mode === "people" ? (
-        <People
-          people={draft.people ?? []}
-          change={(people) => change("people", people)}
-          editable={editable}
-          saving={saving}
-        />
+        <>
+          <UnknownForwarder
+            fallback={draft.unknownForwarder}
+            changeFallback={(rules) => change("unknownForwarder", rules)}
+            editable={editable}
+            saving={saving}
+            hasPeople={!!draft.people?.length}
+          />
+          <People
+            people={draft.people ?? []}
+            change={(people) => change("people", people)}
+            editable={editable}
+            saving={saving}
+          />
+        </>
       ) : (
         <fieldset disabled={!editable || saving} className="stack">
           {mode === "departments" ? (

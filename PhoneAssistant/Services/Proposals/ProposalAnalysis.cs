@@ -58,7 +58,7 @@ internal static class ProposalAnalysis
         var expires = call.Started.AddDays(Math.Min(30, call.RetentionDays));
         if (call.Ended == null || !call.Record || expires <= now || !CallProviders.IsCallId(call.Id) ||
             publication.Id != call.PublicationId ||
-            publication.Settings.People.Any(p => p.Enabled && p.Number == call.ForwardedFrom && !p.AllowQa))
+            !publication.Settings.Resolve(call.ForwardedFrom).Rules.AllowQa)
         {
             return null;
         }

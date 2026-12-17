@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Plus } from "lucide-react";
-import type { Person } from "./api/@types";
+import type { Person, SettingsInput } from "./api/@types";
 import { Button } from "./components/ui/button";
 
 const switches = [
@@ -151,7 +151,7 @@ export function People({
                 <p className="full subtle">
                   挨拶とカスタムプロンプトの <code>{"{name}"}</code>{" "}
                   は本人の氏名に置き換わります。QA
-                  と部署転送が両方オフなら伝言のみ受け付けます。無効・未登録・転送元未通知の場合は質問を受け付け、個人宛てのメールは送りません。リスクは会話内容から判定します。
+                  と部署転送が両方オフなら伝言のみ受け付けます。無効にした場合は「転送元が不明な場合」の設定を使います。リスクは会話内容から判定します。
                 </p>
                 <label className="full">
                   最初の挨拶
@@ -187,6 +187,84 @@ export function People({
           </div>
         ))}
       </div>
+    </section>
+  );
+}
+
+export function UnknownForwarder({
+  fallback,
+  changeFallback,
+  editable,
+  saving,
+  hasPeople,
+}: {
+  fallback: SettingsInput["unknownForwarder"];
+  changeFallback: (rules: SettingsInput["unknownForwarder"]) => void;
+  editable: boolean;
+  saving: boolean;
+  hasPeople: boolean;
+}) {
+  const rules = fallback ?? {
+    allowQa: true,
+    allowTransfer: !hasPeople,
+    notify: false,
+    email: "",
+  };
+  return (
+    <section className="panel section">
+      <div className="section-head">
+        <h2>転送元が不明な場合</h2>
+        {editable && fallback && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={saving}
+            onClick={() => changeFallback(null)}
+          >
+            既定に戻す
+          </Button>
+        )}
+      </div>
+      <fieldset className="form-grid" disabled={!editable || saving}>
+        <p className="full subtle">
+          転送元が未通知・未登録・無効の場合や、複数の候補がある場合に適用します。有効な個人設定が一致するときは、そちらを優先します。
+        </p>
+        {switches.map(
+          ([key, label]) =>
+            key !== "enabled" && (
+              <label className="check" key={key}>
+                <input
+                  type="checkbox"
+                  aria-label={`転送元不明時の${label}`}
+                  checked={rules[key]}
+                  onChange={(e) =>
+                    changeFallback({ ...rules, [key]: e.target.checked })
+                  }
+                />
+                {label}
+              </label>
+            ),
+        )}
+        <label className="full">
+          転送元不明時の報告先メールアドレス
+          <input
+            type="email"
+            required={rules.notify}
+            placeholder="reception@example.com"
+            value={rules.email}
+            onChange={(e) =>
+              changeFallback({ ...rules, email: e.target.value })
+            }
+          />
+        </label>
+        <p className="full subtle">
+          {fallback
+            ? "公開後は個人設定の件数が変わっても上記の設定を使います。"
+            : "既定では QA 対応がオン、メール報告がオフです。部署転送は個人設定が一件もない場合のみオンです。"}
+          {rules.notify &&
+            " 報告には発信者の連絡先と用件が含まれます。受信を許可された宛先を指定してください。"}
+        </p>
+      </fieldset>
     </section>
   );
 }

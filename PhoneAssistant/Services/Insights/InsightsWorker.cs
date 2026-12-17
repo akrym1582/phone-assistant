@@ -225,9 +225,7 @@ internal sealed class InsightsWorker(
         }
 
         var publication = await settings.Get(call.PublicationId, ct);
-        var people = publication.Settings.People;
-        var person = people.FirstOrDefault(p => p.Enabled && p.Number == call.ForwardedFrom);
-        var rules = SettingsService.Customize(SettingsService.ParsePrompts(publication.Settings.PromptsYaml), person, people.Length > 0);
+        var rules = publication.Settings.Resolve(call.ForwardedFrom).Rules;
         var references = SettingsService.Search(publication.Knowledge, all.Last(l => l.Speaker == "caller").Text);
         var features = config.Features.Where(f => f is "risk" or "languages" or "emotion" || (live ? f == "assist" : f is "quality" or "faq" or "promises" or "callback")).ToArray();
         if (features.Length == 0)

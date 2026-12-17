@@ -185,22 +185,27 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         using var live = calls.BeginConsole(publication);
         _ = AzureInference.Endpoint(options);
         var script = session?.Script;
-        var person = publication.Settings.People.SingleOrDefault(p => p.Enabled && p.Number == script?.Caller.ForwardedFrom);
+        var (person, rules) = publication.Settings.Resolve(script?.Caller.ForwardedFrom);
         var version = person != null && publication.Versions.TryGetValue(person.Number, out var custom) ? custom : publication.AgentVersion;
         using var trace = new ConversationTrace(Console.Out, session);
         trace.Log($"接続開始 Azure OpenAI Live Live={options.LiveModel} Responses={options.ResponsesModel} 設定版={publication.Id}");
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
         startup.CancelAfter(TimeSpan.FromSeconds(20));
-        var prompts = SettingsService.Customize(
-            SettingsService.ParsePrompts(publication.Settings.PromptsYaml), person, publication.Settings.People.Length > 0);
+        var configured = person != null || publication.Settings.UnknownForwarder != null;
         if (script != null)
         {
-            prompts = prompts with
+            rules = rules with
             {
-                AllowTransfer = script.Settings.AllowTransfer ?? person?.AllowTransfer ?? false,
-                AllowQa = script.Settings.AllowQa ?? person?.AllowQa ?? (script.Caller.ForwardedFrom != null),
-                ScenarioLanguage = script.Language,
+                AllowTransfer = script.Settings.AllowTransfer ?? (configured && rules.AllowTransfer),
+                AllowQa = script.Settings.AllowQa ?? (configured ? rules.AllowQa : script.Caller.ForwardedFrom != null),
             };
+        }
+
+        var prompts = SettingsService.Customize(
+            SettingsService.ParsePrompts(publication.Settings.PromptsYaml), person, rules);
+        if (script != null)
+        {
+            prompts = prompts with { ScenarioLanguage = script.Language };
             trace.Departments = prompts.AllowTransfer ? publication.Settings.Departments.Where(d => d.Enabled).ToArray() : [];
         }
 
@@ -216,7 +221,7 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         if (audio is null)
         {
             await session!.Run(socket, live, publication, trace, remote, prompts.Greeting, ct);
-            await new ScenarioEvaluator(options, credential, clients).Evaluate(session, person, ct);
+            await new ScenarioEvaluator(options, credential, clients).Evaluate(session, configured ? rules.Notify : null, ct);
             return;
         }
 

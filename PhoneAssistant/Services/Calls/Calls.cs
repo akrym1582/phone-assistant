@@ -28,7 +28,7 @@ public sealed class Calls(IRecords records)
     public Task<CallRecord> Start(string id, string from, Publication settings, CancellationToken ct, string? forwardedFrom = null)
     {
         var number = SettingsService.NormalizeNumber(forwardedFrom);
-        var person = settings.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == number);
+        var (person, rules) = settings.Settings.Resolve(number);
         return records.Update<CallRecord>(
             "call",
             id,
@@ -37,7 +37,7 @@ public sealed class Calls(IRecords records)
                 ForwardedFrom = number,
                 PersonName = person?.Name,
                 AnalysisState = "pending",
-                MailState = person?.Notify == true ? "pending" : null,
+                MailState = rules.Notify ? "pending" : null,
                 RetentionDays = settings.Settings.RetentionDays,
                 Record = settings.Settings.Record,
             },

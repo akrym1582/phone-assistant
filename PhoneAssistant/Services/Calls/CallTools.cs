@@ -33,12 +33,12 @@ public sealed class CallTools(Calls calls, CallProviders providers, PhoneOptions
             return new { error = "音声接続の担当が変わりました。" };
         }
 
-        if (publication.Settings.People.Length > 0)
+        if (publication.Settings.People.Length > 0 || publication.Settings.UnknownForwarder != null)
         {
             var record = await TransferMetrics.Measure("history", () => calls.Get(call, ct), line, "tool") ?? throw new InvalidOperationException();
-            var person = publication.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == record.ForwardedFrom);
+            var rules = publication.Settings.Resolve(record.ForwardedFrom).Rules;
             var knowledge = request.Name is "search_knowledge" or "record_knowledge_use";
-            if (knowledge ? person?.AllowQa == false : person?.AllowTransfer != true)
+            if (knowledge ? !rules.AllowQa : !rules.AllowTransfer)
             {
                 return new { error = "この機能は利用できません。伝言を受け付けてください。" };
             }

@@ -25,16 +25,19 @@ public sealed class ReviewTests
         var common = new Prompts("電話対応", "ご質問をどうぞ", "部署", "伝言");
         Assert.False(common.AllowQa);
         Assert.False(common.AllowTransfer);
-        var personal = SettingsService.Customize(common, owner, true);
+        var settings = Publication.Initial.Settings with { People = [owner] };
+        var rules = settings.Resolve(owner.Number).Rules;
+        var fallback = settings.Resolve(null).Rules;
+        var personal = SettingsService.Customize(common, owner, rules);
         Assert.False(personal.AllowQa);
         Assert.False(personal.AllowTransfer);
         Assert.StartsWith("田中はただいま電話に出られません。", personal.Greeting);
         Assert.Contains("田中宛の伝言", personal.System);
-        Assert.Equal("田中は不在です。", SettingsService.Customize(common, owner with { Greeting = "{name}は不在です。" }, true).Greeting);
+        Assert.Equal("田中は不在です。", SettingsService.Customize(common, owner with { Greeting = "{name}は不在です。" }, rules).Greeting);
         var template = common with { Greeting = "{name}は席を外しております。" };
-        Assert.Equal("田中は席を外しております。", SettingsService.Customize(template, owner, true).Greeting);
-        Assert.Equal("担当者は席を外しております。", SettingsService.Customize(template, null, true).Greeting);
-        var unknown = SettingsService.Customize(common, null, true);
+        Assert.Equal("田中は席を外しております。", SettingsService.Customize(template, owner, rules).Greeting);
+        Assert.Equal("担当者は席を外しております。", SettingsService.Customize(template, null, fallback).Greeting);
+        var unknown = SettingsService.Customize(common, null, fallback);
         Assert.True(unknown.AllowQa);
         Assert.False(unknown.AllowTransfer);
         Assert.Equal(common.Greeting, unknown.Greeting);
@@ -109,6 +112,74 @@ public sealed class ReviewTests
         var list = await tools.Execute(call.Id, version, new("b", "2", "list_departments", "{}"), ct);
         Assert.Equal(qa, JsonSerializer.SerializeToElement(search).TryGetProperty("candidates", out _));
         Assert.Equal(transfer, JsonSerializer.SerializeToElement(list).TryGetProperty("departments", out _));
+    }
+
+    /// <summary>未通知、未登録、無効な転送元では共通の許可と着信時の報告先を適用します。</summary>
+    /// <param name="number">回線から届いた転送元。</param>
+    /// <param name="registered">個人設定を登録するかどうか。</param>
+    /// <returns>関数の許可判定と模擬メールの確認を待つタスク。</returns>
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("0312345678", true)]
+    [InlineData("09012345678", true)]
+    public async Task UnknownRulesArePinned(string? number, bool registered)
+    {
+        using var files = new TestFiles();
+        using var http = new Transport();
+        var ct = TestContext.Token;
+        var settings = new SettingsService(files.Repository, new SettingsTests.TestPublisher());
+        var calls = new Calls(files.Repository);
+        var input = Publication.Initial.Settings with
+        {
+            People = registered ? [Owner with { Enabled = false }] : [],
+            UnknownForwarder = new(false, true, true, "desk@example.com"),
+        };
+        var version = await settings.Publish(input, "initial", ct);
+        var call = await calls.Start("unknown", Owner.Number, version, ct, number);
+        Assert.Null(call.PersonName);
+        Assert.Equal("pending", call.MailState);
+        var (person, rules) = version.Settings.Resolve(call.ForwardedFrom);
+        var prompts = SettingsService.Customize(SettingsService.ParsePrompts(input.PromptsYaml), person, rules);
+        Assert.False(prompts.AllowQa);
+        Assert.True(prompts.AllowTransfer);
+        Assert.DoesNotContain("desk@example.com", prompts.System);
+        var phone = new Telephony(new());
+        var tools = new CallTools(calls, new(phone, phone));
+        var search = await tools.Execute(call.Id, version, new("a", "1", "search_knowledge", "{}"), ct);
+        var list = await tools.Execute(call.Id, version, new("b", "2", "list_departments", "{}"), ct);
+        Assert.True(JsonSerializer.SerializeToElement(search).TryGetProperty("error", out _));
+        Assert.True(JsonSerializer.SerializeToElement(list).TryGetProperty("departments", out _));
+
+        await settings.Publish(input with { UnknownForwarder = new(true, false, true, "new@example.com") }, version.Id, ct);
+        var review = new CallReview(calls, settings, new(), new Credential("analysis"), new Credential("graph"), http, NullLogger<CallReview>.Instance);
+        var ended = await calls.Update(call.Id, old => old with { Ended = DateTimeOffset.UtcNow, RecordingReady = true }, ct);
+        await review.Process(ended, ct);
+        await review.Process((await calls.Get(call.Id, ct))!, ct);
+        Assert.Equal("desk@example.com", Assert.Single(http.Recipients));
+    }
+
+    /// <summary>不明時の報告先を検証し、有効な本人の転送・報告禁止を優先します。</summary>
+    /// <returns>公開と着信履歴の確認を待つタスク。</returns>
+    [Fact]
+    public async Task PersonalRulesOverrideUnknownRules()
+    {
+        using var files = new TestFiles();
+        var ct = TestContext.Token;
+        var settings = new SettingsService(files.Repository, new SettingsTests.TestPublisher());
+        var input = Publication.Initial.Settings with { People = [Owner with { AllowQa = true, Notify = false }] };
+        foreach (var email in new[] { string.Empty, "invalid", "one@example.com,two@example.com" })
+        {
+            await Assert.ThrowsAsync<FormatException>(() => settings.Publish(input with { UnknownForwarder = new(false, true, true, email) }, "initial", ct));
+        }
+
+        var version = await settings.Publish(input with { UnknownForwarder = new(false, true, true, "desk@example.com") }, "initial", ct);
+        var call = await new Calls(files.Repository).Start("known", "anonymous", version, ct, Owner.Number);
+        Assert.Equal(Owner.Name, call.PersonName);
+        Assert.Null(call.MailState);
+        var rules = version.Settings.Resolve(call.ForwardedFrom).Rules;
+        Assert.True(rules.AllowQa);
+        Assert.False(rules.AllowTransfer);
+        Assert.False(rules.Notify);
     }
 
     /// <summary>着信時の宛先を守り、再実行しても報告を二重に送らないことを確認します。</summary>

@@ -504,6 +504,37 @@ describe("受電履歴", () => {
   });
 });
 
+it("転送元不明時の応対と報告先を個人登録なしで公開できる", async () => {
+  mockApi({
+    "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+    "GET /api/settings": { data: publication },
+    "PUT /api/settings": (config) => {
+      const settings = JSON.parse(config.data).settings;
+      expect(settings.unknownForwarder).toEqual({
+        allowQa: false,
+        allowTransfer: true,
+        notify: true,
+        email: "desk@example.com",
+      });
+      return {
+        data: { ...publication, id: "next", agentVersion: "desk", settings },
+      };
+    },
+  });
+  const { user } = openPage("#people");
+  await user.click(await screen.findByLabelText("転送元不明時のQA対応"));
+  expect(screen.getByLabelText("転送元不明時の部署転送")).toBeChecked();
+  await user.click(screen.getByLabelText("転送元不明時のメール報告"));
+  const email = screen.getByLabelText("転送元不明時の報告先メールアドレス");
+  expect(email).toBeRequired();
+  await user.type(email, "desk@example.com");
+  await user.click(screen.getByRole("button", { name: "公開する" }));
+  expect(await screen.findByText(/Live desk/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "既定に戻す" }));
+  expect(screen.getByLabelText("転送元不明時のQA対応")).toBeChecked();
+  expect(screen.getByLabelText("転送元不明時のメール報告")).not.toBeChecked();
+});
+
 it("個人設定のQAを無効のまま部署転送だけ許可して公開できる", async () => {
   mockApi({
     "GET /api/identity": { data: { name: "編集者", canEdit: true } },
@@ -524,9 +555,9 @@ it("個人設定のQAを無効のまま部署転送だけ許可して公開で�
   });
   const { user } = openPage("#people");
   await user.click(await screen.findByRole("button", { name: "個人を追加" }));
-  expect(screen.getByLabelText("QA対応")).not.toBeChecked();
-  expect(screen.getByLabelText("部署転送")).not.toBeChecked();
-  expect(screen.getByLabelText("メール報告")).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "QA対応" })).not.toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "部署転送" })).not.toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "メール報告" })).toBeChecked();
   expect(screen.getByLabelText("最初の挨拶")).toHaveAttribute(
     "placeholder",
     expect.stringContaining("{name}"),
@@ -539,7 +570,7 @@ it("個人設定のQAを無効のまま部署転送だけ許可して公開で�
   ] as const) {
     await user.type(screen.getByLabelText(name), value);
   }
-  await user.click(screen.getByLabelText("部署転送"));
+  await user.click(screen.getByRole("checkbox", { name: "部署転送" }));
   await user.click(screen.getByRole("button", { name: "公開する" }));
   expect(await screen.findByText(/Live personal/)).toBeVisible();
 });

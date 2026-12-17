@@ -131,9 +131,9 @@ public sealed class CallRelay(
             }
 
             var publication = await settings.Get(initial.PublicationId, startup.Token);
-            var person = publication.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == initial.ForwardedFrom);
+            var (person, rules) = publication.Settings.Resolve(initial.ForwardedFrom);
             var prompts = SettingsService.Customize(
-                SettingsService.ParsePrompts(publication.Settings.PromptsYaml), person, publication.Settings.People.Length > 0);
+                SettingsService.ParsePrompts(publication.Settings.PromptsYaml), person, rules);
             var provider = providers.For(id) ?? throw new InvalidOperationException();
             var livePrompts = provider.Configure(prompts, publication.Settings.Departments);
 

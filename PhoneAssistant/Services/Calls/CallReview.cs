@@ -59,8 +59,13 @@ public sealed class CallReview(
             else
             {
                 var version = await settings.Get(item.PublicationId, ct);
-                var person = version.Settings.People.Single(p => p.Enabled && p.Notify && p.Number == item.ForwardedFrom);
-                using var request = await Email(item, person, key, ct);
+                var rules = version.Settings.Resolve(item.ForwardedFrom).Rules;
+                if (!rules.Notify || string.IsNullOrWhiteSpace(rules.Email))
+                {
+                    throw new InvalidOperationException("着信時の報告先を確認してください。");
+                }
+
+                using var request = await Email(item, rules.Email, key, ct);
                 var locked = await calls.Update(
                     item.Id,
                     old => old.ReviewId == key ? old with { MailOperation = key, MailState = "checking" } : old,
@@ -175,9 +180,9 @@ public sealed class CallReview(
         return data;
     }
 
-    private async Task<HttpRequestMessage> Email(CallRecord item, Person person, string key, CancellationToken ct)
+    private async Task<HttpRequestMessage> Email(CallRecord item, string recipient, string key, CancellationToken ct)
     {
-        var sender = string.IsNullOrWhiteSpace(options.EmailSender) ? person.Email : options.EmailSender.Trim();
+        var sender = string.IsNullOrWhiteSpace(options.EmailSender) ? recipient : options.EmailSender.Trim();
         if (!System.Net.Mail.MailAddress.TryCreate(sender, out var address) || address.Address != sender)
         {
             throw new InvalidOperationException("メール送信元の形式を確認してください。");
@@ -196,7 +201,7 @@ public sealed class CallReview(
             _ => item.Status,
         };
         var message = $"""
-            {person.Name} 様
+            {item.PersonName ?? "受電担当者"} 様
             着信日時　{item.Started.ToOffset(TimeSpan.FromHours(9)):yyyy/MM/dd HH:mm}（日本時間）
             発信者　{data?.Caller ?? "不明"}
             発信番号　{item.From}
@@ -216,7 +221,7 @@ public sealed class CallReview(
             {
                 subject = $"【電話受付】{item.Started.ToOffset(TimeSpan.FromHours(9)):MM/dd HH:mm} の着信",
                 body = new { contentType = "Text", content = message },
-                toRecipients = new[] { new { emailAddress = new { address = person.Email } } },
+                toRecipients = new[] { new { emailAddress = new { address = recipient } } },
             },
         });
         return request;

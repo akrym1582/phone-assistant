@@ -20,6 +20,10 @@ public sealed record SettingsInput(
     /// <remarks>未登録なら共通応対のみ。</remarks>
     public Person[] People { get; init; } = [];
 
+    /// <summary>Gets the rules for an unidentified forwarding number.</summary>
+    /// <remarks>未設定の場合は質問応答のみ許可し、個人設定が一件もなければ部署転送も許可します。</remarks>
+    public ForwardingRules? UnknownForwarder { get; init; }
+
     /// <summary>Gets the allowed callers.</summary>
     /// <remarks>空なら拒否対象以外をすべて受け付けます。</remarks>
     public string[] AllowedNumbers { get; init; } = [];
@@ -31,4 +35,15 @@ public sealed record SettingsInput(
     /// <summary>Gets the closure periods.</summary>
     /// <remarks>営業時間と同じタイムゾーンで判定します。</remarks>
     public Closure[] Closures { get; init; } = [];
+
+    /// <summary>着信時の公開版で有効な個人設定を優先し、不一致なら転送元不明時の設定を選びます。</summary>
+    /// <param name="number">正規化した転送元番号。発信者番号で補完しません。</param>
+    /// <returns>担当者と有効な応対条件。転送元が不明な場合は担当者を空にします。</returns>
+    internal (Person? Person, ForwardingRules Rules) Resolve(string? number)
+    {
+        var person = People.FirstOrDefault(p => p.Enabled && p.Number == number);
+        return person == null
+            ? (null, UnknownForwarder ?? new(true, People.Length == 0, false, string.Empty))
+            : (person, new(person.AllowQa, person.AllowTransfer, person.Notify, person.Email));
+    }
 }
