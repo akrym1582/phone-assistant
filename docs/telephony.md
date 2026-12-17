@@ -56,6 +56,10 @@ Twilio と NTT CPaaS は [MediaRecovery](../PhoneAssistant/Services/Telephony/Me
 
 音声の再接続は復旧期限までに最大2回です。接続用の認証情報は最長15秒間有効で、復旧期限を超えません。すでに終了時刻がある録音区間は、再処理しても変更しません。
 
+両回線の音声接続は [MediaLeaseStore](../PhoneAssistant/Services/Telephony/MediaLeaseStore.cs) で担当権を管理します。担当権は15秒間有効で、5秒ごとに更新します。保存時に別のプロセスによる更新や期限切れを検出した場合は音声処理を停止します。転送先の呼び出し時間や再接続を試みる期限は、この担当権の有効期間とは別に判定します。
+
+NTT CPaaS の部署転送と音声復旧では、[NttLegStore](../PhoneAssistant/Services/Telephony/NttLegStore.cs) で子通話の通知と API 応答を照合します。通知が先に届いた場合も応答時刻と終話結果を保持し、別の親通話や試行への紐付けを拒否します。復帰後に古い切断を反映しないよう、転送試行の状態を保存直前に確認します。
+
 NTT CPaaS の転送と復旧では[同じ回線照会処理](../PhoneAssistant/Services/Telephony/NttCpaas.Conference.cs)を使います。接続中と確認するのは `ESTABLISHED` の場合だけです。終話状態と HTTP 404 は切断済みと扱い、遷移中や照会エラーでは確定を保留します。会議参加者の照合は NTT CPaaS、TwiML の制御は Twilio で個別に行います。
 
 ## NTT CPaaS での受電

@@ -19,7 +19,7 @@ public sealed partial class NttRecovery
 
         var state = snapshot.Phase is "active" or "waiting" ? LostState(snapshot) : snapshot;
         var locked = state with { Worker = Guid.NewGuid().ToString("N"), Due = Tick + 20000 };
-        if (await Change(snapshot, locked, ct) == null)
+        if (await leases.Change(snapshot, locked, ct) == null)
         {
             return;
         }
@@ -61,7 +61,7 @@ public sealed partial class NttRecovery
 
         if (lease.Phase == "alert")
         {
-            await Change(lease, lease with { Due = Tick + 60000, Worker = null }, ct);
+            await leases.Change(lease, lease with { Due = Tick + 60000, Worker = null }, ct);
             return;
         }
 
@@ -73,7 +73,7 @@ public sealed partial class NttRecovery
         }
 
         if (last?.Ntt is { Phase: "recovering", Destination: { } destination } &&
-            (await records.Read<NttLeg>("nttleg", destination, ct))?.Answered != null)
+            (await legs.Read(destination, ct))?.Answered != null)
         {
             await Alert(lease, ct);
             return;
@@ -87,12 +87,8 @@ public sealed partial class NttRecovery
                 return;
             }
 
-            await calls.Update(
-                id,
-                old => old.Transfers.LastOrDefault() == last && !transfer.MediaEnded
-                    ? old with { Transfers = [.. old.Transfers.SkipLast(1), last with { Ntt = transfer with { MediaEnded = true } }] } : old,
-                ct);
-            await Change(lease, lease with { Due = Tick + 1000, Worker = null }, ct);
+            await calls.Update(id, old => NttTransfers.MarkMediaEnded(old, last), ct);
+            await leases.Change(lease, lease with { Due = Tick + 1000, Worker = null }, ct);
             return;
         }
 
@@ -187,7 +183,7 @@ public sealed partial class NttRecovery
             }
 
             var ending = lease with { Phase = "ending", Due = Tick + 6500, Worker = null };
-            if (await Change(lease, ending, ct) != null)
+            if (await leases.Change(lease, ending, ct) != null)
             {
                 await api.Send(id, "say", new { text = "接続できませんでした。恐れ入りますが、もう一度お電話ください。", language = "ja" }, ct);
             }
@@ -206,7 +202,7 @@ public sealed partial class NttRecovery
             TicketUntil = MediaRecovery.TicketUntil(Now, lease.Deadline).ToUnixTimeMilliseconds(),
             Due = Tick + 5500,
         };
-        if (await Change(lease, posting, ct) == null)
+        if (await leases.Change(lease, posting, ct) == null)
         {
             return;
         }
@@ -223,7 +219,7 @@ public sealed partial class NttRecovery
         }
         catch (HttpRequestException e) when ((int?)e.StatusCode is >= 400 and < 500 and not 408)
         {
-            await Change(posting, posting with { Phase = "lost", Due = Tick + 2000 }, ct);
+            await leases.Change(posting, posting with { Phase = "lost", Due = Tick + 2000 }, ct);
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
@@ -304,12 +300,12 @@ public sealed partial class NttRecovery
             return;
         }
 
-        await Change(lease, lease with { Due = Tick + 1000, Worker = null }, ct);
+        await leases.Change(lease, lease with { Due = Tick + 1000, Worker = null }, ct);
     }
 
     private async Task Alert(MediaLease lease, CancellationToken ct)
     {
-        if (await Change(lease, lease with { Phase = "alert", Due = Tick + 60000, Worker = null }, ct) != null)
+        if (await leases.Change(lease, lease with { Phase = "alert", Due = Tick + 60000, Worker = null }, ct) != null)
         {
             await calls.Update(lease.Id, old => CanResume(old) ? old with { Status = "ntt_alert" } : old, ct);
             log.LogError("NTT recovery requires investigation {Call} generation {Generation}", lease.Id, lease.Generation);
@@ -317,5 +313,5 @@ public sealed partial class NttRecovery
     }
 
     private Task<MediaLease?> Retire(MediaLease lease, CancellationToken ct) =>
-        Change(lease, lease with { Phase = "closed", Due = long.MaxValue, Owner = null, Worker = null }, ct);
+        leases.Change(lease, lease with { Phase = "closed", Due = long.MaxValue, Owner = null, Worker = null }, ct);
 }

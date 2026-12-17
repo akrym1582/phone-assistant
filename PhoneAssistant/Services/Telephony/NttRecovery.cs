@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.Azure.Cosmos;
 using PhoneAssistant.Models;
 using PhoneAssistant.Repositories;
 
@@ -16,8 +15,9 @@ public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas 
     TimeProvider clock, ILogger<NttRecovery> log)
 {
     private const string Kind = "nttlease";
+    private readonly NttLegStore legs = new(records);
     private readonly SemaphoreSlim wake = new(0, 1);
-    private readonly string owner = Guid.NewGuid().ToString("N");
+    private readonly MediaLeaseStore leases = new(records, Kind, clock);
 
     private DateTimeOffset Now => clock.GetUtcNow();
 
@@ -41,7 +41,7 @@ public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas 
             return;
         }
 
-        log.LogInformation("NTT initial request {Call} on {Instance}", call.Id, owner);
+        log.LogInformation("NTT initial request {Call} on {Instance}", call.Id, leases.Owner);
         try
         {
             await Attach(lease, await api.Connect(lease, null, ct), ct);
@@ -71,7 +71,7 @@ public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas 
         {
             accepted = old.Attempt == initial.Attempt && old.Owner == null && old.TicketUntil > Tick &&
                 old.Phase is "opening" or "posting" or "waiting";
-            return accepted ? old with { Owner = owner } : old;
+            return accepted ? old with { Owner = leases.Owner } : old;
         },
             ct);
         if (!accepted)
@@ -80,20 +80,20 @@ public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas 
             return null;
         }
 
-        while (lease.Attempt == initial.Attempt && lease.Owner == owner && lease.TicketUntil > Tick)
+        while (lease.Attempt == initial.Attempt && lease.Owner == leases.Owner && lease.TicketUntil > Tick)
         {
             if (lease.Phase == "waiting")
             {
                 var call = await calls.Get(id, ct);
                 if (call is not { Status: "ntt_connecting", Ended: null, Ntt: { } link } ||
                     link.Generation != hello.Text("generation") || !CanResume(call) ||
-                    (await records.Read<NttLeg>("nttleg", link.Media, ct))?.Result != null)
+                    (await legs.Read(link.Media, ct))?.Result != null)
                 {
                     return null;
                 }
 
                 if (call.Transfers.LastOrDefault()?.Ntt is { Phase: "returning", Destination: { } child } &&
-                    (await records.Read<NttLeg>("nttleg", child, ct))?.Answered != null)
+                    (await legs.Read(child, ct))?.Answered != null)
                 {
                     return null;
                 }
@@ -108,10 +108,10 @@ public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas 
                     return null;
                 }
 
-                var active = await Change(lease, lease with { Phase = "active", Due = Tick + 15000, Worker = null }, ct);
+                var active = await leases.Change(lease, lease with { Phase = "active", Due = leases.NewDue, Worker = null }, ct);
                 if (active != null)
                 {
-                    log.LogInformation("NTT media accepted {Call} generation {Generation} on {Instance}", id, lease.Generation, owner);
+                    log.LogInformation("NTT media accepted {Call} generation {Generation} on {Instance}", id, lease.Generation, leases.Owner);
                 }
 
                 return active;
@@ -134,21 +134,13 @@ public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas 
     /// <param name="stop">電話音声、録音と AI の共通停止通知。</param>
     /// <returns>音声終了までの所有期限更新。</returns>
     internal Task Maintain(MediaLease lease, CancellationTokenSource stop) =>
-        MediaRecovery.Maintain(lease, stop, clock, Renew, log);
+        leases.Maintain(lease, stop, log);
 
     /// <summary>旧世代や期限切れの担当からは延長できません。</summary>
     /// <param name="lease">取得した担当権。</param>
     /// <param name="ct">更新期限。</param>
     /// <returns>更新された期限。所有権を失えば空。</returns>
-    internal async Task<MediaLease?> Renew(MediaLease lease, CancellationToken ct)
-    {
-        if (lease.Owner != owner || lease.Phase != "active" || lease.Due <= Tick)
-        {
-            return null;
-        }
-
-        return await Change(lease, lease with { Due = Tick + 15000 }, ct);
-    }
+    internal Task<MediaLease?> Renew(MediaLease lease, CancellationToken ct) => leases.Renew(lease, ct);
 
     /// <summary>ローカル切断と子通話の終了通知を同じ世代で重複排除します。</summary>
     /// <param name="id">元の着信。</param>
@@ -189,10 +181,10 @@ public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas 
     /// <returns>照合処理。</returns>
     internal async Task ChildEnded(string raw, CancellationToken ct)
     {
-        if (await records.Read<NttLeg>("nttleg", raw, ct) is { Parent: { } id, Attempt: null } &&
+        if (await legs.Read(raw, ct) is { Parent: { } id, Attempt: null } &&
             (await calls.Get(id, ct))?.Ntt is { } link && link.Media == raw)
         {
-            log.LogInformation("NTT media end {Call} generation {Generation} on {Instance}", id, link.Generation, owner);
+            log.LogInformation("NTT media end {Call} generation {Generation} on {Instance}", id, link.Generation, leases.Owner);
             await Lost(id, link.Generation, ct);
         }
     }
@@ -200,10 +192,7 @@ public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas 
     /// <summary>監視対象を小さい制御文書の期限で絞ります。</summary>
     /// <param name="ct">監視の停止。</param>
     /// <returns>期限切れまたは照合待ちの制御文書。</returns>
-    internal IAsyncEnumerable<MediaLease> Due(CancellationToken ct) =>
-        records is CosmosRecords cosmos
-            ? cosmos.Query<MediaLease>(Kind, new QueryDefinition("SELECT c.data FROM c WHERE c.data.due <= @now").WithParameter("@now", Tick), ct)
-            : records.List<MediaLease>(Kind, ct).Where(item => item.Due <= Tick);
+    internal IAsyncEnumerable<MediaLease> Due(CancellationToken ct) => leases.Due(ct);
 
     private static string Number(MediaLease lease) => lease.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
@@ -232,29 +221,11 @@ public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas 
     private Task<MediaLease> Update(string id, Func<MediaLease, MediaLease> change, CancellationToken ct) =>
         records.Update<MediaLease>(Kind, id, old => change(old ?? throw new InvalidOperationException()), ct);
 
-    private async Task<MediaLease?> Change(MediaLease expected, MediaLease next, CancellationToken ct)
-    {
-        var won = false;
-        var saved = await Update(
-            expected.Id,
-            old =>
-        {
-            won = old == expected && (next.Phase != "active" || old.Due > Tick);
-            return won ? next : old;
-        },
-            ct);
-        return won ? saved : null;
-    }
-
     private async Task Attach(MediaLease lease, NttLink link, CancellationToken ct)
     {
         var id = lease.Id;
-        var bound = await records.Update<NttLeg>(
-            "nttleg",
-            link.Media,
-            old => old?.Parent != null ? old : (old ?? new(Now)) with { Parent = id, Expires = lease.Expires },
-            ct);
-        if (bound.Parent != id || bound.Attempt != null || bound.Result != null)
+        var bound = await legs.Bind(link.Media, id, null, lease.Expires, ct);
+        if (bound.Result != null)
         {
             throw new InvalidDataException();
         }
@@ -273,13 +244,10 @@ public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas 
                     return old;
                 }
 
-                var attempts = old.Transfers;
-                if (attempts.LastOrDefault() is { Ntt.Phase: "recovering" } item)
-                {
-                    attempts = [.. attempts.SkipLast(1), item with { Ntt = item.Ntt with { Phase = "returning", MediaEnded = false, Deadline = Now.AddSeconds(15) } }];
-                }
-
-                return old with { Ntt = link, Status = "ntt_connecting", Transfers = attempts };
+                var connecting = old with { Ntt = link, Status = "ntt_connecting" };
+                return old.Transfers.LastOrDefault() is { Ntt.Phase: "recovering" } item
+                    ? NttTransfers.Replace(connecting, item with { Ntt = item.Ntt with { Phase = "returning", MediaEnded = false, Deadline = Now.AddSeconds(15) } })
+                    : connecting;
             },
             ct);
         if (call.Ended != null)

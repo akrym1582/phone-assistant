@@ -310,9 +310,9 @@ public sealed class CallRelay(
                     }
 
                     var transferring = lease != null || ntt != null || pending || old.Status is "transferring" or "human_connected" or "starting" or "transferred";
-                    return old with
+                    var current = pending ? NttTransfers.MarkMediaEnded(old, attempt!) : old;
+                    return current with
                     {
-                        Transfers = pending ? [.. old.Transfers.SkipLast(1), attempt! with { Ntt = attempt.Ntt! with { MediaEnded = true } }] : old.Transfers,
                         Segments = [.. old.Segments.Select(s => s.Id == segment ? s with { Ended = s.Ended ?? ended } : s)],
                         Disconnects = stopped ? old.Disconnects : [.. old.Disconnects, new(segment, ntt is null ? "twilio" : "ntt", ended, reason)],
                         Partial = old.Partial || !stopped || capture.Dropped,
