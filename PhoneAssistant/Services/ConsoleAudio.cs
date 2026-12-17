@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace PhoneAssistant.Services;
 
 /// <summary>SDL2 の既定の録音・再生デバイスを会話中だけ開きます。</summary>
-internal sealed class ConsoleAudio : IDisposable
+internal sealed class ConsoleAudio : IConsoleAudio
 {
     private const string Library = "SDL2";
     private const uint Audio = 0x10;
@@ -72,11 +72,11 @@ internal sealed class ConsoleAudio : IDisposable
     /// <summary>マイクに一つのフレームがそろったら読み取ります。</summary>
     /// <param name="frame">20 ミリ秒分の保存先。</param>
     /// <returns>全サンプルを取得できた場合は真。</returns>
-    internal bool Read(byte[] frame) => Size(microphone) >= frame.Length && Dequeue(microphone, frame, (uint)frame.Length) == frame.Length;
+    public bool Read(byte[] frame) => Size(microphone) >= frame.Length && Dequeue(microphone, frame, (uint)frame.Length) == frame.Length;
 
     /// <summary>AI の応答をスピーカーの再生キューに追加します。</summary>
     /// <param name="data">形式変換済みの音声。</param>
-    internal void Play(byte[] data)
+    public void Play(byte[] data)
     {
         if (Queue(speaker, data, (uint)data.Length) != 0)
         {
