@@ -1,6 +1,6 @@
 # 電話アシスタント
 
-電話をかけた人の用件を AI が日本語で聞き取り、登録済みの案内を答えたり、Twilio で受電した場合は確認を取って担当部署へつないだりするシステムです。発信者は設定された Twilio または NTT CPaaS の番号に電話をかけるだけで利用できます。社内担当者は管理画面から応対内容を変更し、対応中の電話や終了した通話を確認できます。
+電話をかけた人の用件を AI が日本語で聞き取り、登録済みの案内を答えたり、転送可能な回線で発信者の確認を取って担当部署へつないだりするシステムです。発信者は設定された Twilio または NTT CPaaS の番号に電話をかけるだけで利用できます。社内担当者は管理画面から応対内容を変更し、対応中の電話や終了した通話を確認できます。
 
 動作や連携の詳細は [システム仕様書](docs/README.md) を参照してください。
 
@@ -109,7 +109,7 @@ hours-01,受付,電話受付は何時までですか,平日の17時までです�
 
 次のサービスを設定できる社内担当者が作業します。アカウントの秘密値は Azure Key Vault に登録します。
 
-- **Twilio / NTT CPaaS**。受電番号、着信通知、AI との双方向音声接続を提供します。部署への転送には Twilio を使います。
+- **Twilio / NTT CPaaS**。受電番号、着信通知、AI との双方向音声接続を提供します。NTT CPaaS の部署転送は契約と実機の確認後に有効化します。
 - **Azure OpenAI**。Live が音声で応対し、Responses がナレッジや部署の選択、応対の分析を担当します。
 - **Microsoft Entra ID**。社内利用者を認証し、管理画面の閲覧と編集を分けます。
 - **Azure App Service、Cosmos DB、Blob Storage**。アプリを起動し、設定、履歴、録音を保存します。初期インフラ定義は [infra/main.bicep](infra/main.bicep) にあります。
@@ -135,7 +135,8 @@ Twilio の導入時は実番号から、初回案内、質問への回答、発�
 | --- | --- |
 | `Phone__NttCpaasApiKey` | Calls API キー本体（`App ` を除く） |
 | `Phone__NttCpaasBaseUrl` | 通話操作用の契約先 HTTPS オリジン（パスなし） |
-| `Phone__NttCpaasNumber` | 国番号付き受電番号（先頭の + は任意） |
+| `Phone__NttCpaasNumber` | 国番号付き受電番号（先頭の + は任意）。部署転送時の発信元にも使用 |
+| `Phone__NttCpaasTransferEnabled` | 部署の電話番号への転送。既定は `false` |
 | `Phone__NttCpaasWebhookSecret` | 手順 2 のパスワード |
 | `Phone__NttCpaasWebsocketEndpointConfigId` | 手順 1 の id |
 
@@ -143,7 +144,9 @@ Twilio の公開 URL、アカウント SID、認証トークン、番号がそ�
 
 [NTT CPaaS の通知仕様](https://docs.nttcpaas.com/openapi_voice.json) に従い、`CALL_RECEIVED` の `properties.forwardedFrom[].number` と個人設定を照合します。国内番号と国番号付き（+ の有無は任意）の両方に対応します。経由した番号のうち有効な登録者が一人に絞れる場合のみ本人向けの応対・報告を行います。回線によっては履歴が通知されないため、試験着信で転送元番号と担当者を確認してください。
 
-NTT では AI 応答と録音に対応します。部署への電話転送、ブラウザー受電、送信済み音声の取り消しと再生確認は利用できません。[WebSocket の仕様](https://ib.nttcpaas.com/docs/voice-and-video/calls/use-websocket-streaming) に合わせ、音声は 8 kHz の L16 を 20 ms 単位で送受信します。
+NTT では AI 応答と録音に対応します。AI からブラウザー担当者への転送、送信済み音声の取り消しと再生確認は利用できません。[WebSocket の仕様](https://ib.nttcpaas.com/docs/voice-and-video/calls/use-websocket-streaming) に合わせ、音声は 8 kHz の L16 を 20 ms 単位で送受信します。
+
+部署への電話転送を利用する場合は、契約番号の外線発信権限、発信者番号、同時通話枠、会議と発信の課金を確認してください。部署側と WebSocket 側の `CALL_ESTABLISHED`、`CALL_FAILED`、`CALL_FINISHED` も同じ通知先に届けます。[検証手順](docs/telephony.md#ntt-cpaas-の部署転送) に従い、検証環境で確認してから対象環境の `Phone__NttCpaasTransferEnabled` を `true` にします。無応答時は20秒を目安に呼び出しを終了し、部署側の終話を確認してから同じ着信で AI に戻ります。新規転送を止めるには `false` に戻し、進行中の通話が終了するまで通知と認証設定を維持してください。
 
 NTT CPaaS の導入試験では、実番号への着信、初回案内、AI との双方向音声、切断後の履歴と録音を確認します。営業時間外の案内と切断も確認してください。実回線を使う試験は運用担当者と対象番号を確認してから行います。
 

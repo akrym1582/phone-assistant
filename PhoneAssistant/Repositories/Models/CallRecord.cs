@@ -12,6 +12,9 @@ namespace PhoneAssistant.Models;
 /// <param name="KnowledgeVersion">この通話で検索対象としたナレッジの版。</param>
 public sealed record CallRecord(string Id, string From, DateTimeOffset Started, string PublicationId, string KnowledgeVersion)
 {
+    /// <summary>Gets the conference link. 受電番号や履歴キーとは別に会議と AI 通話の生の ID を保持します。</summary>
+    public NttLink? Ntt { get; init; }
+
     /// <summary>Gets the ForwardedFrom value.</summary>
     /// <remarks>取得できた転送元番号。</remarks>
     public string? ForwardedFrom { get; init; }

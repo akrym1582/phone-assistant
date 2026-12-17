@@ -13,10 +13,12 @@ internal sealed class NttAudio(WebSocket socket)
     /// <summary>音声を中継用の形式に変換します。</summary>
     /// <param name="input">時刻付き音声の出力先。</param>
     /// <param name="ct">処理の中止通知。</param>
+    /// <param name="paused">部署呼出中は受信のみ継続し、録音と AI には渡しません。</param>
     /// <returns>切断までのタスク。</returns>
-    internal async Task Receive(ChannelWriter<(long At, string Payload)> input, CancellationToken ct)
+    internal async Task Receive(ChannelWriter<(long At, string Payload)> input, CancellationToken ct, Func<bool>? paused = null)
     {
         var buffer = new byte[4096];
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
         long timestamp = 0;
         while (true)
         {
@@ -47,6 +49,17 @@ internal sealed class NttAudio(WebSocket socket)
             if (count != 320)
             {
                 throw new InvalidDataException("Expected 20 ms of L16 audio.");
+            }
+
+            if (paused?.Invoke() == true)
+            {
+                continue;
+            }
+
+            // deaf の間に無音フレームすら届かなかった場合も再生位置を実時間に戻します。
+            if (elapsed.ElapsedMilliseconds - timestamp > 100)
+            {
+                timestamp = elapsed.ElapsedMilliseconds / 20 * 20;
             }
 
             var bytes = new byte[160];

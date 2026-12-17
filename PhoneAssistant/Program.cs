@@ -67,6 +67,7 @@ builder.Services.AddSingleton<IAgentPublisher>(sp => sp.GetRequiredService<Azure
 builder.Services.AddSingleton<SettingsService>();
 builder.Services.AddSingleton<Telephony>();
 builder.Services.AddSingleton<NttCpaas>();
+builder.Services.AddSingleton<NttTransfers>();
 builder.Services.AddSingleton<ITwilioUpdates>(sp => sp.GetRequiredService<Telephony>());
 builder.Services.AddSingleton<Calls>();
 builder.Services.AddSingleton<CaseService>();
@@ -79,6 +80,7 @@ if (scenario is null)
 {
     builder.Services.AddHostedService(sp => sp.GetRequiredService<RecordingRecovery>());
     builder.Services.AddHostedService<OperatorTranscription>();
+    builder.Services.AddHostedService<NttTransferWorker>();
     builder.Services.AddHostedService<CallReview>();
     builder.Services.AddHostedService<InsightsWorker>();
     builder.Services.AddHostedService<NotificationWorker>();
