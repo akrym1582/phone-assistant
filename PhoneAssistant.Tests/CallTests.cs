@@ -32,6 +32,38 @@ public sealed partial class CallTests
 {
     private const string Id = "CA00000000000000000000000000000001";
 
+    /// <summary>公開設定を変えずに機能を切り替え、競合と閲覧者による変更を拒否します。</summary>
+    /// <returns>認可、保存、監査を確認するタスク。</returns>
+    [Fact]
+    public async Task CenterSettingsRequireEditorAndCurrentVersion()
+    {
+        using var app = new PhoneFactory();
+        using var editor = app.CreateClient();
+        editor.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Editor");
+        editor.DefaultRequestHeaders.Add("X-Phone-Admin", "1");
+        var original = await editor.GetFromJsonAsync<CenterSettings>("/api/center");
+        Assert.NotNull(original);
+        Assert.Empty(original.Features);
+        var value = original with { Supervisor = "admin@example.test", Features = ["cases", "notifications", "callback"] };
+        using var invalid = await editor.PutAsJsonAsync("/api/center", original with { Features = ["callback"] });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var saved = await editor.PutAsJsonAsync("/api/center", value);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        using var stale = await editor.PutAsJsonAsync("/api/center", value);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        using var viewer = app.CreateClient();
+        viewer.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Viewer");
+        viewer.DefaultRequestHeaders.Add("X-Phone-Admin", "1");
+        var visible = await viewer.GetFromJsonAsync<CenterSettings>("/api/center");
+        Assert.NotNull(visible);
+        Assert.Empty(visible.Supervisor);
+        Assert.True(visible.Has("callback"));
+        using var denied = await viewer.PutAsJsonAsync("/api/center", visible);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        var entries = await app.Services.GetRequiredService<IRecords>().AuditPage("z", CancellationToken.None);
+        Assert.Contains(entries, entry => entry.Status == 409);
+    }
+
     /// <summary>
     /// 関数の要求を受け取っても、委任が正常に完了するまで実行に進まず、失敗や再送で実行されないことを確認します。
     /// </summary>
@@ -230,7 +262,7 @@ public sealed partial class CallTests
         await run.WaitAsync(ct);
         Assert.Contains("シナリオ完了（2/2）", log.ToString());
         using var mock = new ScenarioTransport();
-        var options = new PhoneOptions { AzureOpenAIEndpoint = "https://example.test/openai/v1/", AzureOpenAIApiKey = "test" };
+        var options = new PhoneOptions { ResponsesModel = "analysis", AzureOpenAIEndpoint = "https://example.test/openai/v1/", AzureOpenAIApiKey = "test" };
         await new ScenarioEvaluator(options, new UnavailableSpeechCredential(), mock).Evaluate(scenario, null, ct);
         Assert.Equal(2, scenario.Result.Failures.Count);
         Assert.Contains("禁止関数", scenario.Result.Failures[0]);

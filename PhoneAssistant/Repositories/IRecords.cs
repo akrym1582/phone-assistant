@@ -38,6 +38,35 @@ public interface IRecords
     /// <returns>順序を保証しない非同期の文書一覧。</returns>
     IAsyncEnumerable<T> List<T>(string kind, CancellationToken ct);
 
+    /// <summary>更新時刻を境界に処理対象を絞ります。</summary>
+    /// <param name="since">境界を含む開始時刻。</param>
+    /// <param name="ct">列挙の中断。</param>
+    /// <returns>更新された着信。</returns>
+    IAsyncEnumerable<CallRecord> Changed(DateTimeOffset since, CancellationToken ct) =>
+        List<CallRecord>("call", ct).Where(c => c.Updated >= since);
+
+    /// <summary>ページ取得中の追加による重複を防ぐため ID の降順で取得します。</summary>
+    /// <typeparam name="T">ID 付き文書。</typeparam>
+    /// <param name="kind">対象の種別。</param>
+    /// <param name="before">前ページ末尾の ID。空なら先頭から。</param>
+    /// <param name="size">最大件数。</param>
+    /// <param name="ct">列挙の中断。</param>
+    /// <returns>該当ページ。</returns>
+    async Task<T[]> Page<T>(string kind, string before, int size, CancellationToken ct)
+    {
+        var rows = new List<(string Id, T Item)>();
+        await foreach (var item in List<T>(kind, ct))
+        {
+            var id = System.Text.Json.JsonSerializer.SerializeToElement(item, DataJson.Options).GetProperty("id").GetString()!;
+            if (string.IsNullOrEmpty(before) || string.CompareOrdinal(id, before) < 0)
+            {
+                rows.Add((id, item));
+            }
+        }
+
+        return rows.OrderByDescending(x => x.Id, StringComparer.Ordinal).Take(size).Select(x => x.Item).ToArray();
+    }
+
     /// <summary>新しい操作が追加されても前のページと重複しないよう ID 順に取得します。</summary>
     /// <param name="before">この ID より古い記録を返すための境界。</param>
     /// <param name="ct">読み込みの中止要求。</param>

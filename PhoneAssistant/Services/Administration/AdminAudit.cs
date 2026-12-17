@@ -23,9 +23,11 @@ internal static class AdminAudit
     internal static async Task Record(HttpContext context, RequestDelegate next)
     {
         var endpoint = context.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>();
-        if (context.User.Identity?.IsAuthenticated != true || endpoint?.ControllerTypeInfo.AsType() != typeof(AdminController) ||
-            endpoint.ActionName is not (nameof(AdminController.Publish) or nameof(AdminController.History) or
-            nameof(AdminController.Detail) or nameof(AdminController.Recording) or nameof(AdminController.Audit)))
+        var write = endpoint != null && context.Request.Path.StartsWithSegments("/api") &&
+            !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method);
+        if (context.User.Identity?.IsAuthenticated != true || endpoint is null ||
+            (!write && endpoint.ActionName is not (nameof(AdminController.Publish) or nameof(AdminController.History) or
+            nameof(AdminController.Detail) or nameof(AdminController.Recording) or nameof(AdminController.Audit))))
         {
             await next(context);
             return;

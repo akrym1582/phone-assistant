@@ -69,6 +69,7 @@ builder.Services.AddSingleton<Telephony>();
 builder.Services.AddSingleton<NttCpaas>();
 builder.Services.AddSingleton<ITwilioUpdates>(sp => sp.GetRequiredService<Telephony>());
 builder.Services.AddSingleton<Calls>();
+builder.Services.AddSingleton<CaseService>();
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<OperatorDesk>();
 builder.Services.AddSingleton<OperatorLiveCaptions>();
@@ -79,6 +80,8 @@ if (scenario is null)
     builder.Services.AddHostedService(sp => sp.GetRequiredService<RecordingRecovery>());
     builder.Services.AddHostedService<OperatorTranscription>();
     builder.Services.AddHostedService<CallReview>();
+    builder.Services.AddHostedService<InsightsWorker>();
+    builder.Services.AddHostedService<NotificationWorker>();
 }
 else
 {
@@ -208,6 +211,12 @@ app.Use(async (context, next) =>
     if (context.Request.Path.StartsWithSegments("/api"))
     {
         context.Response.Headers.CacheControl = "no-store";
+        if (!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) &&
+            context.Request.Headers["X-Phone-Admin"] != "1")
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
     }
 
     await next(context);

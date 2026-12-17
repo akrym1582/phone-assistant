@@ -184,4 +184,9 @@ public sealed record CallRecord(string Id, string From, DateTimeOffset Started, 
     /// </remarks>
     [JsonPropertyName("ttl")]
     public int TimeToLive => Math.Max(1, (int)Math.Min(int.MaxValue, (Started.AddDays(RetentionDays) - DateTimeOffset.UtcNow).TotalSeconds));
+
+    /// <summary>Gets the immutable transcript block keys. Cosmos DB でのみ分割し、取得時に復元します。</summary>
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal string[]? TranscriptParts { get; init; }
 }
