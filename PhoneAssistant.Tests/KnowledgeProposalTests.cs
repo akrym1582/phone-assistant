@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using PhoneAssistant.Models;
+using PhoneAssistant.Repositories;
 using PhoneAssistant.Services;
 using Xunit;
 
@@ -132,6 +133,65 @@ public sealed class KnowledgeProposalTests
         Assert.True(proposal.Urgent);
         Assert.Empty(proposal.Answer);
         Assert.Equal("off", Assert.Single(await store.List<NotificationRecord>("notification", token).ToArrayAsync(token)).State);
+    }
+
+    /// <summary>通話 ID の読み取り後に集計された根拠を一覧が削除しないことを確認します。</summary>
+    /// <returns>集計と一覧の読み取り順を固定した回帰テスト。</returns>
+    [Fact]
+    public async Task ListingPreservesEvidenceGeneratedAfterCallSnapshot()
+    {
+        using var files = new TestFiles();
+        var store = files.Repository;
+        var token = TestContext.Token;
+        var options = new PhoneOptions { KnowledgeProposalsEnabled = true };
+        var settings = new SettingsService(store, new SettingsTests.TestPublisher(), options);
+        using var scanner = new KnowledgeProposals(store, settings, options, TimeProvider.System, NullLogger<KnowledgeProposals>.Instance);
+        var now = DateTimeOffset.UtcNow;
+        var call = new CallRecord("NTlate", "anonymous", now, "initial", "initial")
+        {
+            Ended = now,
+            Transcripts = [new("t", "caller", now, now, "料金はいくらですか"), new("t", "assistant", now, now, "重大な誤案内です。訂正します")],
+        };
+
+        var interleaved = new InterleavedRecords(store, async ct =>
+        {
+            await store.Update<CallRecord>("call", call.Id, _ => call, ct);
+            Assert.True(await scanner.Scan(ct));
+            Assert.NotNull(await store.Read<ProposalSource>("proposalSource", call.Id, ct));
+        });
+        using var reader = new KnowledgeProposals(interleaved, settings, options, TimeProvider.System, NullLogger<KnowledgeProposals>.Instance);
+
+        Assert.Empty((await reader.List(token)).Items);
+        Assert.NotNull(await store.Read<ProposalSource>("proposalSource", call.Id, token));
+        var proposal = Assert.Single((await reader.List(token)).Items);
+        Assert.Equal(call.Id, Assert.Single(proposal.Evidence).CallId);
+    }
+
+    private sealed class InterleavedRecords(IRecords store, Func<CancellationToken, Task> beforeSources) : IRecords
+    {
+        private Func<CancellationToken, Task>? before = beforeSources;
+
+        public Task<T?> Read<T>(string kind, string id, CancellationToken ct) => store.Read<T>(kind, id, ct);
+
+        public Task<T> Update<T>(string kind, string id, Func<T?, T> change, CancellationToken ct)
+            where T : class => store.Update(kind, id, change, ct);
+
+        public async IAsyncEnumerable<T> List<T>(string kind, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+        {
+            if (kind == "proposalSource" && Interlocked.Exchange(ref before, null) is { } run)
+            {
+                await run(ct);
+            }
+
+            await foreach (var row in store.List<T>(kind, ct))
+            {
+                yield return row;
+            }
+        }
+
+        public Task<AuditEntry[]> AuditPage(string before, CancellationToken ct) => store.AuditPage(before, ct);
+
+        public Task Delete(string kind, string id, CancellationToken ct) => store.Delete(kind, id, ct);
     }
 
     private sealed class Tomorrow : TimeProvider
