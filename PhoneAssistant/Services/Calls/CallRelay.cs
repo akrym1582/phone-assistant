@@ -92,10 +92,10 @@ public sealed class CallRelay(
 
             var publication = await settings.Get(initial.PublicationId, startup.Token);
             var person = publication.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == initial.ForwardedFrom);
-            var prompts = SettingsService.ParsePrompts(publication.Settings.PromptsYaml);
+            var prompts = SettingsService.Customize(
+                SettingsService.ParsePrompts(publication.Settings.PromptsYaml), person, publication.Settings.People.Length > 0);
             if (person != null)
             {
-                prompts = SettingsService.Customize(prompts, person);
                 publication = publication with { AgentVersion = publication.Versions[person.Number] };
             }
 

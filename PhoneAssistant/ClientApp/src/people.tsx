@@ -149,12 +149,14 @@ export function People({
                   </label>
                 ))}
                 <p className="full subtle">
-                  QAと部署転送を両方オフにすると伝言のみ受け付けます。個人設定を無効にすると共通応対に戻り、メールは送信されません。
+                  挨拶とカスタムプロンプトの <code>{"{name}"}</code>{" "}
+                  は本人の氏名に置き換わります。QA
+                  と部署転送が両方オフなら伝言のみ受け付けます。無効・未登録・転送元未通知の場合は質問を受け付け、メールを送らず高リスクとして記録します。
                 </p>
                 <label className="full">
                   最初の挨拶
                   <input
-                    placeholder="空欄なら共通の挨拶"
+                    placeholder="{name}はただいま電話に出られません。ご用件をお聞かせください。"
                     value={p.greeting}
                     onChange={(e) => update(i, { greeting: e.target.value })}
                   />

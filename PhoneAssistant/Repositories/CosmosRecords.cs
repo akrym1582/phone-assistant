@@ -21,7 +21,7 @@ public sealed class CosmosRecords(Container container) : IRecords
         }
 
         response.EnsureSuccessStatusCode();
-        return (await JsonSerializer.DeserializeAsync<Document<T>>(response.Content, DataJson.Options, ct))!.Data;
+        return (await JsonSerializer.DeserializeAsync<CosmosDocument<T>>(response.Content, DataJson.Options, ct))!.Data;
     }
 
     /// <inheritdoc/>
@@ -37,7 +37,7 @@ public sealed class CosmosRecords(Container container) : IRecords
                 read.EnsureSuccessStatusCode();
             }
 
-            var old = exists ? (await JsonSerializer.DeserializeAsync<Document<T>>(read.Content, DataJson.Options, ct))!.Data : null;
+            var old = exists ? (await JsonSerializer.DeserializeAsync<CosmosDocument<T>>(read.Content, DataJson.Options, ct))!.Data : null;
             var value = change(old);
             if (ReferenceEquals(old, value))
             {
@@ -45,7 +45,7 @@ public sealed class CosmosRecords(Container container) : IRecords
             }
 
             var ttl = value is CallRecord call ? call.TimeToLive : value is AuditEntry ? AuditEntry.RetentionDays * 86400 : -1;
-            using var body = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new Document<T>(id, kind, ttl, value), DataJson.Options));
+            using var body = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new CosmosDocument<T>(id, kind, ttl, value), DataJson.Options));
             using var written = exists
                 ? await container.ReplaceItemStreamAsync(body, id, new(kind), new() { IfMatchEtag = read.Headers.ETag }, ct)
                 : await container.CreateItemStreamAsync(body, new(kind), cancellationToken: ct);
@@ -98,6 +98,4 @@ public sealed class CosmosRecords(Container container) : IRecords
             }
         }
     }
-
-    private sealed record Document<T>(string Id, string Kind, int Ttl, T Data);
 }

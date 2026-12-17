@@ -6,7 +6,7 @@
 
 一件の元の着信につき、CallSid、発信元、開始・終了時刻、通話状態、着信時の設定とナレッジの版を保存します。その履歴に、録音区間、AI セッション、利用したナレッジ ID、話者別の文字起こし、転送試行と結果、切断箇所・理由を記録します。通常終了した Foundry セッションでは、取得できた最終使用量も保存します。
 
-音声の記録範囲は **電話側の音声ストリームを開いている AI 応答と、Twilio でのブラウザー受電の区間**です。着信時の事前案内と、電話番号に転送した後の会話は記録範囲外です。録音の設定を無効にすると、この区間の音声は保存されません。Foundry の文字起こしは引き続き履歴に保存されるため、文字起こしの保管も含めて社内の運用方針を確認してください。 [着信処理](../PhoneAssistant/Controllers/TwilioController.cs) · [通話履歴の項目](../PhoneAssistant/Models/CallRecord.cs) · [録音の書き込み処理](../PhoneAssistant/Services/RecordingWriter.cs)
+音声の記録範囲は **電話側の音声ストリームを開いている AI 応答と、Twilio でのブラウザー受電の区間**です。着信時の事前案内と、電話番号に転送した後の会話は記録範囲外です。録音の設定を無効にすると、この区間の音声は保存されません。Foundry の文字起こしは引き続き履歴に保存されるため、文字起こしの保管も含めて社内の運用方針を確認してください。 [着信処理](../PhoneAssistant/Controllers/TwilioController.cs) · [通話履歴の項目](../PhoneAssistant/Repositories/Models/CallRecord.cs) · [録音の書き込み処理](../PhoneAssistant/Services/Recording/RecordingWriter.cs)
 
 ## 保存内容と再生確認
 
@@ -17,7 +17,7 @@
 | AI の再生確認 | Twilio の `mark` で再生を確認した区間と、割り込みの `clear` により再生未確認となった区間を区別します。                      |
 | 文字起こし    | Foundry の発信者・AI の文字起こしの差分を時刻付きで保存します。同じセッション・話者の近接する断片を画面表示用に結合します。 |
 
-音声中継と保存は別の処理で実行します。音声は時刻・連番を持つチャンクに分け、既定では1秒ごとに保存します。復元ファイルは録音区間ごとに生成し、8 kHz ステレオ WAV の左が発信者、右が AI または担当者です。WAV には送信済みの AI 音声が含まれます。Twilio での再生確認は管理画面の「保存範囲と再生確認」で照合できます。NTT CPaaS の録音で確認できるのは送信音声までです。一つのマーク内で発信者が聞いた長さまでは確定できません。 [録音の復元](../PhoneAssistant/Services/RecordingRecovery.cs) · [Twilio の再生確認仕様](https://www.twilio.com/docs/voice/media-streams/websocket-messages)
+音声中継と保存は別の処理で実行します。音声は時刻・連番を持つチャンクに分け、既定では1秒ごとに保存します。復元ファイルは録音区間ごとに生成し、8 kHz ステレオ WAV の左が発信者、右が AI または担当者です。WAV には送信済みの AI 音声が含まれます。Twilio での再生確認は管理画面の「保存範囲と再生確認」で照合できます。NTT CPaaS の録音で確認できるのは送信音声までです。一つのマーク内で発信者が聞いた長さまでは確定できません。 [録音の復元](../PhoneAssistant/Services/Recording/RecordingRecovery.cs) · [Twilio の再生確認仕様](https://www.twilio.com/docs/voice/media-streams/websocket-messages)
 
 ## 切断・再起動・期限切れ
 
@@ -28,7 +28,7 @@
 
 復元と書き込みが重なった場合は、後から保存されたチャンクを含めて再復元します。復元済みとして公開する WAV は、復元に使ったチャンクの版と対応します。
 
-保存済みチャンクの再処理では同じキーを使い、履歴へ反映済みのチャンク番号を保持して文字起こしの重複を避けます。 [保存と再試行](../PhoneAssistant/Services/RecordingWriter.cs) · [復元と期限処理](../PhoneAssistant/Services/RecordingRecovery.cs) · [ライフサイクル定義](../infra/main.bicep)
+保存済みチャンクの再処理では同じキーを使い、履歴へ反映済みのチャンク番号を保持して文字起こしの重複を避けます。 [保存と再試行](../PhoneAssistant/Services/Recording/RecordingWriter.cs) · [復元と期限処理](../PhoneAssistant/Services/Recording/RecordingRecovery.cs) · [ライフサイクル定義](../infra/main.bicep)
 
 ## 実行環境とデータの境界
 

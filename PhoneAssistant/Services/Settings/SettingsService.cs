@@ -120,7 +120,7 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
     /// <returns>現在の設定と検証済みナレッジ。</returns>
     public async Task<Publication> Current(CancellationToken ct)
     {
-        var pointer = await records.Read<Pointer>("settings", "current", ct);
+        var pointer = await records.Read<PublicationPointer>("settings", "current", ct);
         return pointer is null ? Publication.Initial : await Get(pointer.PublicationId, ct);
     }
 
@@ -160,19 +160,51 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
         return Regex.IsMatch(value, @"^\+[1-9][0-9]{7,14}\z") ? value : null;
     }
 
-    /// <summary>公開時と同じ制限を直接接続する音声モデルにも適用します。</summary>
-    /// <param name="common">公開済みの共通指示。</param>
-    /// <param name="person">転送元に対応する個人設定。</param>
-    /// <returns>個人の許可範囲に限定した指示。</returns>
-    internal static Prompts Customize(Prompts common, Person person) => common with
+    /// <summary>公開時と接続時に同じ挨拶と権限を使えるよう、転送元に合わせて指示を組み立てます。</summary>
+    /// <param name="common">氏名を展開する前の共通指示。</param>
+    /// <param name="person">有効な転送元。未通知や未登録なら空。</param>
+    /// <param name="hasPeople">個人設定がある場合は転送元不明の着信で部署転送を許可しません。</param>
+    /// <returns>本人の氏名と許可範囲を反映した指示。</returns>
+    internal static Prompts Customize(Prompts common, Person? person, bool hasPeople)
     {
-        System = common.System + "\n" + person.Prompt,
-        Greeting = string.IsNullOrWhiteSpace(person.Greeting) ? common.Greeting : person.Greeting,
-        Routing = person.AllowTransfer ? common.Routing : string.Empty,
-        Fallback = person.AllowTransfer ? common.Fallback : "伝言を受け付けてください。",
-        AllowQa = person.AllowQa,
-        AllowTransfer = person.AllowTransfer,
-    };
+        var name = person?.Name.Trim() ?? "担当者";
+        string Expand(string template) => template.Replace("{name}", name, StringComparison.Ordinal);
+
+        var greeting = common.Greeting;
+        var system = common.System;
+        if (person is not null)
+        {
+            system += "\n転送元の担当者は{name}です。最初に不在を案内してください。\n" + person.Prompt;
+            if (!string.IsNullOrWhiteSpace(person.Greeting))
+            {
+                greeting = person.Greeting;
+            }
+            else if (!common.Greeting.Contains("{name}", StringComparison.Ordinal))
+            {
+                greeting = "{name}はただいま電話に出られません。ご用件をお聞かせください。";
+            }
+
+            if (!greeting.Contains("{name}", StringComparison.Ordinal) && !greeting.Contains(name, StringComparison.Ordinal))
+            {
+                greeting = "{name}はただいま電話に出られません。" + greeting;
+            }
+        }
+        else
+        {
+            system += "\n転送元の氏名は推測せず、質問を受け付け、公開ナレッジに基づいて回答してください。";
+        }
+
+        var transfer = person?.AllowTransfer ?? !hasPeople;
+        return new(
+            Expand(system),
+            Expand(greeting),
+            transfer ? Expand(common.Routing) : string.Empty,
+            transfer ? Expand(common.Fallback) : "回答できない場合は伝言を受け付けてください。")
+        {
+            AllowQa = person?.AllowQa ?? true,
+            AllowTransfer = transfer,
+        };
+    }
 
     /// <summary>監査で版の取り違えが起きないよう、競合確認に使った設定も返します。</summary>
     /// <param name="settings">公開する設定。</param>
@@ -207,20 +239,23 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
 
         settings = settings with { People = [.. people] };
         var id = Guid.NewGuid().ToString("N");
-        var agent = prior.Settings.PromptsYaml == settings.PromptsYaml && publisher.CanReuse(prior.AgentVersion)
-            ? prior.AgentVersion : await publisher.Publish(prompts, ct);
-        var next = new Publication(id, prior.Settings.KnowledgeCsv == settings.KnowledgeCsv ? prior.KnowledgeVersion : id, agent, settings, knowledge);
+        const int revision = 1;
+        var reusable = prior.PromptRevision == revision && prior.Settings.PromptsYaml == settings.PromptsYaml;
+        var hasPeople = people.Count > 0;
+        var agent = reusable && hasPeople == (prior.Settings.People.Length > 0) && publisher.CanReuse(prior.AgentVersion)
+            ? prior.AgentVersion : await publisher.Publish(Customize(prompts, null, hasPeople), ct);
+        var next = new Publication(id, prior.Settings.KnowledgeCsv == settings.KnowledgeCsv ? prior.KnowledgeVersion : id, agent, settings, knowledge) { PromptRevision = revision };
         foreach (var person in people.Where(p => p.Enabled))
         {
-            var custom = Customize(prompts, person);
+            var custom = Customize(prompts, person, true);
             var previous = prior.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == person.Number);
             next.Versions[person.Number] = previous != null && prior.Versions.TryGetValue(person.Number, out var version) && publisher.CanReuse(version) &&
-                prior.Settings.PromptsYaml == settings.PromptsYaml && Customize(prompts, previous) == custom
+                reusable && Customize(prompts, previous, true) == custom
                 ? version : await publisher.Publish(custom, ct);
         }
 
         await records.Update<Publication>("publication", id, old => old ?? next, ct);
-        await records.Update<Pointer>(
+        await records.Update<PublicationPointer>(
             "settings",
             "current",
             old => (old?.PublicationId ?? "initial") == expected
@@ -270,6 +305,4 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
             throw new FormatException("部署 ID、名称、業務説明、電話転送先の E.164 番号、受電担当者の登録用 ID を確認してください。");
         }
     }
-
-    private sealed record Pointer(string PublicationId);
 }

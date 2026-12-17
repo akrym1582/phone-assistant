@@ -43,7 +43,9 @@ public sealed class NttCpaasController(NttCpaas ntt, SettingsService settings, C
                 return Unauthorized();
             }
 
-            var call = await calls.Start(id, incoming.Text("from"), await settings.Current(ct), ct);
+            var publication = await settings.Current(ct);
+            var forwardedFrom = NttCpaas.ForwardedFrom(properties, publication.Settings.People);
+            var call = await calls.Start(id, incoming.Text("from"), publication, ct, forwardedFrom);
             await recordings.Register(call, ct);
         }
 

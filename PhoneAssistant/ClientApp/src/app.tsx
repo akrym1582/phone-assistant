@@ -491,7 +491,7 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                   {mailLabels[call.mailState ?? ""] ?? "対象外"}
                 </p>
                 <h2>AI 通話要約</h2>
-                {call.assessment ? (
+                {call.assessment?.summary ? (
                   <div className="stack rounded-lg bg-blue-50 p-4">
                     <p className="whitespace-pre-wrap">
                       {call.assessment.summary}
@@ -511,7 +511,7 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                   </p>
                 )}
                 <h2>
-                  リスク評価（AIによる参考情報）{" "}
+                  リスク評価（転送元の確認と AI 分析）{" "}
                   <Risk
                     risk={call.assessment?.risk}
                     state={call.analysisState}

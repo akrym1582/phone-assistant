@@ -964,6 +964,59 @@ public sealed class CallTests
         Assert.NotNull(call?.Ended);
     }
 
+    /// <summary>NTT の転送履歴を本人の設定に照合し、発信者と転送元を混同しません。</summary>
+    /// <param name="history">通知された転送履歴。</param>
+    /// <param name="expected">一意に特定できた場合の本人の氏名。</param>
+    /// <returns>着信と再送を処理するタスク。</returns>
+    [Theory]
+    [InlineData("""[{"number":"819012345678","reason":"unconditional"}]""", "田中")]
+    [InlineData("""[{"number":"09012345678"},{"number":"+819012345678"}]""", "田中")]
+    [InlineData("""[{"number":"81399999999"},{"number":"+819012345678"}]""", "田中")]
+    [InlineData("""[{"number":"819012345678"},{"number":"818012345678"}]""", null)]
+    [InlineData("""[{"number":"anonymous"}]""", null)]
+    [InlineData("""[{"number":"817012345678"}]""", null)]
+    [InlineData("null", null)]
+    public async Task NttForwardingHistory(string history, string? expected)
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        var ct = TestContext.Token;
+        var options = app.Services.GetRequiredService<PhoneOptions>();
+        ConfigureNtt(options);
+        options.TwilioAccountSid = string.Empty;
+        var settings = Publication.Initial.Settings with
+        {
+            People =
+            [
+                new("田中", "09012345678", "a@example.com", string.Empty, string.Empty),
+                new("鈴木", "08012345678", "b@example.com", string.Empty, string.Empty),
+                new("佐藤", "07012345678", "c@example.com", string.Empty, string.Empty, Enabled: false),
+            ],
+        };
+        await app.Services.GetRequiredService<SettingsService>().Publish(settings, "initial", ct);
+        http.DefaultRequestHeaders.Authorization = new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("phone:secret")));
+        var incoming = new { id = "abc", to = PhoneFactory.Number, from = "818012345678" };
+        foreach (var data in new[] { history, """[{"number":"818012345678"}]""" })
+        {
+            var properties = new { call = incoming, forwardedFrom = JsonSerializer.Deserialize<JsonElement>(data) };
+            using var response = await http.PostAsJsonAsync("/ntt/events", new { type = "CALL_RECEIVED", callId = "abc", properties }, ct);
+            response.EnsureSuccessStatusCode();
+        }
+
+        var call = await app.Services.GetRequiredService<Calls>().Get("NTabc", ct);
+        Assert.NotNull(call);
+        Assert.Equal(incoming.from, call.From);
+        Assert.Equal(expected, call.PersonName);
+        Assert.Equal(expected is null ? null : "pending", call.MailState);
+        Assert.Equal(expected is null ? "高" : null, call.Assessment?.Risk);
+        if (expected != null)
+        {
+            Assert.Equal("+819012345678", call.ForwardedFrom);
+        }
+
+        Assert.Equal("answer", Assert.Single(app.Ntt.Actions));
+    }
+
     /// <summary>NTT の再送を含む通知から音声の往復まで模擬し、API キーの送り先と音声接続の照合を確認します。</summary>
     /// <returns>模擬通話が終了するまでのタスク。</returns>
     [Fact]

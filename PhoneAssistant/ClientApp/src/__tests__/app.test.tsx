@@ -478,6 +478,13 @@ it("個人設定のQAを無効のまま部署転送だけ許可して公開で�
   });
   const { user } = openPage("#people");
   await user.click(await screen.findByRole("button", { name: "個人を追加" }));
+  expect(screen.getByLabelText("QA対応")).not.toBeChecked();
+  expect(screen.getByLabelText("部署転送")).not.toBeChecked();
+  expect(screen.getByLabelText("メール報告")).toBeChecked();
+  expect(screen.getByLabelText("最初の挨拶")).toHaveAttribute(
+    "placeholder",
+    expect.stringContaining("{name}"),
+  );
   for (const [name, value] of [
     ["氏名", "担当A"],
     ["転送元電話番号", "09012345678"],

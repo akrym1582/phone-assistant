@@ -28,7 +28,8 @@ public sealed class CallTools(Calls calls, Telephony telephony, ITwilioUpdates u
         {
             var record = await calls.Get(call, ct) ?? throw new InvalidOperationException();
             var person = publication.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == record.ForwardedFrom);
-            if (person is not null && (request.Name is "search_knowledge" or "record_knowledge_use" ? !person.AllowQa : !person.AllowTransfer))
+            var knowledge = request.Name is "search_knowledge" or "record_knowledge_use";
+            if (knowledge ? person?.AllowQa == false : person?.AllowTransfer != true)
             {
                 return new { error = "この機能は利用できません。伝言を受け付けてください。" };
             }

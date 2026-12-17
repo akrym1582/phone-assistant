@@ -10,6 +10,10 @@ namespace PhoneAssistant.Models;
 /// <param name="Knowledge">公開時の検証を通った検索資料。</param>
 public sealed record Publication(string Id, string KnowledgeVersion, string AgentVersion, SettingsInput Settings, Knowledge[] Knowledge)
 {
+    /// <summary>Gets the prompt revision used to publish the agents.</summary>
+    /// <remarks>氏名展開に対応する前のエージェントは、次の設定公開時に作り直します。</remarks>
+    public int PromptRevision { get; init; }
+
     /// <summary>Gets the Versions value.</summary>
     /// <remarks>正規化した番号ごとの音声エージェント版。</remarks>
     public Dictionary<string, string> Versions { get; init; } = [];

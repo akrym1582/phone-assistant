@@ -48,7 +48,7 @@ public sealed class RecordingWriter(
     /// <param name="ct">期限の登録を中止するためのトークン。</param>
     /// <returns>期限を記録するまでのタスク。</returns>
     public async Task Register(CallRecord call, CancellationToken ct) =>
-        await records.Update<Expiry>("expiry", call.Id, old => old ?? new(call.Id, call.Started.AddDays(call.RetentionDays)), ct);
+        await records.Update<RecordingExpiry>("expiry", call.Id, old => old ?? new(call.Id, call.Started.AddDays(call.RetentionDays)), ct);
 
     /// <summary>
     /// 一つの Twilio 接続に対する保存を開始します。返された書き込み口へ、音声と文字起こしを受信順に渡せます。
@@ -168,13 +168,6 @@ public sealed class RecordingWriter(
             }
         }
     }
-
-    /// <summary>
-    /// 通話の保存期限を別管理する記録です。削除処理はこの期限を見て、通話に属する音声と文字起こしを回収します。
-    /// </summary>
-    /// <param name="Id">削除する通話の識別子。</param>
-    /// <param name="At">その通話のデータを残せる期限。</param>
-    public sealed record Expiry(string Id, DateTimeOffset At);
 
     /// <summary>
     /// 音声中継からストレージへイベントを渡すための書き込み口です。容量を超えたときには中継を止めず、欠落したことを履歴へ通知できます。
