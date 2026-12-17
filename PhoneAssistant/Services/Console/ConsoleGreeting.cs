@@ -9,6 +9,22 @@ internal sealed class ConsoleGreeting(string? greeting)
     private volatile bool speaking;
     private bool prompted;
 
+    /// <summary>連続して届く無音を発話終了の判定から除きます。</summary>
+    /// <param name="pcm">16 ビットの音声フレーム。</param>
+    /// <returns>振幅がしきい値を超えた場合は真。</returns>
+    internal static bool HasSpeech(ReadOnlySpan<byte> pcm)
+    {
+        for (var i = 0; i + 1 < pcm.Length; i += 2)
+        {
+            if (BinaryPrimitives.ReadInt16LittleEndian(pcm[i..]) is > 128 or < -128)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>マイクが無音の時間を含めて会話開始を進め、待ち続けないようにします。</summary>
     /// <param name="elapsed">接続後に無音を送り始めてからの時間。</param>
     /// <returns>マイク入力をまだ保留する場合は真。</returns>
@@ -18,18 +34,7 @@ internal sealed class ConsoleGreeting(string? greeting)
     /// <param name="pcm">スピーカー用の 16 ビット PCM。文字起こしで発話を確認した場合は空にします。</param>
     internal void Observe(ReadOnlySpan<byte> pcm = default)
     {
-        if (pcm.IsEmpty)
-        {
-            speaking = true;
-        }
-
-        for (var i = 0; !speaking && i + 1 < pcm.Length; i += 2)
-        {
-            if (BinaryPrimitives.ReadInt16LittleEndian(pcm[i..]) is > 128 or < -128)
-            {
-                speaking = true;
-            }
-        }
+        speaking |= pcm.IsEmpty || HasSpeech(pcm);
     }
 
     /// <summary>開始時の指示だけで挨拶した場合は追加の指示を送信しません。</summary>

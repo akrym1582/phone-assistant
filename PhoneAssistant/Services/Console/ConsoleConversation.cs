@@ -8,11 +8,43 @@ namespace PhoneAssistant.Services;
 /// <param name="settings">公開済みのエージェントとナレッジ。</param>
 /// <param name="foundry">音声セッションの接続先。</param>
 /// <param name="calls">ライブ監視に会話中だけ文字起こしを表示します。</param>
-internal sealed class ConsoleConversation(PhoneOptions options, SettingsService settings, ILiveConnection foundry, Calls calls) : BackgroundService
+/// <param name="lifetime">シナリオ完了時にホストを終了します。</param>
+/// <param name="scenario">指定時は音声デバイスを使わず一度だけ実行します。</param>
+internal sealed class ConsoleConversation(PhoneOptions options, SettingsService settings, ILiveConnection foundry, Calls calls, IHostApplicationLifetime lifetime, ConversationScenario? scenario = null) : BackgroundService
 {
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (scenario is not null)
+        {
+            try
+            {
+                // 起動中に停止を要求すると、設定エラーがホスト起動のキャンセルで隠れてしまいます。
+                var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var registration = lifetime.ApplicationStarted.Register(() => started.TrySetResult());
+                await started.Task.WaitAsync(stoppingToken);
+                var current = await settings.Current(stoppingToken);
+                if (string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint) &&
+                    (string.IsNullOrWhiteSpace(options.FoundryProject) || string.IsNullOrEmpty(current.AgentVersion)))
+                {
+                    throw new InvalidOperationException("AzureOpenAIEndpoint または公開済みの Foundry エージェントが必要です。");
+                }
+
+                await Talk(current with { Knowledge = SettingsService.ParseKnowledge(current.Settings.KnowledgeCsv) }, stoppingToken);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"シナリオ失敗（{scenario.Position}）。{error.Message}");
+                Environment.ExitCode = 1;
+            }
+            finally
+            {
+                lifetime.StopApplication();
+            }
+
+            return;
+        }
+
         if (!options.ConsoleMode || Console.IsInputRedirected)
         {
             return;
@@ -153,19 +185,7 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
 
                     break;
                 case "response.event":
-                    var requests = delegation.Handle(message);
-                    foreach (var request in requests)
-                    {
-                        var item = new { type = "function_call_output", call_id = request.CallId, output = trace.Execute(request, publication.Knowledge) };
-                        await socket.Send(new { type = "response.item.create", item }, ct);
-                    }
-
-                    if (requests.Length > 0)
-                    {
-                        await socket.Send(new { type = "response.create" }, ct);
-                        trace.Log($"関数結果を {requests.Length} 件送信し、応答の続行を要求しました。");
-                    }
-
+                    await trace.Respond(message, delegation, socket, publication, ct);
                     break;
                 case "error":
                     throw new InvalidOperationException("AI が音声要求を拒否しました。");
@@ -191,10 +211,16 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         var format = started.GetProperty("session").GetProperty("audio").GetProperty("format");
         var remote = AudioFormat.Parse(format.Text("type"), format.Integer("rate"), format.Integer("channels", 1));
         var local = new AudioFormat(Codec.Pcm16, 16000, 1);
-        using IConsoleAudio audio = OperatingSystem.IsWindows() ? new WindowsConsoleAudio() : new ConsoleAudio();
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using IConsoleAudio? audio = scenario is not null ? null : OperatingSystem.IsWindows() ? new WindowsConsoleAudio() : new ConsoleAudio();
         live.Connected();
         trace.Log($"接続完了 {format.Text("type")} {remote.Rate} Hz");
+        if (audio is null)
+        {
+            await scenario!.Run(socket, live, publication, trace, remote, prompts.Greeting, ct);
+            return;
+        }
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         trace.Log("Enter でマイクとスピーカーを停止します。");
         var input = Capture(audio, socket, new(local, remote), greeting, stop.Token);
         var output = Listen(live, audio, socket, new(remote, local), publication, trace, greeting, stop.Token);

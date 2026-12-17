@@ -71,6 +71,31 @@ internal sealed class ConversationTrace(TextWriter writer) : IDisposable
         }
     }
 
+    /// <summary>テスト用の関数だけを実行し、結果を送信した場合は後続の応答を待ちます。</summary>
+    /// <param name="message">委任イベント。</param>
+    /// <param name="delegation">会話内での重複実行を防ぐ状態。</param>
+    /// <param name="socket">結果の送信先。</param>
+    /// <param name="publication">テスト中のナレッジ。</param>
+    /// <param name="ct">送信の中止。</param>
+    /// <returns>後続の応答を要求した場合は真。</returns>
+    internal async Task<bool> Respond(JsonElement message, Delegations delegation, JsonSocket socket, Publication publication, CancellationToken ct)
+    {
+        var requests = delegation.Handle(message);
+        foreach (var request in requests)
+        {
+            var item = new { type = "function_call_output", call_id = request.CallId, output = Execute(request, publication.Knowledge) };
+            await socket.Send(new { type = "response.item.create", item }, ct);
+        }
+
+        if (requests.Length > 0)
+        {
+            await socket.Send(new { type = "response.create" }, ct);
+            Log($"関数結果を {requests.Length} 件送信し、応答の続行を要求しました。");
+        }
+
+        return requests.Length > 0;
+    }
+
     /// <summary>確定した要求だけをテスト用の関数に渡し、引数と実行結果を対応付けます。</summary>
     /// <param name="request">委任の成功後に取得した関数要求。</param>
     /// <param name="knowledge">テスト開始時の公開ナレッジ。</param>

@@ -150,6 +150,88 @@ public sealed class CallTests
         Assert.Equal(status, (await http.SendAsync(query)).StatusCode);
     }
 
+    /// <summary>端末入力を要求する通常モードと区別し、接続前に誤った台本を拒否します。</summary>
+    [Fact]
+    public void ScenarioRequiresNonEmptyLines()
+    {
+        Assert.Null(ConversationScenario.Load([]));
+        Assert.Throws<InvalidDataException>(() => ConversationScenario.Load(["--scenario"]));
+        var path = Path.GetTempFileName();
+        try
+        {
+            foreach (var yaml in new[] { string.Empty, "[]", "- '  '", "- null" })
+            {
+                File.WriteAllText(path, yaml);
+                Assert.Throws<InvalidDataException>(() => ConversationScenario.Load(["--scenario", path]));
+            }
+
+            File.WriteAllText(path, "- [");
+            Assert.ThrowsAny<YamlDotNet.Core.YamlException>(() => ConversationScenario.Load(["--scenario", path]));
+            File.WriteAllText(path, "- こんにちは");
+            Assert.NotNull(ConversationScenario.Load(["--scenario", path]));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        Assert.Throws<FileNotFoundException>(() => ConversationScenario.Load(["--scenario", path]));
+    }
+
+    /// <summary>挨拶と委任の完了を待ち、最後の音声が終わってからだけ接続を閉じます。</summary>
+    /// <returns>模擬ソケットで二往復を検証するタスク。</returns>
+    [Fact]
+    public async Task ScenarioWaitsForSpeechAndFunctions()
+    {
+        using var app = new PhoneFactory();
+        using var live = app.Services.GetRequiredService<Calls>().BeginConsole(Publication.Initial);
+        live.Connected();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        var wire = new Connection("test");
+        using var socket = new JsonSocket(new TestSocket(wire));
+        using var log = new StringWriter();
+        using var trace = new ConversationTrace(log);
+        var scenario = new ConversationScenario("test.yaml", ["こんにちは", "失礼します"]);
+        var run = scenario.Run(socket, live, Publication.Initial, trace, AudioFormat.Twilio, "挨拶", ct);
+        var silence = await wire.Receive("session.input_audio.append", ct);
+        await wire.Send(new { type = "session.output_audio.delta", delta = silence.Text("audio") }, ct);
+        await wire.Send(new { type = "session.output_transcript.delta", delta = "お電話ありがとうございます" }, ct);
+        Assert.Contains("こんにちは", (await wire.Receive("session.instructions.append", ct)).Text("content"));
+        await wire.Send(new { type = "session.output_transcript.delta", delta = "確認します" }, ct);
+        var item = new { type = "function_call", status = "completed", name = "search_knowledge", arguments = "{}", call_id = "tool" };
+        await wire.Send(new { type = "response.event", delegation_id = "d", @event = new { type = "response.output_item.done", item } }, ct);
+        await Task.Delay(1700, ct);
+        Assert.Single(live.Current.Transcripts, t => t.Speaker == "caller");
+        var done = new { type = "response.event", delegation_id = "d", @event = new { type = "response.completed", response = new { id = "r" } } };
+        await wire.Send(done, ct);
+        await wire.Receive("response.create", ct);
+        await wire.Send(new { type = "response.event", delegation_id = "d", @event = new { type = "response.completed", response = new { id = "next" } } }, ct);
+        await wire.Send(new { type = "session.output_transcript.delta", delta = "確認しました" }, ct);
+        Assert.Contains("失礼します", (await wire.Receive("session.instructions.append", ct)).Text("content"));
+        Assert.False(run.IsCompleted);
+        await wire.Send(new { type = "session.output_audio.delta", delta = Convert.ToBase64String(new byte[160]) }, ct);
+        await wire.Receive("session.close", ct);
+        await wire.Send(new { type = "session.closed" }, ct);
+        await run.WaitAsync(ct);
+        Assert.Contains("シナリオ完了（2/2）", log.ToString());
+    }
+
+    /// <summary>無音だけでは挨拶を完了せず、待機期限で終了します。</summary>
+    /// <returns>受信待ちの中断を検証するタスク。</returns>
+    [Fact]
+    public async Task ScenarioTimesOutWithoutGreeting()
+    {
+        using var app = new PhoneFactory();
+        using var live = app.Services.GetRequiredService<Calls>().BeginConsole(Publication.Initial);
+        live.Connected();
+        using var socket = new JsonSocket(new TestSocket(new Connection("test")));
+        using var trace = new ConversationTrace(TextWriter.Null);
+        var scenario = new ConversationScenario("test.yaml", ["テスト"]) { Timeout = TimeSpan.FromMilliseconds(100) };
+        await Assert.ThrowsAsync<TimeoutException>(() => scenario.Run(socket, live, Publication.Initial, trace, AudioFormat.Twilio, "挨拶", CancellationToken.None));
+        Assert.Empty(live.Current.Transcripts);
+    }
+
     /// <summary>会話テストは閲覧者のライブ一覧と通知だけに現れ、終了後は消えます。</summary>
     /// <returns>接続中、文字起こしの更新、削除の通知を待つタスク。</returns>
     [Fact]
