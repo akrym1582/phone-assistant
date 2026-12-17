@@ -12,10 +12,10 @@ internal sealed class ScenarioEvaluator(PhoneOptions options, TokenCredential cr
 {
     /// <summary>期待値を採点モデルに伝えず、抽出された事実と比較します。</summary>
     /// <param name="session">終了した会話と対応する条件。</param>
-    /// <param name="person">転送番号から特定できた担当者。</param>
+    /// <param name="notify">個人設定または転送元不明時の報告設定。未設定なら模擬着信の既定値を使います。</param>
     /// <param name="ct">中止通知。</param>
     /// <returns>採点完了までのタスク。</returns>
-    internal async Task Evaluate(ScenarioSession session, Person? person, CancellationToken ct)
+    internal async Task Evaluate(ScenarioSession session, bool? notify, CancellationToken ct)
     {
         var script = session.Script;
         var result = session.Result;
@@ -35,8 +35,7 @@ internal sealed class ScenarioEvaluator(PhoneOptions options, TokenCredential cr
         }
 
         Match("転送", expected.Transferred, result.Transferred);
-        var unknown = person == null && script.Caller.ForwardedFrom != null;
-        Match("模擬報告", expected.Notified, !unknown && (script.Settings.Notify ?? person?.Notify ?? true));
+        Match("模擬報告", expected.Notified, script.Settings.Notify ?? notify ?? (script.Caller.ForwardedFrom == null));
         if (expected.MinimumQualityScore == null && expected.RequiredTopics.Length == 0 && expected.CallbackRequired == null &&
             expected.CaseCreated == null && expected.HighRisk == null)
         {

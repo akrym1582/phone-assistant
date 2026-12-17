@@ -29,6 +29,7 @@ const fields: Record<string, string> = {
   retentionDays: "保存日数",
   segmentSeconds: "録音間隔",
   people: "個人別設定",
+  unknownForwarder: "転送元が不明な場合",
   allowedNumbers: "許可リスト",
   blockedNumbers: "拒否リスト",
   closures: "休日・臨時休業",
