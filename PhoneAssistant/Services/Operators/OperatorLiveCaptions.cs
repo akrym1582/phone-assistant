@@ -186,6 +186,11 @@ public sealed class OperatorLiveCaptions(PhoneOptions options, TokenCredential c
                     return;
                 }
 
+                if (final && !string.IsNullOrWhiteSpace(text))
+                {
+                    offer.Confirmed?.Invoke(speaker, text);
+                }
+
                 var caption = text.Length > 512 ? text[..512] : text;
                 offer.Captions.Writer.TryWrite(JsonSerializer.SerializeToUtf8Bytes(new { type = "caption", speaker, text = caption, final }));
             }

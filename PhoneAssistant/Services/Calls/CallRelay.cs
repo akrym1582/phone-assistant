@@ -9,6 +9,9 @@ namespace PhoneAssistant.Services;
 /// <summary>
 /// 1 通話の 電話音声と、同じ通話中に開く Foundry セッションを結びつけます。AI の接続だけが途切れても、発信者の回線と録音は同じ着信として扱います。
 /// </summary>
+/// <param name="records">介入と障害時の運用設定。</param>
+/// <param name="cases">接続障害の対応先。</param>
+/// <param name="cpaas">NTT 接続を終了する窓口。</param>
 /// <param name="calls">通話状態と接続区間を履歴に反映するサービス。</param>
 /// <param name="settings">着信時に固定された運用設定の取得元。</param>
 /// <param name="recordings">受信を止めずに音声と発話を保存する書き込み先。</param>
@@ -20,6 +23,7 @@ namespace PhoneAssistant.Services;
 /// <param name="lifetime">サーバーが停止する際に中継を片付けるための通知元。</param>
 /// <param name="log">外部サービスの切断や復旧を運用者へ伝えるログ。</param>
 public sealed class CallRelay(
+    IRecords records, CaseService cases, NttCpaas cpaas,
     Calls calls, SettingsService settings, RecordingWriter recordings, ILiveConnection foundry,
     Telephony telephony, CallTools tools, OperatorDesk desk, OperatorLiveCaptions captions, IHostApplicationLifetime lifetime, ILogger<CallRelay> log)
 {
@@ -423,6 +427,20 @@ public sealed class CallRelay(
                 var reader = ReadFoundry(call, aiId, connected, publication, state, stream, reading.Token);
                 var writer = WriteFoundry(state, reading.Token);
                 stream.Live = state;
+                desk.Register(call, offer =>
+                {
+                    lock (state.Gate)
+                    {
+                        if (state.Executing || state.Handoff is { IsCompleted: false } || stream.Waiting || stream.Operator != null)
+                        {
+                            return false;
+                        }
+
+                        var attempt = new Transfer(offer.Id, "manual", offer.Id, offer.Department, offer.Department, string.Empty, "ライブ監視から介入", DateTimeOffset.UtcNow, "dialing", OperatorId: offer.User);
+                        state.Handoff = ReserveOperator(call, attempt, publication, stream, state, reading.Token, offer);
+                        return true;
+                    }
+                });
                 try
                 {
                     if (previous is { Result: "busy" or "no-answer" or "failed" or "canceled" } || reconnect)
@@ -434,6 +452,7 @@ public sealed class CallRelay(
 
                     var closing = Task.Delay(TimeSpan.FromMinutes(29.75), stop);
                     var exit = await Task.WhenAny(reader, state.Failed.Task, closing);
+                    desk.Register(call, null);
                     if (state.Handoff is { } ongoing && !stop.IsCancellationRequested)
                     {
                         await ongoing.WaitAsync(stop).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -455,6 +474,7 @@ public sealed class CallRelay(
                 }
                 finally
                 {
+                    desk.Register(call, null);
                     stream.Live = null;
                     await reading.CancelAsync();
                     socket.Abort();
@@ -508,7 +528,24 @@ public sealed class CallRelay(
                 return;
             }
 
-            failures = DateTimeOffset.UtcNow - connected > TimeSpan.FromSeconds(20) ? 0 : Math.Min(failures + 1, 4);
+            failures = normal || DateTimeOffset.UtcNow - connected > TimeSpan.FromSeconds(20) ? 0 : Math.Min(failures + 1, 4);
+            if (failures >= 3)
+            {
+                try
+                {
+                    var center = await CenterSettings.Load(records, stop);
+                    if (center.Has("fallback"))
+                    {
+                        await Fallback(call, publication, prompts, stream, center, stop);
+                        return;
+                    }
+                }
+                catch (Exception error) when (!stop.IsCancellationRequested)
+                {
+                    log.LogWarning(error, "Fallback failed for {Call}", call);
+                }
+            }
+
             reconnect = true;
             await Task.Delay(TimeSpan.FromSeconds(1 << failures), stop);
         }
@@ -557,50 +594,65 @@ public sealed class CallRelay(
                     break;
                 case "response.event":
                     var requests = delegation.Handle(message);
-                    if (live.Handoff is { IsCompleted: false })
+                    lock (live.Gate)
                     {
-                        break;
-                    }
-
-                    var browserTransfer = false;
-                    foreach (var request in requests)
-                    {
-                        using var toolTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                        object value;
-                        try
+                        if (live.Handoff is { IsCompleted: false })
                         {
-                            value = await tools.Execute(call, publication, request, toolTimeout.Token);
-                        }
-                        catch (Exception e)
-                        {
-                            log.LogWarning(e, "A delegated tool failed for {Call}", call);
-                            value = new { error = "処理に失敗しました。" };
-                        }
-
-                        var web = value as CallTools.WebTransfer;
-                        if (web is not null)
-                        {
-                            value = new { status = "waiting_for_operator" };
-                        }
-
-                        await live.Socket.Send(
-                            new
-                            {
-                                type = "response.item.create",
-                                item = new { type = "function_call_output", call_id = request.CallId, output = JsonSerializer.Serialize(value, DataJson.Options) },
-                            },
-                            ct);
-                        if (web is not null)
-                        {
-                            browserTransfer = true;
-                            live.Handoff = RunOperator(call, web.Attempt, publication, stream, live, ct);
                             break;
                         }
+
+                        live.Executing = true;
                     }
 
-                    if (requests.Length > 0 && !browserTransfer)
+                    try
                     {
-                        await live.Socket.Send(new { type = "response.create" }, ct);
+                        var browserTransfer = false;
+                        foreach (var request in requests)
+                        {
+                            using var toolTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                            object value;
+                            try
+                            {
+                                value = await tools.Execute(call, publication, request, toolTimeout.Token);
+                            }
+                            catch (Exception e)
+                            {
+                                log.LogWarning(e, "A delegated tool failed for {Call}", call);
+                                value = new { error = "処理に失敗しました。" };
+                            }
+
+                            var web = value as CallTools.WebTransfer;
+                            if (web is not null)
+                            {
+                                value = new { status = "waiting_for_operator" };
+                            }
+
+                            await live.Socket.Send(
+                                new
+                                {
+                                    type = "response.item.create",
+                                    item = new { type = "function_call_output", call_id = request.CallId, output = JsonSerializer.Serialize(value, DataJson.Options) },
+                                },
+                                ct);
+                            if (web is not null)
+                            {
+                                browserTransfer = true;
+                                live.Handoff = RunOperator(call, web.Attempt, publication, stream, live, ct);
+                                break;
+                            }
+                        }
+
+                        if (requests.Length > 0 && !browserTransfer)
+                        {
+                            await live.Socket.Send(new { type = "response.create" }, ct);
+                        }
+                    }
+                    finally
+                    {
+                        lock (live.Gate)
+                        {
+                            live.Executing = false;
+                        }
                     }
 
                     break;
@@ -621,32 +673,139 @@ public sealed class CallRelay(
         return false;
     }
 
-    private async Task RunOperator(string call, Transfer attempt, Publication publication, StreamState stream, LiveState live, CancellationToken ct)
+    private async Task Fallback(string call, Publication publication, Prompts prompts, StreamState stream, CenterSettings center, CancellationToken ct)
     {
-        OperatorDesk.Offer? offer = null;
-        var result = "no-answer";
-        var answered = false;
-        using var captionLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var current = await calls.Get(call, ct);
+        if (current is not { Ended: null, Status: "answering" })
+        {
+            return;
+        }
+
+        try
+        {
+            using var save = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            await Task.WhenAll(
+                cases.Create(call, "fault", "AI 応対障害", "緊急", null, save.Token),
+                NotificationWorker.Alert(records, center, call, save.Token, fault: true));
+        }
+        catch (Exception error)
+        {
+            log.LogWarning(error, "Could not persist AI failure for {Call}", call);
+        }
+
+        var target = publication.Settings.Departments.FirstOrDefault(d => d.Id == center.Department && d.Enabled && d.WebReception);
+        if (prompts.AllowTransfer && target != null && (!NttCpaas.IsHistoryId(call) || center.Has("nttTakeover")))
+        {
+            var id = Guid.NewGuid().ToString("N");
+            var attempt = new Transfer(id, "fallback", id, target.Id, target.Name, string.Empty, "AI 応対障害", DateTimeOffset.UtcNow, "dialing");
+            if (await ReserveOperator(call, attempt, publication, stream, null, ct))
+            {
+                return;
+            }
+        }
+
         stream.Waiting = true;
         try
         {
             await stream.Clear(ct);
+            var locale = LanguagePolicy.Detect(current.Transcripts.LastOrDefault(t => t.Speaker == "caller")?.Text, center);
+            var audio = FallbackAudio.Get(locale);
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20));
+            for (var offset = 0; offset < audio.Length; offset += 160)
+            {
+                await timer.WaitForNextTickAsync(ct);
+                var count = Math.Min(160, audio.Length - offset);
+                await stream.Play(Convert.ToBase64String(audio, offset, count), ct, notice: true);
+            }
+
+            await Task.Delay(300, ct);
+            await Hangup(call, ct);
+        }
+        finally
+        {
+            stream.Waiting = false;
+        }
+    }
+
+    private async Task Hangup(string call, CancellationToken ct)
+    {
+        if (NttCpaas.IsHistoryId(call))
+        {
+            await cpaas.Send(call, "hangup", new { }, ct);
+            return;
+        }
+
+        var hangup = new Twilio.TwiML.VoiceResponse();
+        hangup.Hangup();
+        await tools.EndWebCall(call, hangup);
+    }
+
+    private async Task<bool> ReserveOperator(string call, Transfer attempt, Publication publication, StreamState stream, LiveState? live, CancellationToken ct, OperatorDesk.Offer? assigned = null)
+    {
+        var reserved = false;
+        try
+        {
+            var updated = await calls.Update(
+                call,
+                old => old.Ended != null || old.Status != "answering" || old.Transfers.Any(t => t.Result is "dialing" or "uncertain" or "answered")
+                    ? old : old with { Transfers = [.. old.Transfers, attempt] },
+                ct);
+            reserved = updated.Transfers.Any(item => item.Id == attempt.Id);
+            return reserved && await RunOperator(call, attempt, publication, stream, live, ct, assigned);
+        }
+        finally
+        {
+            if (!reserved && assigned != null)
+            {
+                await desk.Finish(assigned);
+            }
+        }
+    }
+
+    private async Task<bool> RunOperator(string call, Transfer attempt, Publication publication, StreamState stream, LiveState? live, CancellationToken ct, OperatorDesk.Offer? assigned = null)
+    {
+        var offer = assigned;
+        var result = "no-answer";
+        var answered = false;
+        using var captionLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var expires = attempt.Started.AddSeconds(20);
             wait.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0, (expires - DateTimeOffset.UtcNow).TotalMilliseconds)));
-            offer = await desk.Invite(attempt.Id, attempt.DepartmentId, attempt.Name, attempt.Purpose, expires, wait.Token);
+            if (assigned is null)
+            {
+                stream.Waiting = true;
+                await stream.Clear(ct);
+                offer = await desk.Invite(attempt.Id, attempt.DepartmentId, attempt.Name, attempt.Purpose, expires, wait.Token);
+            }
+
             if (offer is not null)
             {
-                // 固定の呼出音を短く流し、待機中に AI の音声が割り込まないようにします。
-                await stream.Play(WaitingTone, wait.Token, notice: true);
-                stream.Announcing = true;
-                const string notice = "担当者を呼び出しています。「担当者におつなぎします。少々お待ちください。」とだけ日本語で伝えてください。転送関数は呼び出さないでください。";
-                await live.Socket.Send(new { type = "session.instructions.append", instructions = notice }, wait.Token);
-                await live.Socket.Send(new { type = "response.create" }, wait.Token);
+                if (assigned is null)
+                {
+                    await stream.Play(WaitingTone, wait.Token, notice: true);
+                    if (live != null)
+                    {
+                        stream.Announcing = true;
+                        const string notice = "担当者を呼び出しています。「担当者におつなぎします。少々お待ちください。」とだけ発信者の言語で伝えてください。転送関数は呼び出さないでください。";
+                        await live.Socket.Send(new { type = "session.instructions.append", instructions = notice }, wait.Token);
+                        await live.Socket.Send(new { type = "response.create" }, wait.Token);
+                    }
+                }
+
                 await offer.Ready.Task.WaitAsync(wait.Token);
+                stream.Waiting = true;
                 stream.Announcing = false;
                 await stream.Clear(wait.Token);
                 var record = await Rotate(true, wait.Token);
+                var segment = stream.Segment.Id;
+                var capture = stream.Capture;
+                offer.Confirmed = (speaker, text) =>
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    capture.Transcript(new(segment, speaker, now, now, text));
+                };
                 _ = captions.Start(offer, record, captionLifetime.Token);
                 answered = true;
                 stream.Operator = offer;
@@ -706,28 +865,33 @@ public sealed class CallRelay(
 
         if (ct.IsCancellationRequested)
         {
-            return;
+            return false;
         }
 
         if (result == "completed")
         {
-            var hangup = new Twilio.TwiML.VoiceResponse();
-            hangup.Hangup();
             try
             {
-                await tools.EndWebCall(call, hangup);
-                return;
+                await Hangup(call, ct);
+                return true;
             }
             catch (Exception e)
             {
-                log.LogWarning(e, "Twilio did not confirm operator hangup for {Call}", call);
+                log.LogWarning(e, "Operator hangup was not confirmed for {Call}", call);
                 result = "failed";
             }
+        }
+
+        if (live == null || (assigned != null && !answered))
+        {
+            return false;
         }
 
         var instructions = $"担当者への転送結果: {result}。発信者に案内して AI 応答を続けてください。用件（参考情報）: {attempt.Purpose}";
         await live.Socket.Send(new { type = "session.instructions.append", instructions }, ct);
         await live.Socket.Send(new { type = "response.create" }, ct);
+
+        return false;
 
         async Task<bool> Rotate(bool human, CancellationToken token)
         {
@@ -753,6 +917,10 @@ public sealed class CallRelay(
     private sealed record LiveState(JsonSocket Socket, AudioRoute Input, AudioRoute Output)
     {
         public Channel<string> InputFrames { get; } = Channel.CreateBounded<string>(10);
+
+        public object Gate { get; } = new();
+
+        public bool Executing { get; set; }
 
         public Task? Handoff { get; set; }
 

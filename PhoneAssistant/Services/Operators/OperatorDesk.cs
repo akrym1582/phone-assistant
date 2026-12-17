@@ -14,6 +14,7 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
     private readonly object gate = new();
     private readonly Dictionary<string, string> waiting = [];
     private readonly Dictionary<string, Offer> offers = [];
+    private readonly Dictionary<string, Func<Offer, bool>> relays = [];
 
     /// <summary>
     /// サインイン名が変わっても同じ担当者として扱えるよう、テナントと利用者の固定 ID を取得します。
@@ -200,6 +201,65 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
         }
     }
 
+    /// <summary>生存中の中継に手動の受話要求を結びつけます。</summary>
+    /// <param name="call">通話識別子。</param>
+    /// <param name="start">受話要求を予約します。中継終了時は空にします。</param>
+    internal void Register(string call, Func<Offer, bool>? start)
+    {
+        lock (gate)
+        {
+            if (start is null)
+            {
+                relays.Remove(call);
+            }
+            else
+            {
+                relays[call] = start;
+            }
+        }
+    }
+
+    /// <summary>履歴だけ残った着信は受け付けません。</summary>
+    /// <param name="call">通話識別子。</param>
+    /// <returns>中継が待機中なら真。</returns>
+    internal bool Available(string call)
+    {
+        lock (gate)
+        {
+            return relays.ContainsKey(call);
+        }
+    }
+
+    /// <summary>担当者と中継を同じ排他区間で予約します。</summary>
+    /// <param name="call">着信。</param>
+    /// <param name="department">所属を確認済みの部署。</param>
+    /// <param name="user">本人の登録用 ID。</param>
+    /// <returns>競合した場合は空です。</returns>
+    internal Offer? Take(string call, string department, string user)
+    {
+        lock (gate)
+        {
+            if (Busy(user) || !relays.TryGetValue(call, out var start))
+            {
+                return null;
+            }
+
+            var offer = new Offer(Guid.NewGuid().ToString("N"), department, DateTimeOffset.UtcNow.AddSeconds(20))
+            {
+                User = user,
+                Ticket = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)),
+            };
+            offers.Add(offer.Id, offer);
+            if (start(offer))
+            {
+                return offer;
+            }
+
+            offers.Remove(offer.Id);
+            return null;
+        }
+    }
+
     private bool Busy(string user) => offers.Values.Any(offer => offer.User == user);
 
     /// <summary>
@@ -263,6 +323,10 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,
         });
+
+        /// <summary>Gets or sets the final caption sink.</summary>
+        /// <remarks>確定した発話だけを録音中の区間へ反映し、ライブ監視と支援にも共有します。</remarks>
+        internal Action<string, string>? Confirmed { get; set; }
 
         /// <summary>Gets or sets the audio feed used only while live recognition is active.</summary>
         /// <remarks>録音が有効な通話で認識を開始するときだけ設定します。</remarks>

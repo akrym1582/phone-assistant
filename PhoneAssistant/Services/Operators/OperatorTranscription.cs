@@ -91,7 +91,8 @@ internal sealed class OperatorTranscription(
                 ? old with
                 {
                     Segments = [.. old.Segments.Select(item => item.Id == segment.Id ? item with { TranscriptionStatus = status } : item)],
-                    Transcripts = [.. old.Transcripts.Concat(phrases).OrderBy(item => item.At)],
+                    Transcripts = phrases.Length == 0 ? old.Transcripts :
+                        [.. old.Transcripts.Where(item => item.Segment != segment.Id).Concat(phrases).OrderBy(item => item.At)],
                 }
                 : old,
             ct);

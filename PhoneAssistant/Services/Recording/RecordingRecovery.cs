@@ -168,8 +168,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                         : segment with { Available = false, PlaybackRevision = null })],
                     RecordingReady = true,
                     Transcripts = transcripts.Count > 0
-                        ? RecordingWriter.Merge([], [.. transcripts.Concat(old.Transcripts.Where(t => old.Segments.Any(segment =>
-                            segment.OperatorAudio && segment.TranscriptionStatus == "completed" && segment.Id == t.Segment))).OrderBy(t => t.At)])
+                        ? RestoredTranscripts(old, transcripts)
                         : old.Transcripts,
                 },
                 ct);
@@ -234,6 +233,14 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                 log.LogError(e, "Recording recovery will retry");
             }
         }
+    }
+
+    private static Transcript[] RestoredTranscripts(CallRecord call, List<Transcript> transcripts)
+    {
+        var completed = call.Segments.Where(s => s.OperatorAudio && s.TranscriptionStatus == "completed")
+            .Select(s => s.Id).ToHashSet();
+        var offline = call.Transcripts.Where(t => completed.Contains(t.Segment));
+        return RecordingWriter.Merge([], [.. transcripts.Where(t => !completed.Contains(t.Segment)).Concat(offline).OrderBy(t => t.At)]);
     }
 
     private static void AppendRange(List<TimeRange> ranges, DateTimeOffset from, DateTimeOffset to, string kind, string track)
