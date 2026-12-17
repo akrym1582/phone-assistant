@@ -143,6 +143,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     /// </summary>
     /// <param name="q">会話と分析結果を横断する空白区切りの検索語。</param>
     /// <param name="number">発信元番号に含まれる番号の一部。</param>
+    /// <param name="customerNumber">顧客履歴用。発信元を国際形式に統一して完全一致で照合します。</param>
     /// <param name="status">通話や転送の状態を示す値。</param>
     /// <param name="department">転送先の部署名に含まれる文字列。</param>
     /// <param name="person">担当者名の一部。</param>
@@ -156,6 +157,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     public async Task<ActionResult<CallPage>> History(
         [StringLength(200)] string? q,
         string? number,
+        string? customerNumber,
         string? status,
         string? department,
         string? person,
@@ -165,6 +167,12 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         [Range(0, 10000)] int offset = 0,
         CancellationToken ct = default)
     {
+        var phone = customerNumber == null ? null : CaseService.Phone(customerNumber);
+        if (customerNumber != null && phone == null)
+        {
+            return BadRequest();
+        }
+
         var terms = q?.Normalize(System.Text.NormalizationForm.FormKC).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) ?? [];
         if (calls.HistoryStore() is { } db && terms.Length == 0 && from == null && to == null)
         {
@@ -178,9 +186,27 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
             };
             var filters = conditions.Where(x => x.Value.Value != null).ToArray();
             var where = filters.Length == 0 ? string.Empty : " WHERE " + string.Join(" AND ", filters.Select(x => x.Key));
+            if (phone != null)
+            {
+                where += filters.Length == 0 ? " WHERE " : " AND ";
+                where += """ARRAY_CONTAINS(@phones, REPLACE(REPLACE(REPLACE(REPLACE(c.data["from"], " ", ""), "-", ""), "(", ""), ")", ""))""";
+            }
+
             var count = new Microsoft.Azure.Cosmos.QueryDefinition("SELECT COUNT(1) AS data FROM c" + where);
             var page = new Microsoft.Azure.Cosmos.QueryDefinition("SELECT c.data FROM c" + where + " ORDER BY c.data.started DESC, c.id DESC OFFSET @offset LIMIT 50")
                 .WithParameter("@offset", offset);
+            if (phone != null)
+            {
+                var numbers = new List<string> { phone, phone[1..] };
+                if (phone.StartsWith("+81", StringComparison.Ordinal) && CaseService.Phone("0" + phone[3..]) == phone)
+                {
+                    numbers.Add("0" + phone[3..]);
+                }
+
+                count.WithParameter("@phones", numbers);
+                page.WithParameter("@phones", numbers);
+            }
+
             foreach (var (_, filter) in filters)
             {
                 count.WithParameter(filter.Parameter, filter.Value);
@@ -196,6 +222,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         await foreach (var call in calls.List(ct))
         {
             if ((number is null || call.From.Contains(number, StringComparison.Ordinal)) &&
+                (phone is null || CaseService.Phone(call.From) == phone) &&
                 (status is null || call.Status == status || call.Transfers.Any(t => t.Result == status)) &&
                 (person is null || call.PersonName?.Contains(person, StringComparison.OrdinalIgnoreCase) == true) &&
                 (risk is null || call.Assessment?.Risk == risk) &&

@@ -91,9 +91,12 @@ public sealed partial class CallTests
     }
 
     /// <summary>連続する接続失敗で代替音声が送信され、障害の対応案件が残ることを検証します。</summary>
+    /// <param name="allowTransfer">自動転送を許可した場合だけ共通受付への呼び出しを試みます。</param>
     /// <returns>再接続と障害時の案内を待つタスク。</returns>
-    [Fact]
-    public async Task NttFallbackCreatesFaultCaseAndPlaysOfflineAudio()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NttFallbackCreatesFaultCaseAndPlaysOfflineAudio(bool allowTransfer)
     {
         using var app = new PhoneFactory();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -101,9 +104,14 @@ public sealed partial class CallTests
         const string call = "NTabc";
         var records = app.Services.GetRequiredService<IRecords>();
         var center = await CenterSettings.Load(records, ct);
-        await records.Update<CenterSettings>("center", "settings", _ => center with { Features = ["fallback", "cases"] }, ct);
-        var publication = await app.Services.GetRequiredService<SettingsService>().Publish(Publication.Initial.Settings, "initial", ct);
-        await app.Services.GetRequiredService<Calls>().Start(call, "+819000000000", publication, ct);
+        await records.Update<CenterSettings>("center", "settings", _ => center with { Features = ["fallback", "cases", "nttTakeover"], Department = "sales" }, ct);
+        var input = Publication.Initial.Settings with
+        {
+            People = [new("担当者", "+81300000000", "test@example.com", string.Empty, string.Empty, AllowTransfer: allowTransfer)],
+            Departments = [new("sales", "営業", "見積もり対応", ["見積もり"], string.Empty, true, true, ["00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002"])],
+        };
+        var publication = await app.Services.GetRequiredService<SettingsService>().Publish(input, "initial", ct);
+        await app.Services.GetRequiredService<Calls>().Start(call, "+819000000000", publication, ct, "+81300000000");
         using var media = await OpenNttTestMedia(app, call, ct);
         for (var i = 0; i < 3; i++)
         {
@@ -113,6 +121,8 @@ public sealed partial class CallTests
 
         var frame = new byte[320];
         Assert.Equal(320, (await media.ReceiveAsync(frame.AsMemory(), ct)).Count);
+        var current = await app.Services.GetRequiredService<Calls>().Get(call, ct);
+        Assert.Equal(allowTransfer, current!.Transfers.Any(t => t.Delegation == "fallback" && t.Result == "no-answer"));
         var cases = await records.List<CaseRecord>("case", ct).ToArrayAsync(ct);
         Assert.Contains(cases, item => item.CallId == call && item.Key == "fault");
         await EndNttMedia(media, null, ct);

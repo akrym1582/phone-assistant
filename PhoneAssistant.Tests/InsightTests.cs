@@ -72,6 +72,42 @@ public sealed class InsightTests
         Assert.Single(await store.List<CaseRecord>("case", ct).ToArrayAsync(ct));
     }
 
+    /// <summary>終話分析の後に届く高リスク判定とその根拠を再推論なしで反映します。</summary>
+    /// <returns>通話評価前後の走査を待つタスク。</returns>
+    [Fact]
+    public async Task LateAssessmentUpdatesCachedRisk()
+    {
+        using var files = new TestFiles();
+        var store = files.Repository;
+        var ct = TestContext.Token;
+        var config = (await CenterSettings.Load(store, ct)) with { Features = ["risk"] };
+        var calls = new Calls(store);
+        var call = await calls.Start("test", "+81300000000", Publication.Initial, ct);
+        var now = DateTimeOffset.UtcNow;
+        await calls.Update(
+            call.Id,
+            old => old with
+            {
+                PersonName = "担当者",
+                Assessment = null,
+                Ended = now,
+                Transcripts = [new("t", "caller", now, now, "確認希望")],
+            },
+            ct);
+        var settings = new SettingsService(store, new SettingsTests.TestPublisher());
+        var options = new PhoneOptions { ResponsesModel = "analysis", AzureOpenAIEndpoint = "https://example.test/openai/v1/", AzureOpenAIApiKey = "dummy" };
+        using var mock = new ResponseHandler();
+        using var worker = new InsightsWorker(store, settings, new CaseService(store), options, new ManagedIdentityCredential(), mock, NullLogger<InsightsWorker>.Instance);
+        await worker.Scan(config, ct);
+        Assert.Equal("低", (await store.Read<CallInsights>("insight", call.Id, ct))?.Risk);
+        await calls.Update(call.Id, old => old with { Assessment = new("高", "機密要求", string.Empty, string.Empty, string.Empty, string.Empty) }, ct);
+        await worker.Scan(config, ct);
+        var row = await store.Read<CallInsights>("insight", call.Id, ct);
+        Assert.Equal("高", row?.Risk);
+        Assert.Equal("機密要求", row?.Reason);
+        Assert.Equal(1, mock.Requests);
+    }
+
     /// <summary>感情単独でもライブ分析し、テスト用の通話は終了後に残しません。</summary>
     /// <returns>模擬通話の分析と一覧の照合を待つタスク。</returns>
     [Fact]
@@ -111,10 +147,13 @@ public sealed class InsightTests
 
     private sealed class ResponseHandler : HttpMessageHandler, IHttpClientFactory
     {
+        internal int Requests { get; private set; }
+
         public HttpClient CreateClient(string name) => new(this, false);
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Requests++;
             const string text = """
                 {"risk":"低","emotion":"平静","emotionReason":"確認の依頼","gaps":["営業時間"],"language":"日本語",
                  "tasks":[{"kind":"callback","title":"折り返す","quote":"折り返し希望"},{"kind":"callback","quote":"偽の発言","title":"無効"}],

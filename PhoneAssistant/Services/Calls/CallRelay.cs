@@ -135,7 +135,7 @@ public sealed class CallRelay(
             var prompts = SettingsService.Customize(
                 SettingsService.ParsePrompts(publication.Settings.PromptsYaml), person, publication.Settings.People.Length > 0);
             var provider = providers.For(id) ?? throw new InvalidOperationException();
-            prompts = provider.Configure(prompts, publication.Settings.Departments);
+            var livePrompts = provider.Configure(prompts, publication.Settings.Departments);
 
             if (person != null)
             {
@@ -178,7 +178,7 @@ public sealed class CallRelay(
             }
 
             frames = Pace(stream, session.Started, new AudioRoute(inputFormat, AudioFormat.Twilio), stop.Token);
-            live = RunAzureLive(id, segment, current.Transfers.LastOrDefault(), publication, prompts, stream, stop.Token);
+            live = RunAzureLive(id, segment, current.Transfers.LastOrDefault(), publication, livePrompts, prompts.AllowTransfer, stream, stop.Token);
             if (audio is not null)
             {
                 await audio.Receive(stream.Input.Writer, stop.Token, () => stream.Conference != null);
@@ -482,7 +482,7 @@ public sealed class CallRelay(
         return Convert.ToBase64String(bytes);
     }
 
-    private async Task RunAzureLive(string call, string segment, Transfer? previous, Publication publication, Prompts prompts, StreamState stream, CancellationToken stop)
+    private async Task RunAzureLive(string call, string segment, Transfer? previous, Publication publication, Prompts prompts, bool allowFallbackTransfer, StreamState stream, CancellationToken stop)
     {
         var failures = 0;
         var reconnect = false;
@@ -718,7 +718,7 @@ public sealed class CallRelay(
                     var center = await CenterSettings.Load(records, stop);
                     if (center.Has("fallback"))
                     {
-                        await Fallback(call, publication, prompts, stream, center, stop);
+                        await Fallback(call, publication, allowFallbackTransfer, stream, center, stop);
                         return;
                     }
                 }
@@ -967,7 +967,7 @@ public sealed class CallRelay(
         return false;
     }
 
-    private async Task Fallback(string call, Publication publication, Prompts prompts, StreamState stream, CenterSettings center, CancellationToken ct)
+    private async Task Fallback(string call, Publication publication, bool allowTransfer, StreamState stream, CenterSettings center, CancellationToken ct)
     {
         var current = await calls.Get(call, ct);
         if (current is not { Ended: null, Status: "answering" } || current.MediaGeneration != stream.Generation)
@@ -988,7 +988,7 @@ public sealed class CallRelay(
         }
 
         var target = publication.Settings.Departments.FirstOrDefault(d => d.Id == center.Department && d.Enabled && d.WebReception);
-        if (prompts.AllowTransfer && target != null && CallProviders.AllowsOperator(call, center))
+        if (allowTransfer && target != null && CallProviders.AllowsOperator(call, center))
         {
             var id = Guid.NewGuid().ToString("N");
             var attempt = new Transfer(id, "fallback", id, target.Id, target.Name, string.Empty, "AI 応対障害", DateTimeOffset.UtcNow, "dialing");

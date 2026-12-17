@@ -394,7 +394,7 @@ function CustomerForm({
 
 function Previous({ number }: { number: string }) {
   const { data } = useSWR(
-    "/api/calls?number=" + encodeURIComponent(number),
+    "/api/calls?customerNumber=" + encodeURIComponent(number),
     read<{ items: { id: string; started: string }[] }>,
   );
   return (

@@ -879,6 +879,29 @@ public sealed partial class CallTests
         }
     }
 
+    /// <summary>顧客履歴は表記違いを含め、先頭だけ一致する別番号を除きます。</summary>
+    /// <returns>発信元を指定した履歴検索を待つタスク。</returns>
+    [Fact]
+    public async Task CustomerHistoryMatchesNormalizedNumbers()
+    {
+        using var app = new PhoneFactory();
+        using var http = app.CreateClient();
+        var ct = TestContext.Token;
+        var records = app.Services.GetRequiredService<IRecords>();
+        foreach (var number in new[] { "+81312345678", "81312345678", "0312345678", "03 (1234) 5678", "+813123456789", "anonymous" })
+        {
+            var id = Guid.NewGuid().ToString("N");
+            await records.Update<CallRecord>("call", id, _ => new(id, number, DateTimeOffset.UtcNow, "v1", "v1"), ct);
+        }
+
+        http.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Viewer");
+        var found = await http.GetFromJsonAsync<JsonElement>("/api/calls?customerNumber=%2B81312345678", ct);
+        Assert.Equal(4, found.GetProperty("total").GetInt32());
+        var partial = await http.GetFromJsonAsync<JsonElement>("/api/calls?number=%2B81312345678", ct);
+        Assert.Equal(2, partial.GetProperty("total").GetInt32());
+        Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync("/api/calls?customerNumber=anonymous", ct)).StatusCode);
+    }
+
     /// <summary>文字起こしと要約を横断して検索し、監査に機密情報が残らないことを確認します。</summary>
     /// <returns>認証済みの管理 API を使うテスト。</returns>
     [Fact]
