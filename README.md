@@ -21,7 +21,7 @@ Release 発行後は Vite を起動せず、ASP.NET Core がサインイン画�
 | 画面 | できること |
 | --- | --- |
 | ダッシュボード | 現在受電中の件数（AI 会話テストを含む）と、今日・7日間・30日間の実際の着信数、完結率、転送率、平均通話時間、時間外・拒否件数と日別推移を表示します。 |
-| ライブ監視 | 進行中の電話、経過時間、話者別の文字起こし、部署への転送状況を確認できます。 |
+| ライブ監視 | 進行中の電話、経過時間、話者別の文字起こし、部署への転送状況を確認できます。[通話中の分析](docs/insights.md)を有効にすると、一覧にリスク・感情・用件、詳細に判定理由や対応案も表示します。 |
 | 受電履歴 | 文字起こし・要約を全文検索し、電話番号、日時、結果、転送先、担当者、リスクで絞り込み、詳細で AI 通話要約・録音・文字起こし・判定理由を確認できます。 |
 | ナレッジ | 質問と回答を検索・編集し、通話中のやり取りから下書きを作成できます。 |
 | 操作監査ログ | 編集者は過去90日間の設定公開、履歴検索、通話詳細、録音取得、監査ログ閲覧を確認できます。 |
@@ -123,6 +123,8 @@ hours-01,受付,電話受付は何時までですか,平日の17時までです�
 5. 下記の「配信用にビルドする」で生成した出力を App Service に配置し、管理画面にサインインして初期設定を公開します。
 6. Twilio の着信通知を `https://<ホスト名>/twilio/incoming` に、ステータス通知を `https://<ホスト名>/twilio/status` に設定します。どちらも POST を選びます。Twilio の署名は公開 URL を含むので、アプリ設定の `Phone__PublicOrigin` と同じオリジンを指定します。
 
+[Twilio の音声接続の自動復旧](docs/twilio-recovery.md) は既定で有効です。停止する場合は `Phone__TwilioRecoveryEnabled=false` を指定します。元の着信が継続し、Twilio から署名付きの復旧要求が届くことが再開の条件です。複数台では共有 Cosmos DB と Blob Storage を使用してください。
+
 Twilio の導入時は実番号から、初回案内、質問への回答、発話による再生の中断、転送先での応答、話中・無応答からの復帰を試します。切断後に部分録音と文字起こしが残ることも確認してください。自動テストには模擬接続を使います。実際の電話と Azure 上での確認はこの導入試験で行います。
 
 ## NTT CPaaS で受電する場合
@@ -139,14 +141,17 @@ Twilio の導入時は実番号から、初回案内、質問への回答、発�
 | `Phone__NttCpaasBaseUrl` | 通話操作用の契約先 HTTPS オリジン（パスなし） |
 | `Phone__NttCpaasNumber` | 国番号付き受電番号（先頭の + は任意）。部署転送時の発信元にも使用 |
 | `Phone__NttCpaasTransferEnabled` | 部署の電話番号への転送。省略時は `true`。新規の電話転送を停止する場合は `false` |
+| `Phone__NttCpaasRecoveryEnabled` | [既存会議への音声の再追加](docs/ntt-recovery.md)。既定は `true`。共有 Cosmos DB・Blob と契約回線での事前検証が必要 |
 | `Phone__NttCpaasWebhookSecret` | 手順 2 のパスワード |
 | `Phone__NttCpaasWebsocketEndpointConfigId` | 手順 1 の id |
 
-Twilio の公開 URL、アカウント SID、認証トークン、番号がそろうと Twilio を優先します。NTT に切り替える際は `Phone__TwilioAuthToken` を空にしてください。既存の Bicep は Twilio の Key Vault 参照を設定するため、再デプロイ時にも確認してください。どちらも設定不足なら受電を無効にして起動します。資格情報の有効性は起動時には照会しません。
+Twilio の公開 URL、アカウント SID、認証トークン、番号がそろうと Twilio を優先します。NTT に切り替える際は `Phone__TwilioAuthToken` を空にしてください。Bicep は `nttBaseUrl` が空なら Twilio、指定時は NTT の Key Vault 参照を設定します。どちらも設定不足なら受電を無効にして起動します。資格情報の有効性は起動時には照会しません。
 
 [NTT CPaaS の通知仕様](https://docs.nttcpaas.com/openapi_voice.json) に従い、`CALL_RECEIVED` の `properties.forwardedFrom[].number` と個人設定を照合します。国内番号と国番号付き（+ の有無は任意）の両方に対応します。経由した番号のうち有効な登録者が一人に絞れる場合のみ本人向けの応対・報告を行います。回線によっては履歴が通知されないため、試験着信で転送元番号と担当者を確認してください。
 
 NTT では AI 応答と録音に対応します。AI からブラウザー担当者への転送、送信済み音声の取り消しと再生確認は利用できません。[WebSocket の仕様](https://ib.nttcpaas.com/docs/voice-and-video/calls/use-websocket-streaming) に合わせ、音声は 8 kHz の L16 を 20 ms 単位で送受信します。
+
+NTT の音声接続の自動復旧も既定で有効です。共有ストレージがない環境や契約回線で再参加を検証する前は、起動前に `Phone__NttCpaasRecoveryEnabled=false` を指定してください。
 
 ### NTT CPaaS で部署の電話を呼び出す
 

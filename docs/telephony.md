@@ -14,6 +14,7 @@
 | ------------------------------------------- | ------------------------------------------------------------------------- |
 | `POST /twilio/incoming`                     | 着信を受け付ける Webhook                                                  |
 | `GET /twilio/media`                         | 署名付き WebSocket への切り替え                                           |
+| `POST /twilio/recover?attempt=…` | [同じ着信の音声接続を再開する](twilio-recovery.md)ための署名付き通知 |
 | `POST /twilio/dial-status?call=…&attempt=…` | 部署側の応答を受け取るコールバック                                        |
 | `POST /twilio/dial-result?attempt=…`        | 転送試行の終了結果を受け取り、AI への復帰または終了を指示するコールバック |
 | `POST /twilio/status`                       | 元の通話の終了通知                                                        |
@@ -49,6 +50,27 @@ Twilio で受電したときは転送先を `<Dial>` で20秒間呼び出しま�
 
 部署が応答したら接続時刻を記録し、その後は転送結果と終了時刻を残します。話中、無応答、失敗、キャンセルのコールバックで元の電話がつながっている場合は、案内を流して AI に復帰し、直前の用件と転送結果を引き継ぎます。通話更新の結果が不明な場合は `uncertain` として保存し、コールバックで結果を確定します。 [転送と委任の実装](../PhoneAssistant/Services/Calls/CallTools.cs) · [Twilio の Dial 仕様](https://www.twilio.com/docs/voice/twiml/dial)
 
+### 転送と音声復旧で共有する処理
+
+[CallProviders](../PhoneAssistant/Services/Telephony/CallProviders.cs) が着信履歴の ID から回線を選びます。形式が一致しない場合は転送や切断を行いません。転送予約の直前に [TransferPolicy](../PhoneAssistant/Services/Telephony/TransferPolicy.cs) が終話済みの通話、旧接続、同じ関数呼び出し、進行中や結果不明の転送を除外します。AI による転送の同意確認と、手動介入の権限確認は各操作の入口で行います。
+
+| 共通インターフェース | Twilio | NTT CPaaS |
+| --- | --- | --- |
+| [ITransferProvider](../PhoneAssistant/Services/Telephony/ITransferProvider.cs) | [TwilioTransferProvider](../PhoneAssistant/Services/Telephony/TwilioTransferProvider.cs) が電話への Dial とブラウザー受電を選択 | [NttTransferProvider](../PhoneAssistant/Services/Telephony/NttTransferProvider.cs) が契約・自局番号・公開版を確認し、音声停止後の会議発信を予約 |
+| [IRecoveryProvider](../PhoneAssistant/Services/Telephony/IRecoveryProvider.cs) | [TwilioRecovery](../PhoneAssistant/Services/Telephony/TwilioRecovery.cs) が親通話を定期照会し、署名付きの継続要求で再接続 | [NttRecovery](../PhoneAssistant/Services/Telephony/NttRecovery.cs) が定期監視と終了通知で会議の再参加条件を照合 |
+
+[MediaRecoveryWorker](../PhoneAssistant/Services/Telephony/MediaRecoveryWorker.cs) は回線ごとに独立して動作します。期限切れの接続は最大8件ずつ並列に照合し、1件の障害が他の通話の照合を中断しないようにします。
+
+Twilio と NTT CPaaS は [MediaRecovery](../PhoneAssistant/Services/Telephony/MediaRecovery.cs) で転送不成立時の案内、音声区間の終了処理、切断履歴と再接続の上限を共有します。転送先が応答しなかった場合は用件を引き継ぎ、自動で再発信しません。再転送には部署の再照会と発信者の明示的な同意が必要です。
+
+音声の再接続は復旧期限までに最大2回です。接続用の認証情報は最長15秒間有効で、復旧期限を超えません。すでに終了時刻がある録音区間は、再処理しても変更しません。
+
+両回線の音声接続は [MediaLeaseStore](../PhoneAssistant/Services/Telephony/MediaLeaseStore.cs) で担当権を管理します。担当権は15秒間有効で、5秒ごとに更新します。保存時に別のプロセスによる更新や期限切れを検出した場合は音声処理を停止します。転送先の呼び出し時間や再接続を試みる期限は、この担当権の有効期間とは別に判定します。
+
+NTT CPaaS の部署転送と音声復旧では、[NttLegStore](../PhoneAssistant/Services/Telephony/NttLegStore.cs) で子通話の通知と API 応答を照合します。通知が先に届いた場合も応答時刻と終話結果を保持し、別の親通話や試行への紐付けを拒否します。復帰後に古い切断を反映しないよう、転送試行の状態を保存直前に確認します。
+
+NTT CPaaS の転送と復旧では[同じ回線照会処理](../PhoneAssistant/Services/Telephony/NttCpaas.Conference.cs)を使います。接続中と確認するのは `ESTABLISHED` の場合だけです。終話状態と HTTP 404 は切断済みと扱い、遷移中や照会エラーでは確定を保留します。会議参加者の照合は NTT CPaaS、TwiML の制御は Twilio で個別に行います。
+
 ## NTT CPaaS での受電
 
 導入時の設定項目と Webhook の登録手順は README を参照してください。 [NTT CPaaS の設定](../README.md#ntt-cpaas-で受電する場合)
@@ -70,7 +92,7 @@ WebSocket は通話別の照合値と 8 kHz L16 を確認し、公開版、録�
 | 発信者が切断 | AI は復帰しません。遅れて判明した C を含め、残る通話を個別に終了します。 |
 | 結果不明 | 発信要求を再送せず、試行 ID と会議参加者・個別通話・通知を照合します。接続状態が不明な間は録音と AI を再開しません。 |
 
-[Calls API 定義](https://docs.nttcpaas.com/openapi_voice.json) の `POST /calls/1/calls/{A}/connect` で得た会議 ID と B を保存します。B の `muted` と `deaf` は `PATCH /calls/1/conferences/{conferenceId}/call/{B}` で同時に切り替えます。C は `POST /calls/1/conferences/{conferenceId}/call` で発信し、`connectOnEarlyMedia` は無効にします。会議全体の終話操作は使いません。通知の到着順に依存しないよう子通話ごとに照合し、未照合の通知は5分間保留します。復帰時に B が切れていれば一度だけ再接続します。復帰できない場合は A が単独であることを確認し、可能なら再入電を案内して終了します。
+[Calls API 定義](https://docs.nttcpaas.com/openapi_voice.json) の `POST /calls/1/calls/{A}/connect` で得た会議 ID と B を保存します。B の `muted` と `deaf` は `PATCH /calls/1/conferences/{conferenceId}/call/{B}` で同時に切り替えます。C は `POST /calls/1/conferences/{conferenceId}/call` で発信し、`connectOnEarlyMedia` は無効にします。会議全体の終話操作は使いません。通知の到着順に依存しないよう子通話ごとに照合し、未照合の通知は5分間保留します。復帰時に B が切れていれば、[音声接続の自動復旧](ntt-recovery.md) が有効な場合だけ既存会議への再追加を試みます。復帰できない場合は A が単独であることを確認し、可能なら再入電を案内して終了します。
 
 #### 通知と状態の照合
 

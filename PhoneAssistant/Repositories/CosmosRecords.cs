@@ -11,10 +11,19 @@ namespace PhoneAssistant.Repositories;
 /// <param name="container">文書種別をパーティションキーにする Cosmos DB コンテナー。</param>
 public sealed class CosmosRecords(Container container) : IRecords
 {
+    private static readonly System.Diagnostics.Metrics.Meter Metrics = new("PhoneAssistant.Ntt");
+    private static readonly System.Diagnostics.Metrics.Counter<double> Charge = Metrics.CreateCounter<double>("ntt.lease.ru");
+    private static readonly System.Diagnostics.Metrics.Counter<long> Conflicts = Metrics.CreateCounter<long>("ntt.lease.conflicts");
+
+    private static readonly System.Diagnostics.Metrics.Meter TwilioMetrics = new("PhoneAssistant.Twilio");
+    private static readonly System.Diagnostics.Metrics.Counter<double> TwilioCharge = TwilioMetrics.CreateCounter<double>("twilio.lease.ru");
+    private static readonly System.Diagnostics.Metrics.Counter<long> TwilioConflicts = TwilioMetrics.CreateCounter<long>("twilio.lease.conflicts");
+
     /// <inheritdoc/>
     public async Task<T?> Read<T>(string kind, string id, CancellationToken ct)
     {
         using var response = await container.ReadItemStreamAsync(id, new(kind), cancellationToken: ct);
+        Measure(kind, response);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             return default;
@@ -31,6 +40,7 @@ public sealed class CosmosRecords(Container container) : IRecords
         for (var attempt = 0; attempt < 12; attempt++)
         {
             using var read = await container.ReadItemStreamAsync(id, new(kind), cancellationToken: ct);
+            Measure(kind, read);
             var exists = read.StatusCode != HttpStatusCode.NotFound;
             if (exists)
             {
@@ -55,6 +65,7 @@ public sealed class CosmosRecords(Container container) : IRecords
             using var written = exists
                 ? await container.ReplaceItemStreamAsync(body, id, new(kind), new() { IfMatchEtag = read.Headers.ETag }, ct)
                 : await container.CreateItemStreamAsync(body, new(kind), cancellationToken: ct);
+            Measure(kind, written);
             if (written.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed)
             {
                 await Task.Delay(10 * (attempt + 1), ct);
@@ -119,11 +130,24 @@ public sealed class CosmosRecords(Container container) : IRecords
         while (iterator.HasMoreResults)
         {
             using var response = await iterator.ReadNextAsync(ct);
+            Measure(kind, response);
             response.EnsureSuccessStatusCode();
             using var json = await JsonDocument.ParseAsync(response.Content, cancellationToken: ct);
             foreach (var item in json.RootElement.GetProperty("Documents").EnumerateArray())
             {
                 yield return await Expand(item.GetProperty("data").Deserialize<T>(DataJson.Options)!, ct);
+            }
+        }
+    }
+
+    private static void Measure(string kind, ResponseMessage response)
+    {
+        if (kind is "nttlease" or "twiliolease")
+        {
+            (kind == "nttlease" ? Charge : TwilioCharge).Add(response.Headers.RequestCharge);
+            if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed)
+            {
+                (kind == "nttlease" ? Conflicts : TwilioConflicts).Add(1);
             }
         }
     }

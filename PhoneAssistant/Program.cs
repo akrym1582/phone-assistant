@@ -34,6 +34,9 @@ else if (!string.IsNullOrWhiteSpace(options.AzureOpenAIApiKey))
     throw new InvalidOperationException("キー認証には Phone:AzureOpenAIEndpoint を指定してください。");
 }
 
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<NttRecovery>();
+builder.Services.AddSingleton<TwilioRecovery>();
 builder.Services.AddSingleton(options);
 var identity = string.IsNullOrWhiteSpace(options.ManagedIdentityClientId)
     ? ManagedIdentityId.SystemAssigned
@@ -81,6 +84,8 @@ if (scenario is null)
     builder.Services.AddHostedService(sp => sp.GetRequiredService<RecordingRecovery>());
     builder.Services.AddHostedService<OperatorTranscription>();
     builder.Services.AddHostedService<NttTransferWorker>();
+    builder.Services.AddHostedService<MediaRecoveryWorker<NttRecovery>>();
+    builder.Services.AddHostedService<MediaRecoveryWorker<TwilioRecovery>>();
     builder.Services.AddHostedService<CallReview>();
     builder.Services.AddHostedService<InsightsWorker>();
     builder.Services.AddHostedService<NotificationWorker>();
@@ -93,6 +98,7 @@ else
 }
 
 builder.Services.AddHostedService<ConsoleConversation>();
+builder.Services.AddSingleton<CallProviders>();
 builder.Services.AddTransient<CallTools>();
 builder.Services.AddTransient<CallRelay>();
 if (builder.Environment.IsDevelopment() && options.LaunchVite)
@@ -153,6 +159,12 @@ builder.Services.AddAuthorizationBuilder()
     .AddPolicy("Edit", p => p.RequireAuthenticatedUser().RequireRole("Phone.Editor"));
 
 var app = builder.Build();
+if (scenario == null && options.NttCpaasRecoveryEnabled && app.Services.GetRequiredService<NttCpaas>().Enabled &&
+    (string.IsNullOrWhiteSpace(options.CosmosEndpoint) || string.IsNullOrWhiteSpace(options.BlobEndpoint)))
+{
+    throw new InvalidOperationException("NTT 音声の自動復旧には共有の Phone__CosmosEndpoint と Phone__BlobEndpoint を指定してください。自動復旧を使用しない場合は Phone__NttCpaasRecoveryEnabled=false を指定してください。");
+}
+
 app.UseWebSockets();
 app.Use(async (context, next) =>
 {
@@ -232,7 +244,7 @@ app.MapControllers();
 OperatorMedia.Map(app);
 app.MapGet("/report/{id}", (string id, HttpContext context) =>
 {
-    if (!Telephony.IsCallId(id) && !NttCpaas.IsHistoryId(id))
+    if (!CallProviders.IsCallId(id))
     {
         return Results.NotFound();
     }

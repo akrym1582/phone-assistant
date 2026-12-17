@@ -37,7 +37,7 @@ internal static class AdminAudit
         var user = context.User;
         var actorId = user.FindFirstValue("oid") ?? user.FindFirstValue(ClaimTypes.NameIdentifier);
         var id = context.Request.RouteValues["id"] as string;
-        var target = id != null && (Telephony.IsCallId(id) || NttCpaas.IsHistoryId(id)) ? id : null;
+        var target = id != null && CallProviders.IsCallId(id) ? id : null;
         var now = DateTimeOffset.UtcNow;
         var cursor = $"{now.UtcTicks:D19}-{Guid.NewGuid():N}";
         context.Items[CursorKey] = cursor;

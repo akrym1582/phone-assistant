@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Text.Json;
 using Azure.Identity;
 using Microsoft.Extensions.Logging.Abstractions;
 using PhoneAssistant.Models;
@@ -71,6 +72,43 @@ public sealed class InsightTests
         Assert.Single(await store.List<CaseRecord>("case", ct).ToArrayAsync(ct));
     }
 
+    /// <summary>感情単独でもライブ分析し、テスト用の通話は終了後に残しません。</summary>
+    /// <returns>模擬通話の分析と一覧の照合を待つタスク。</returns>
+    [Fact]
+    public async Task LiveEmotionTracksChangesAndKeepsConsoleInMemory()
+    {
+        using var files = new TestFiles();
+        var store = files.Repository;
+        var ct = TestContext.Token;
+        var config = (await CenterSettings.Load(store, ct)) with { Features = ["emotion"] };
+        var calls = new Calls(store);
+        var call = await calls.Start("test", "anonymous", Publication.Initial, ct);
+        var now = DateTimeOffset.UtcNow.AddSeconds(-3);
+        await calls.Update(call.Id, old => old with { PersonName = "担当", Transcripts = [new("t", "caller", now, now, "確認希望")] }, ct);
+        using var session = calls.BeginConsole(Publication.Initial);
+        session.Connected();
+        session.Transcript(JsonSerializer.SerializeToElement(new { type = "session.input_transcript.delta", delta = "確認希望", start_ms = -3000, end_ms = -2000 }));
+        var settings = new SettingsService(store, new SettingsTests.TestPublisher());
+        var options = new PhoneOptions { ResponsesModel = "analysis", AzureOpenAIEndpoint = "https://example.test/openai/v1/", AzureOpenAIApiKey = "dummy" };
+        using var mock = new ResponseHandler();
+        using var worker = new InsightsWorker(store, settings, new CaseService(store), options, new ManagedIdentityCredential(), mock, NullLogger<InsightsWorker>.Instance, calls);
+        await worker.Scan(config, ct);
+        var controller = new Controllers.InsightsController(store);
+        var rows = await controller.Live(calls, ct);
+        Assert.Equal(2, rows.Length);
+        Assert.All(rows, row => Assert.Equal("確認の依頼", row.EmotionReason));
+        Assert.Null(await store.Read<CallInsights>("insight", session.Current.Id, ct));
+        session.Dispose();
+        await store.Update<CallInsights>("insight", call.Id, old => old! with { Emotion = "不安", Updated = now.AddMinutes(-1) }, ct);
+        await calls.Update(call.Id, old => old with { Transcripts = [new("t", "caller", now, now, "改めて確認希望")] }, ct);
+        await worker.Scan(config, ct);
+        var updated = Assert.Single(await controller.Live(calls, ct));
+        Assert.Equal("不安", updated.PreviousEmotion);
+        Assert.Equal("平静", updated.Emotion);
+        await calls.Update(call.Id, old => old with { Ended = DateTimeOffset.UtcNow }, ct);
+        Assert.Empty(await controller.Live(calls, ct));
+    }
+
     private sealed class ResponseHandler : HttpMessageHandler, IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new(this, false);
@@ -78,7 +116,7 @@ public sealed class InsightTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             const string text = """
-                {"risk":"低","emotion":"平静","gaps":["営業時間"],"language":"日本語",
+                {"risk":"低","emotion":"平静","emotionReason":"確認の依頼","gaps":["営業時間"],"language":"日本語",
                  "tasks":[{"kind":"callback","title":"折り返す","quote":"折り返し希望"},{"kind":"callback","quote":"偽の発言","title":"無効"}],
                  "quality":[{"speaker":"assistant","points":[8,null,null,null,null,null,null],"feedback":"挨拶を確認"}]}
                 """;

@@ -5,10 +5,12 @@ namespace PhoneAssistant.Services;
 
 /// <summary>8 kHz の L16 と中継内部の μ-law を 20 ms 単位で変換します。</summary>
 /// <param name="socket">通話の照合が済んだ WebSocket。</param>
-internal sealed class NttAudio(WebSocket socket)
+/// <param name="restored">最初の双方向音声を確認したときの通知。</param>
+internal sealed class NttAudio(WebSocket socket, Action? restored = null)
 {
     private readonly byte[] packet = new byte[320];
     private int used;
+    private int directions;
 
     /// <summary>音声を中継用の形式に変換します。</summary>
     /// <param name="input">時刻付き音声の出力先。</param>
@@ -70,6 +72,7 @@ internal sealed class NttAudio(WebSocket socket)
             }
 
             input.TryWrite((timestamp, Convert.ToBase64String(bytes)));
+            Mark(1);
             timestamp += 20;
         }
     }
@@ -88,6 +91,7 @@ internal sealed class NttAudio(WebSocket socket)
             if (used == packet.Length)
             {
                 await socket.SendAsync(packet.AsMemory(), WebSocketMessageType.Binary, true, ct);
+                Mark(2);
                 used = 0;
             }
         }
@@ -95,4 +99,12 @@ internal sealed class NttAudio(WebSocket socket)
 
     /// <summary>割り込み前の端数を破棄します。</summary>
     internal void Clear() => used = 0;
+
+    private void Mark(int direction)
+    {
+        if (Interlocked.Or(ref directions, direction) == 3 - direction)
+        {
+            restored?.Invoke();
+        }
+    }
 }

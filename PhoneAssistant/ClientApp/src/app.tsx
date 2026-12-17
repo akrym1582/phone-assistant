@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Audit } from "./audit";
 import { KnowledgeSource, type DraftSource } from "./knowledge-source";
+import { CallSignals, LiveAnalysis, liveRisk } from "./live-analysis";
 import { useLiveCalls } from "./use-live-calls";
 import { Dashboard } from "./dashboard";
 import { Reception } from "./reception";
@@ -100,6 +101,10 @@ const statuses: Record<string, string> = {
   human_connected: "部署と通話中",
   answered: "応答あり",
   ntt_connecting: "AI 接続中",
+  twilio_recovering: "音声接続を復旧中",
+  twilio_alert: "音声接続の確認が必要",
+  ntt_recovering: "音声接続を復旧中",
+  ntt_alert: "音声接続の確認が必要",
   transferred: "転送完了",
   transfer_ended: "転送先との通話終了",
   completed: "完了",
@@ -366,6 +371,19 @@ function Live() {
     return () => clearInterval(clock);
   }, []);
 
+  const features = center?.features ?? [];
+  const enabled = features.some((f) =>
+    ["risk", "emotion", "assist", "languages"].includes(f),
+  );
+  const analysis = useSWR(
+    enabled && data?.length ? "/api/insights/live" : null,
+    () => api.api.insights.live.$get(),
+    { refreshInterval: 5000 },
+  );
+  const rows = new Map(analysis.data?.map((row) => [row.id, row]));
+  const high = features.includes("risk")
+    ? data?.filter((call) => liveRisk(call, rows.get(call.id)) === "高").length
+    : 0;
   const current = data?.find((call) => call.id === selected) ?? data?.[0];
   const elapsed = current
     ? Math.max(0, Math.floor((now - Date.parse(current.started)) / 1000))
@@ -405,7 +423,14 @@ function Live() {
       <div className="panel section">
         <div className="section-head">
           <h2>進行中の通話</h2>
-          <span className="subtle">{data?.length ?? 0} 件</span>
+          <span className="inline">
+            {!!high && (
+              <span className="risk" data-risk="高">
+                高リスク {high}件
+              </span>
+            )}
+            <span className="subtle">{data?.length ?? 0} 件</span>
+          </span>
         </div>
         {error ? (
           <p role="alert" className="message">
@@ -422,10 +447,20 @@ function Live() {
                 <button
                   key={call.id}
                   className={current?.id === call.id ? "active-call" : ""}
+                  aria-pressed={current?.id === call.id}
                   onClick={() => setSelected(call.id)}
                 >
-                  <strong>{call.from}</strong>
-                  <Status value={call.status ?? "starting"} />
+                  <span className="call-line">
+                    <strong>{call.from}</strong>
+                    <Status value={call.status ?? "starting"} />
+                  </span>
+                  {enabled && (
+                    <CallSignals
+                      call={call}
+                      row={rows.get(call.id)}
+                      features={features}
+                    />
+                  )}
                 </button>
               ))}
             </div>
@@ -446,11 +481,20 @@ function Live() {
                     {center?.features.some((f) =>
                       ["customers", "repeat", "cases"].includes(f),
                     ) && <CallerInfo id={current.id} />}
-                    {center?.features.some((f) =>
-                      ["risk", "assist", "languages"].includes(f),
-                    ) && <LiveInsights id={current.id} />}
                   </>
                 )}
+                {enabled && (
+                  <LiveAnalysis
+                    call={current}
+                    row={rows.get(current.id)}
+                    failed={!!analysis.error}
+                    features={features}
+                  />
+                )}
+                <h4 className="live-transcript-title">
+                  <AudioLines size={16} />
+                  文字起こし
+                </h4>
                 <Transcripts items={current.transcripts ?? []} />
                 <Transfers items={current.transfers ?? []} />
               </div>

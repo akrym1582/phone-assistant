@@ -41,6 +41,9 @@ public sealed class PhoneOptions
     /// </remarks>
     public string TwilioNumber { get; set; } = string.Empty;
 
+    /// <summary>Gets or sets a value indicating whether Twilio reconnects media. 元の通話が続く間だけ再接続します。</summary>
+    public bool TwilioRecoveryEnabled { get; set; } = true;
+
     /// <summary>Gets or sets the AzureOpenAIEndpoint setting.</summary>
     /// <remarks>Azure OpenAI の /openai/v1/ URL を指定します。音声と分析で共用します。</remarks>
     public string AzureOpenAIEndpoint { get; set; } = string.Empty;
@@ -158,6 +161,9 @@ public sealed class PhoneOptions
     /// 開発環境で ASP.NET Core の起動に合わせて Vite を立ち上げるかどうかを取得または設定します。
     /// </remarks>
     public bool LaunchVite { get; set; } = true;
+
+    /// <summary>Gets or sets a value indicating whether lost media can be restored. 既定は有効です。共有ストレージがない NTT 環境では無効にします。</summary>
+    public bool NttCpaasRecoveryEnabled { get; set; } = true;
 
     /// <summary>Gets or sets a value indicating whether NTT phone transfers are enabled. 既定は有効です。外線転送を使わない環境では明示的に無効にします。</summary>
     public bool NttCpaasTransferEnabled { get; set; } = true;

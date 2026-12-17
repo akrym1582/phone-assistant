@@ -12,6 +12,13 @@ namespace PhoneAssistant.Models;
 /// <param name="KnowledgeVersion">この通話で検索対象としたナレッジの版。</param>
 public sealed record CallRecord(string Id, string From, DateTimeOffset Started, string PublicationId, string KnowledgeVersion)
 {
+    /// <summary>Gets the Twilio connection ticket. 同じ着信への古い音声接続や通知を識別します。</summary>
+    public TwilioLink? Twilio { get; init; }
+
+    /// <summary>Gets the current media generation. 保存元の接続を照合するためだけに使用します。</summary>
+    [JsonIgnore]
+    public string? MediaGeneration => Ntt?.Generation ?? Twilio?.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>Gets the conference link. 受電番号や履歴キーとは別に会議と AI 通話の生の ID を保持します。</summary>
     public NttLink? Ntt { get; init; }
 

@@ -31,7 +31,7 @@ const groups = [
     {
       risk: "リアルタイムリスク検知",
       quality: "応対品質の採点",
-      emotion: "感情傾向の分析",
+      emotion: "感情傾向の分析（通話中・終話後）",
       faq: "未回答の質問を集計",
       languages: "多言語応対",
     },

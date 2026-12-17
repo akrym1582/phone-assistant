@@ -34,7 +34,6 @@ public sealed partial class CallTests
         var calls = app.Services.GetRequiredService<Calls>();
         var publication = await app.Services.GetRequiredService<SettingsService>().Publish(DepartmentSettings(), "initial", ct);
         await calls.Start("NTabc", "819000000000", publication, ct);
-        await app.Services.GetRequiredService<NttTransfers>().Attach("NTabc", new("room", "media"), ct);
         Assert.True(app.Services.GetRequiredService<PhoneOptions>().NttCpaasTransferEnabled);
         using var media = await OpenNttTestMedia(app, "NTabc", ct);
         var live = await StartAzureLive(app, ct);
@@ -68,7 +67,7 @@ public sealed partial class CallTests
             await WaitFor("connected");
             Assert.Equal(new[] { "media" }, handler.HungUp.ToArray());
             (await Notify("CALL_FINISHED", "media")).EnsureSuccessStatusCode();
-            await media.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", ct);
+            await EndNttMedia(media, null, ct);
             Assert.Null((await calls.Get("NTabc", ct))!.Ended);
             (await Notify("CALL_FINISHED", "child")).EnsureSuccessStatusCode();
             await WaitFor("done");
@@ -86,6 +85,7 @@ public sealed partial class CallTests
             Assert.Contains("初回の挨拶はせず", resumed.Continuation);
             await WaitFor("done");
             await resumed.Receive("session.input_audio.append", ct);
+            await EndNttMedia(media, resumed, ct);
         }
         else
         {
@@ -102,6 +102,7 @@ public sealed partial class CallTests
             Assert.False(await app.Services.GetRequiredService<NttTransfers>().Claim(current.Id, item.Id, ct));
             Assert.Equal(new[] { true, false }, handler.Muted.ToArray());
             Assert.Empty(handler.HungUp);
+            await EndNttMedia(media, live, ct);
         }
 
         var segments = (await calls.Get("NTabc", ct))!.Segments;
@@ -149,7 +150,7 @@ public sealed partial class CallTests
         var phone = new Telephony(options);
         using var handler = new ConferenceHandler { Lost = true, State = result };
         var api = new NttCpaas(options, phone, handler);
-        var tools = new CallTools(calls, phone, new FakeUpdates(), api);
+        var tools = new CallTools(calls, new(phone, new FakeUpdates(), api));
         var publication = Publication.Initial with { Settings = DepartmentSettings() };
         var id = "NTabc";
         await calls.Start(id, "819000000000", publication, ct);
@@ -206,7 +207,7 @@ public sealed partial class CallTests
         NttTransfers Service() => new(calls, files.Repository, api, NullLogger<NttTransfers>.Instance);
     }
 
-    /// <summary>部署終了後だけ音声通話を再接続し、前の接続に届いた遅延通知を無視します。</summary>
+    /// <summary>部署終了後だけ復旧監視に引き渡し、元の着信への再接続は実行しません。</summary>
     /// <returns>期限直前の競合と通常の復帰を模擬したテスト。</returns>
     /// <param name="lateAnswer">キャンセル直後に部署の応答確認が届いた場合は真。</param>
     [Theory]
@@ -252,15 +253,12 @@ public sealed partial class CallTests
         }
         else
         {
-            Assert.Equal(1, handler.Reconnected);
-            Assert.Equal(new NttLink("new-room", "new-media", job.Attempt), current.Ntt);
+            Assert.Equal(0, handler.Reconnected);
             Assert.Equal("no-answer", current.Transfers.Single().Result);
-            Assert.Equal("ntt_connecting", current.Status);
-            Assert.True(api.ValidGeneration(job.Parent, job.Attempt, handler.Signature));
-            Assert.False(api.CanStream(job.Parent, handler.Signature));
+            Assert.Equal("recovering", current.Transfers.Single().Ntt!.Phase);
             await service.Notify("media", "CALL_FINISHED", default, ct);
             await service.Process(job, ct);
-            Assert.Equal(1, handler.Reconnected);
+            Assert.Equal(0, handler.Reconnected);
             Assert.Null((await calls.Get(job.Parent, ct))!.Ended);
         }
 
