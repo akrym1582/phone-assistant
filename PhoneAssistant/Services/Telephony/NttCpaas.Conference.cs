@@ -9,6 +9,11 @@ public sealed partial class NttCpaas
 {
     private string From => options.NttCpaasNumber.TrimStart('+');
 
+    /// <summary>転送と復旧で共通の終話状態を判定します。</summary>
+    /// <param name="state">回線の状態。</param>
+    /// <returns>終話が確定した場合だけ真。</returns>
+    internal static bool Terminal(string state) => state is "FINISHED" or "FAILED" or "CANCELLED" or "NO_ANSWER" or "BUSY";
+
     /// <summary>拒否対象の自局番号、ブラウザー部署、未検証の回線を除きます。</summary>
     /// <param name="target">公開版の部署。</param>
     /// <returns>転送可能なら真。</returns>
@@ -106,6 +111,25 @@ public sealed partial class NttCpaas
     /// <returns>指定された通話の状態。</returns>
     internal Task<JsonElement> Inspect(string raw, CancellationToken ct) =>
         Request(HttpMethod.Get, $"calls/{Raw(raw)}", null, ct);
+
+    /// <summary>回線の接続を確認します。照会不能や遷移中は操作を保留させます。</summary>
+    /// <param name="raw">接頭辞を含まない通話 ID。</param>
+    /// <param name="ct">処理の中断通知。</param>
+    /// <returns>接続中は真、終話済みまたは存在しない場合は偽。</returns>
+    internal async Task<bool> Active(string raw, CancellationToken ct)
+    {
+        string status;
+        try
+        {
+            status = (await Inspect(raw, ct)).Text("state");
+        }
+        catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return false;
+        }
+
+        return status == "ESTABLISHED" ? true : Terminal(status) ? false : throw new InvalidDataException();
+    }
 
     /// <summary>会議全体を切らず、指定した通話だけを終了します。</summary>
     /// <param name="raw">接頭辞を含まない通話 ID。</param>

@@ -13,6 +13,9 @@ public sealed class Calls(IRecords records)
 {
     private ConsoleSession? console;
 
+    /// <summary>Gets the running test. テストの分析をプロセス内だけに保持するために使います。</summary>
+    internal ConsoleSession? ActiveTest => Volatile.Read(ref console);
+
     /// <summary>
     /// 着信を登録し、参照する公開版と録音条件を固定します。同じ Twilio 通知が再送された場合は、すでにある一件を使います。
     /// </summary>
@@ -88,7 +91,12 @@ public sealed class Calls(IRecords records)
     /// <returns>転送予約の条件に使える現在の世代。失効時は空。</returns>
     internal async Task<string?> OwnedGeneration(string id, string attempt, CancellationToken ct)
     {
-        var lease = await records.Read<MediaLease>(Telephony.IsCallId(id) ? "twiliolease" : "nttlease", id, ct);
+        if (CallProviders.LeaseKind(id) is not { } kind)
+        {
+            return null;
+        }
+
+        var lease = await records.Read<MediaLease>(kind, id, ct);
         return lease is { Phase: "active" } && lease.Attempt == attempt && lease.Due > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
             ? lease.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
     }
@@ -148,6 +156,12 @@ public sealed class Calls(IRecords records)
         /// <summary>Gets the current live snapshot.</summary>
         /// <remarks>読み取り中の表示が変わらないように、更新時は新しいレコードに置き換えます。</remarks>
         internal CallRecord Current => current;
+
+        /// <summary>Gets or sets the in-memory analysis. 終了時にセッションと一緒に破棄します。</summary>
+        internal CallInsights? Analysis { get; set; }
+
+        /// <summary>Gets or sets the next retry time. 推論障害時の連続送信を抑えます。</summary>
+        internal DateTimeOffset RetryAfter { get; set; }
 
         /// <inheritdoc/>
         public void Dispose() => Interlocked.CompareExchange(ref owner.console, null, this);

@@ -11,7 +11,7 @@ namespace PhoneAssistant.Services;
 /// </summary>
 /// <param name="records">介入と障害時の運用設定。</param>
 /// <param name="cases">接続障害の対応先。</param>
-/// <param name="cpaas">NTT 接続を終了する窓口。</param>
+/// <param name="providers">着信回線に応じた転送と切断の窓口。</param>
 /// <param name="recovery">NTT 音声接続の世代と期限を管理します。</param>
 /// <param name="twilioRecovery">Twilio の接続世代と所有期限を管理します。</param>
 /// <param name="transfers">NTT の部署応答と復帰案内の処理権を照合します。</param>
@@ -26,7 +26,7 @@ namespace PhoneAssistant.Services;
 /// <param name="lifetime">サーバーが停止する際に中継を片付けるための通知元。</param>
 /// <param name="log">外部サービスの切断や復旧を運用者へ伝えるログ。</param>
 public sealed class CallRelay(
-    IRecords records, CaseService cases, NttCpaas cpaas, NttTransfers transfers, NttRecovery recovery, TwilioRecovery twilioRecovery,
+    IRecords records, CaseService cases, CallProviders providers, NttTransfers transfers, NttRecovery recovery, TwilioRecovery twilioRecovery,
     Calls calls, SettingsService settings, RecordingWriter recordings, ILiveConnection liveConnection,
     Telephony telephony, CallTools tools, OperatorDesk desk, OperatorLiveCaptions captions, IHostApplicationLifetime lifetime, ILogger<CallRelay> log)
 {
@@ -132,14 +132,8 @@ public sealed class CallRelay(
             var person = publication.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == initial.ForwardedFrom);
             var prompts = SettingsService.Customize(
                 SettingsService.ParsePrompts(publication.Settings.PromptsYaml), person, publication.Settings.People.Length > 0);
-            if (ntt != null && prompts.AllowTransfer)
-            {
-                prompts = prompts with
-                {
-                    AllowTransfer = publication.Settings.Departments.Any(ntt.CanDial),
-                    Routing = prompts.Routing + "\n転送の了承を得たら、最大20秒ほどお待ちくださいと案内してから転送を要求してください。",
-                };
-            }
+            var provider = providers.For(id) ?? throw new InvalidOperationException();
+            prompts = provider.Configure(prompts, publication.Settings.Departments);
 
             if (person != null)
             {
@@ -310,9 +304,9 @@ public sealed class CallRelay(
                     }
 
                     var transferring = lease != null || ntt != null || pending || old.Status is "transferring" or "human_connected" or "starting" or "transferred";
-                    return old with
+                    var current = pending ? NttTransfers.MarkMediaEnded(old, attempt!) : old;
+                    return current with
                     {
-                        Transfers = pending ? [.. old.Transfers.SkipLast(1), attempt! with { Ntt = attempt.Ntt! with { MediaEnded = true } }] : old.Transfers,
                         Segments = [.. old.Segments.Select(s => s.Id == segment ? s with { Ended = s.Ended ?? ended } : s)],
                         Disconnects = stopped ? old.Disconnects : [.. old.Disconnects, new(segment, ntt is null ? "twilio" : "ntt", ended, reason)],
                         Partial = old.Partial || !stopped || capture.Dropped,
@@ -535,7 +529,7 @@ public sealed class CallRelay(
                 }
                 else if (continuation != null && previous != null)
                 {
-                    sessionPrompts = prompts with { Continuation = NttTransfers.Guidance(previous) };
+                    sessionPrompts = prompts with { Continuation = MediaRecovery.Guidance(previous) };
                 }
                 else if (reconnect && previous?.Ntt?.Resumed != null)
                 {
@@ -785,7 +779,7 @@ public sealed class CallRelay(
             }
 
             await stream.Clear(ct);
-            var output = JsonSerializer.Serialize(new { status = item.Result, instructions = NttTransfers.Guidance(item) }, DataJson.Options);
+            var output = JsonSerializer.Serialize(new { status = item.Result, instructions = MediaRecovery.Guidance(item) }, DataJson.Options);
             await live.Socket.Send(
                 new
                 {
@@ -984,7 +978,7 @@ public sealed class CallRelay(
         }
 
         var target = publication.Settings.Departments.FirstOrDefault(d => d.Id == center.Department && d.Enabled && d.WebReception);
-        if (prompts.AllowTransfer && target != null && (!NttCpaas.IsHistoryId(call) || center.Has("nttTakeover")))
+        if (prompts.AllowTransfer && target != null && CallProviders.AllowsOperator(call, center))
         {
             var id = Guid.NewGuid().ToString("N");
             var attempt = new Transfer(id, "fallback", id, target.Id, target.Name, string.Empty, "AI 応対障害", DateTimeOffset.UtcNow, "dialing");
@@ -1017,18 +1011,8 @@ public sealed class CallRelay(
         }
     }
 
-    private async Task Hangup(string call, CancellationToken ct)
-    {
-        if (NttCpaas.IsHistoryId(call))
-        {
-            await cpaas.Send(call, "hangup", new { }, ct);
-            return;
-        }
-
-        var hangup = new Twilio.TwiML.VoiceResponse();
-        hangup.Hangup();
-        await tools.EndWebCall(call, hangup);
-    }
+    private Task Hangup(string call, CancellationToken ct) =>
+        (providers.For(call) ?? throw new InvalidOperationException()).Hangup(call, ct);
 
     private async Task<bool> ReserveOperator(string call, Transfer attempt, Publication publication, StreamState stream, LiveState? live, CancellationToken ct, OperatorDesk.Offer? assigned = null)
     {
@@ -1037,7 +1021,7 @@ public sealed class CallRelay(
         {
             var updated = await calls.Update(
                 call,
-                old => old.Ended != null || old.Status != "answering" || old.MediaGeneration != stream.Generation || old.Transfers.Any(t => t.Result is "dialing" or "uncertain" or "answered")
+                old => !TransferPolicy.CanReserve(old, attempt, stream.Generation, operatorRequest: true)
                     ? old : old with { Transfers = [.. old.Transfers, attempt] },
                 ct);
             reserved = updated.Transfers.Any(item => item.Id == attempt.Id);

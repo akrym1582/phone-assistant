@@ -55,7 +55,7 @@ public sealed class ReviewTests
         Assert.Equal("高", call.Assessment?.Risk);
         Assert.Null(call.MailState);
         var phone = new Telephony(new());
-        var tools = new CallTools(calls, phone, phone);
+        var tools = new CallTools(calls, new(phone, phone));
         var search = await tools.Execute(call.Id, version, new("a", "1", "search_knowledge", "{}"), ct);
         Assert.True(JsonSerializer.SerializeToElement(search).TryGetProperty("candidates", out _));
         var options = new PhoneOptions { ResponsesModel = "analysis", AzureOpenAIEndpoint = "https://sample.openai.azure.com/openai/v1/" };
@@ -100,7 +100,7 @@ public sealed class ReviewTests
         await Assert.ThrowsAsync<FormatException>(() =>
             settings.Publish(input with { People = [Owner, Owner with { Number = "+819012345678" }] }, version.Id, ct));
         var phone = new Telephony(new());
-        var tools = new CallTools(calls, phone, phone);
+        var tools = new CallTools(calls, new(phone, phone));
         var search = await tools.Execute(call.Id, version, new("a", "1", "search_knowledge", "{}"), ct);
         var list = await tools.Execute(call.Id, version, new("b", "2", "list_departments", "{}"), ct);
         Assert.Equal(qa, JsonSerializer.SerializeToElement(search).TryGetProperty("candidates", out _));

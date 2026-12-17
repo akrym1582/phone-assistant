@@ -1,4 +1,3 @@
-using Microsoft.Azure.Cosmos;
 using PhoneAssistant.Models;
 using PhoneAssistant.Repositories;
 using Twilio.TwiML;
@@ -14,15 +13,32 @@ namespace PhoneAssistant.Services;
 /// <param name="clock">接続期限の判定に使う時計。</param>
 /// <param name="log">履歴と世代による調査用の記録。</param>
 public sealed class TwilioRecovery(Calls calls, IRecords records, Telephony phone, PhoneOptions options,
-    TimeProvider clock, ILogger<TwilioRecovery> log) : BackgroundService
+    TimeProvider clock, ILogger<TwilioRecovery> log) : IRecoveryProvider, IDisposable
 {
-    private const string Kind = "twiliolease";
-    private readonly string owner = Guid.NewGuid().ToString("N");
+    /// <summary>音声接続の所有者を照合する制御文書の種別。</summary>
+    internal const string Kind = "twiliolease";
+    private readonly PeriodicTimer timer = new(TimeSpan.FromSeconds(3), clock);
+    private readonly MediaLeaseStore leases = new(records, Kind, clock);
+
+    /// <inheritdoc/>
+    bool IRecoveryProvider.Configured => phone.Configured;
 
     /// <summary>Gets a value indicating whether Twilio requires a single-use ticket. 無効時だけ従来の接続を許可します。</summary>
     internal bool Enabled => options.TwilioRecoveryEnabled;
 
     private DateTimeOffset Now => clock.GetUtcNow();
+
+    /// <inheritdoc/>
+    public void Dispose() => timer.Dispose();
+
+    /// <inheritdoc/>
+    ValueTask<bool> IRecoveryProvider.Wait(CancellationToken ct) => timer.WaitForNextTickAsync(ct);
+
+    /// <inheritdoc/>
+    IAsyncEnumerable<MediaLease> IRecoveryProvider.Due(CancellationToken ct) => leases.Due(ct);
+
+    /// <inheritdoc/>
+    Task IRecoveryProvider.Process(MediaLease lease, CancellationToken ct) => Check(lease, ct);
 
     /// <summary>初回案内または部署不通の案内を伴う音声接続を予約します。</summary>
     /// <param name="id">着信の識別子。</param>
@@ -78,18 +94,14 @@ public sealed class TwilioRecovery(Calls calls, IRecords records, Telephony phon
                 var detected = last?.Ended ?? now;
                 var lost = stable ? detected : ticket.Lost ?? (ticket.Transfer == null ? detected : now);
                 var retries = stable ? 0 : ticket.Retries;
-                var exhausted = !options.TwilioRecoveryEnabled || retries >= 2 || now >= lost.AddSeconds(30);
-                var until = lost.AddSeconds(30) < now.AddSeconds(15) ? lost.AddSeconds(30) : now.AddSeconds(15);
-                return old with
+                var exhausted = !options.TwilioRecoveryEnabled || MediaRecovery.Exhausted(now, lost.AddSeconds(30), retries);
+                var until = MediaRecovery.TicketUntil(now, lost.AddSeconds(30));
+                return MediaRecovery.MarkLost(old, now, "twilio") with
                 {
                     Twilio = new(ticket.Generation + 1, next, until, ticket.Transfer, lost, retries + 1),
                     Status = exhausted ? "interrupted" : "twilio_recovering",
                     Ended = exhausted ? now : null,
-                    Partial = true,
                     RecordingReady = false,
-                    Segments = [.. old.Segments.Select(s => s.Ended == null ? s with { Ended = now } : s)],
-                    AiSessions = [.. old.AiSessions.Select(s => s.Ended == null ? s with { Ended = now } : s)],
-                    Disconnects = [.. old.Disconnects, new(last?.Id ?? string.Empty, "twilio", now, "media_lost")],
                 };
             },
             ct);
@@ -125,7 +137,7 @@ public sealed class TwilioRecovery(Calls calls, IRecords records, Telephony phon
             return null;
         }
 
-        var lease = new MediaLease(call.Id, ticket.Generation, ticket.Attempt, "active", Now.AddSeconds(15).ToUnixTimeMilliseconds(), ticket.Until, call.Started.AddDays(call.RetentionDays), owner, Lost: ticket.Lost);
+        var lease = new MediaLease(call.Id, ticket.Generation, ticket.Attempt, "active", leases.NewDue, ticket.Until, call.Started.AddDays(call.RetentionDays), leases.Owner, Lost: ticket.Lost);
         var saved = await records.Update<MediaLease>(
             Kind,
             call.Id,
@@ -137,7 +149,7 @@ public sealed class TwilioRecovery(Calls calls, IRecords records, Telephony phon
             return null;
         }
 
-        log.LogInformation("Twilio media accepted {Call} generation {Generation} on {Instance}", call.Id, lease.Generation, owner);
+        log.LogInformation("Twilio media accepted {Call} generation {Generation} on {Instance}", call.Id, lease.Generation, leases.Owner);
         return lease;
     }
 
@@ -146,7 +158,7 @@ public sealed class TwilioRecovery(Calls calls, IRecords records, Telephony phon
     /// <param name="stop">音声と AI に共通の停止通知。</param>
     /// <returns>切断までの更新処理。</returns>
     internal Task Maintain(MediaLease lease, CancellationTokenSource stop) =>
-        MediaRecovery.Maintain(lease, stop, clock, Renew, log);
+        leases.Maintain(lease, stop, log);
 
     /// <summary>署名された親通話の終了を受けたら、次の更新で音声を停止します。</summary>
     /// <param name="call">終了を保存した通話。</param>
@@ -177,9 +189,8 @@ public sealed class TwilioRecovery(Calls calls, IRecords records, Telephony phon
             return;
         }
 
-        var checking = lease with { Phase = "checking", Worker = owner, Due = Now.AddSeconds(30).ToUnixTimeMilliseconds() };
-        var saved = await records.Update<MediaLease>(Kind, lease.Id, old => old == lease ? checking : old ?? throw new InvalidOperationException(), ct);
-        if (!ReferenceEquals(checking, saved))
+        var checking = lease with { Phase = "checking", Worker = leases.Owner, Due = Now.AddSeconds(30).ToUnixTimeMilliseconds() };
+        if (await leases.Change(lease, checking, ct) == null)
         {
             return;
         }
@@ -219,48 +230,13 @@ public sealed class TwilioRecovery(Calls calls, IRecords records, Telephony phon
                     Ended = now,
                     Status = old.Status is "human_connected" or "transferring" ? "transfer_ended" : "interrupted",
                     Partial = true,
-                    Segments = [.. old.Segments.Select(s => s.Ended == null ? s with { Ended = now } : s)],
-                    AiSessions = [.. old.AiSessions.Select(s => s.Ended == null ? s with { Ended = now } : s)],
+                    Segments = MediaRecovery.CloseOpen(old.Segments, now),
+                    AiSessions = MediaRecovery.CloseOpen(old.AiSessions, now),
                 },
                 ct);
         }
 
-        await records.Update<MediaLease>(
-            Kind,
-            lease.Id,
-            old => old == checking ? checking with { Phase = "closed", Due = long.MaxValue } : old ?? throw new InvalidOperationException(),
-            ct);
-    }
-
-    /// <summary>通知を失った場合は親通話を照会します。署名付きの継続要求がない間は通話を変更しません。</summary>
-    /// <param name="stoppingToken">アプリの停止通知。</param>
-    /// <returns>期限を過ぎた通話の監視。</returns>
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3), clock);
-        while (await timer.WaitForNextTickAsync(stoppingToken))
-        {
-            if (!phone.Configured)
-            {
-                continue;
-            }
-
-            try
-            {
-                var tick = Now.ToUnixTimeMilliseconds();
-                var due = records is CosmosRecords cosmos
-                    ? cosmos.Query<MediaLease>(Kind, new QueryDefinition("SELECT c.data FROM c WHERE c.data.due <= @now").WithParameter("@now", tick), stoppingToken)
-                    : records.List<MediaLease>(Kind, stoppingToken).Where(item => item.Due <= tick);
-                await Parallel.ForEachAsync(
-                    due,
-                    new ParallelOptions { CancellationToken = stoppingToken, MaxDegreeOfParallelism = 8 },
-                    async (lease, ct) => await Check(lease, ct));
-            }
-            catch (Exception e) when (!stoppingToken.IsCancellationRequested)
-            {
-                log.LogWarning("Twilio media check deferred {Error}", e.GetType().Name);
-            }
-        }
+        await leases.Change(checking, checking with { Phase = "closed", Due = long.MaxValue }, ct);
     }
 
     private async Task<VoiceResponse> Issue(CallRecord call, TwilioLink ticket, string? notice, CancellationToken ct)
@@ -272,17 +248,5 @@ public sealed class TwilioRecovery(Calls calls, IRecords records, Telephony phon
             old => old == null || old.Generation < ticket.Generation ? waiting : old,
             ct);
         return saved.Phase == "waiting" && saved.Attempt == ticket.Attempt ? phone.Stream(call.Id, notice, ticket) : new();
-    }
-
-    private async Task<MediaLease?> Renew(MediaLease lease, CancellationToken ct)
-    {
-        var next = lease with { Due = Now.AddSeconds(15).ToUnixTimeMilliseconds() };
-        var saved = await records.Update<MediaLease>(
-            Kind,
-            lease.Id,
-            old => old == lease && old.Owner == owner && old.Due > Now.ToUnixTimeMilliseconds()
-                ? next : old ?? throw new InvalidOperationException(),
-            ct);
-        return ReferenceEquals(next, saved) ? saved : null;
     }
 }

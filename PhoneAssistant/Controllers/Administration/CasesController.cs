@@ -82,7 +82,7 @@ public sealed class CasesController(IRecords records, CaseService cases, Operato
     public async Task<ActionResult<CaseRecord>> SaveCase(CaseEdit edit, CancellationToken ct)
     {
         if (Request.Headers["X-Phone-Admin"] != "1" || !Valid(edit.Id) ||
-            (!Telephony.IsCallId(edit.CallId) && !NttCpaas.IsHistoryId(edit.CallId)) ||
+            !CallProviders.IsCallId(edit.CallId) ||
             edit.Priority is not ("緊急" or "高" or "通常") || edit.Status is not ("未対応" or "対応中" or "対応済み" or "対応不要") ||
             (edit.Status is "対応済み" or "対応不要" && string.IsNullOrWhiteSpace(edit.Note)) ||
             edit.Title.Length > 1000 || string.IsNullOrWhiteSpace(edit.Title) || edit.Note.Length > 2000 || edit.Owner.Length > 128 || edit.Department.Length > 128)
@@ -121,7 +121,7 @@ public sealed class CasesController(IRecords records, CaseService cases, Operato
     [HttpGet("cases/caller/{id}")]
     public async Task<IActionResult> Caller(string id, CancellationToken ct)
     {
-        if ((!Telephony.IsCallId(id) && !NttCpaas.IsHistoryId(id)) || await records.Read<CallRecord>("call", id, ct) is not { } call)
+        if (!CallProviders.IsCallId(id) || await records.Read<CallRecord>("call", id, ct) is not { } call)
         {
             return NotFound();
         }

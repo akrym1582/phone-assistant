@@ -150,7 +150,7 @@ public sealed partial class CallTests
         var phone = new Telephony(options);
         using var handler = new ConferenceHandler { Lost = true, State = result };
         var api = new NttCpaas(options, phone, handler);
-        var tools = new CallTools(calls, phone, new FakeUpdates(), api);
+        var tools = new CallTools(calls, new(phone, new FakeUpdates(), api));
         var publication = Publication.Initial with { Settings = DepartmentSettings() };
         var id = "NTabc";
         await calls.Start(id, "819000000000", publication, ct);
