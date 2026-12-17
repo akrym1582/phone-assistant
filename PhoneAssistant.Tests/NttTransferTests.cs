@@ -35,7 +35,7 @@ public sealed partial class CallTests
         var publication = await app.Services.GetRequiredService<SettingsService>().Publish(DepartmentSettings(), "initial", ct);
         await calls.Start("NTabc", "819000000000", publication, ct);
         await app.Services.GetRequiredService<NttTransfers>().Attach("NTabc", new("room", "media"), ct);
-        app.Services.GetRequiredService<PhoneOptions>().NttCpaasTransferEnabled = true;
+        Assert.True(app.Services.GetRequiredService<PhoneOptions>().NttCpaasTransferEnabled);
         using var media = await OpenNttTestMedia(app, "NTabc", ct);
         var live = await StartAzureLive(app, ct);
         using var handler = new ConferenceHandler();
@@ -154,6 +154,7 @@ public sealed partial class CallTests
         var id = "NTabc";
         await calls.Start(id, "819000000000", publication, ct);
         await calls.Update(id, c => c with { Status = "answering", Ntt = new("room", "media") }, ct);
+        options.NttCpaasTransferEnabled = false;
         var list = new FunctionRequest("lookup", "list", "list_departments", "{}");
         var request = new FunctionRequest("confirmed", "transfer", "request_transfer", """{"departmentId":"sales","purpose":"estimate","confirmed":true}""");
         await tools.Execute(id, publication, list, ct);

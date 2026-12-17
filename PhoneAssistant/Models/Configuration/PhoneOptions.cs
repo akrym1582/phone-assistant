@@ -159,8 +159,8 @@ public sealed class PhoneOptions
     /// </remarks>
     public bool LaunchVite { get; set; } = true;
 
-    /// <summary>Gets or sets a value indicating whether NTT phone transfers are enabled. 実回線で検証した契約に限り有効にします。</summary>
-    public bool NttCpaasTransferEnabled { get; set; }
+    /// <summary>Gets or sets a value indicating whether NTT phone transfers are enabled. 既定は有効です。外線転送を使わない環境では明示的に無効にします。</summary>
+    public bool NttCpaasTransferEnabled { get; set; } = true;
 
     /// <summary>Gets or sets the NTT CPaaS ApiKey.</summary>
     /// <remarks>Calls API へ送る秘密値です。App 接頭辞は付けません。</remarks>

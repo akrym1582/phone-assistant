@@ -17,6 +17,16 @@ GitHub Actions の **Build and test** は、push、pull request、手動実行�
 dotnet test PhoneAssistant.slnx --filter 'Category!=Integration'
 ```
 
+### NTT CPaaS の模擬テスト
+
+```sh
+dotnet test PhoneAssistant.slnx --filter 'FullyQualifiedName~Ntt'
+```
+
+[電話転送のテスト](../PhoneAssistant.Tests/NttTransferTests.cs) では、発信先と20秒の期限、音声の停止と復帰、通知の先着・重複、発信応答の消失、キャンセルと応答の競合、AI の再接続を模擬します。実際の外線発信は行いません。契約上の発信可否、双方向音声、呼出音、終話後の課金は [実回線での導入試験](ntt-transfer.md#実回線での導入試験) で確認します。
+
+### ストレージ結合テスト
+
 結合テストでは、Cosmos DB Emulator を HTTPS で、Azurite をローカルで起動し、次の環境変数を設定します。接続先はループバックアドレスに限ります。
 
 | 環境変数                                    | 値                                                                                                               |

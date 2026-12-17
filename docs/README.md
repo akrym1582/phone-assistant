@@ -5,6 +5,9 @@ Twilio または NTT CPaaS の電話番号で受電し、GPT-Live が日本語�
 | 仕様                                                 | 内容                                                                         |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------- |
 | [受電・音声中継・転送](telephony.md)                 | 電話の受付条件、WebSocket、割り込み、転送条件、不通時の復帰                  |
+| [NTT CPaaS の電話転送を運用する](ntt-transfer.md) | 既定値と更新時の注意、実回線の試験、転送結果の見方、障害対応と停止 |
+| [コールセンター](center.md) | 案件・顧客、通知、分析、多言語、有人介入の設定 |
+| [会話シナリオ](scenarios.md) | YAML による会話の一括テストと模擬転送 |
 | [管理画面・設定・管理 API](administration.md)        | Entra ID の権限、設定項目と公開、ナレッジ検索、ライブ監視                    |
 | [ブラウザー受電](web-operator.md)                     | 部署の担当者、受電待機、Web 音声、文字起こし、試験導入 |
 | [録音・通話履歴・実行環境](recording-and-runtime.md) | 録音の範囲、欠落と再生確認、復元と保存期限、Azure の構成                     |
@@ -24,6 +27,7 @@ flowchart LR
     Ntt <-->|"Webhook / Calls API / WebSocket"| App
     App <-->|"音声イベント / 委任"| Live["Azure OpenAI Live"]
     Twilio -->|確認済みの転送| Department["担当部署"]
+    Ntt <-->|"了承後に会議へ追加"| Department
     Admin["社内の管理画面"] <-->|"管理 API / SSE"| App
     Admin -->|サインイン| Entra["Microsoft Entra ID"]
     App -->|通話報告| Graph["Microsoft Graph sendMail"]
@@ -37,7 +41,7 @@ flowchart LR
 | CallSid  | Twilio が元の着信に付ける識別子。部署へ転送したり AI に復帰したりしても、管理画面では同じ受電履歴を使います。                     |
 | 公開版   | 発信者への案内、部署、ナレッジ、営業時間、録音条件をまとめた設定。通話中は着信時点の版を使います。                                |
 | 通話 ID | NTT CPaaS の履歴では元の通話 ID に `NT` を付けて保存します。 |
-| 録音区間 | 電話側の音声ストリームがつながっている間の区間。Azure OpenAI Live だけが切断した場合は、その録音区間の中で AI セッションが切り替わります。 |
+| 録音区間 | 音声を記録する区間。NTT CPaaS の電話転送で AI に戻った場合は、同じ音声接続でも新しい区間を開始します。Azure OpenAI Live だけが切断した場合は、その録音区間の中で AI セッションが切り替わります。 |
 
 ## 検証の範囲
 
@@ -48,6 +52,3 @@ CI は生成 API クライアントを除く React ソースと C# の行・分�
 - [Repositories/Models](../PhoneAssistant/Repositories/Models) は Cosmos DB とローカル保存で共用する通話履歴・公開設定・監査・保存期限のモデルと、Cosmos DB の文書形式をまとめています。
 - [Models](../PhoneAssistant/Models) は API 表示用の集計・通知、音声チャンクとフレーム、起動設定と応対指示に分かれています。
 - [Services](../PhoneAssistant/Services) は通話処理、通信事業者、AI、音声変換、録音、ブラウザー受電、コンソール会話、管理、設定、通信の役割別に分かれています。
-
-- [コールセンターの構成・設定・運用](center.md)
-- [会話シナリオの一括テスト](scenarios.md)
