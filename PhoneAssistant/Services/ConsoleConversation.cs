@@ -1,6 +1,4 @@
-using System.Text.Json;
 using PhoneAssistant.Models;
-using PhoneAssistant.Repositories;
 
 namespace PhoneAssistant.Services;
 
@@ -33,7 +31,7 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
                 var publication = await settings.Current(stoppingToken);
                 if (string.IsNullOrEmpty(publication.AgentVersion))
                 {
-                    Console.WriteLine("初期設定を Foundry に公開して会話を始めるには Y を押してください。他のキーで戻ります。");
+                    Console.WriteLine("初期設定を公開して会話を始めるには Y を押してください。他のキーで戻ります。");
                     if (await ReadKey(stoppingToken) != ConsoleKey.Y)
                     {
                         continue;
@@ -93,11 +91,12 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         }
     }
 
-    private static async Task Listen(ConsoleAudio audio, JsonSocket socket, AudioRoute output, Publication publication, CancellationToken ct)
+    private static async Task Listen(ConsoleAudio audio, JsonSocket socket, AudioRoute output, Publication publication, ConversationTrace trace, CancellationToken ct)
     {
         var delegation = new Delegations();
         while (await socket.Receive(ct) is { } message)
         {
+            trace.Receive(message);
             switch (message.Text("type"))
             {
                 case "session.output_audio.delta":
@@ -107,25 +106,19 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
                     var requests = delegation.Handle(message);
                     foreach (var request in requests)
                     {
-                        using var args = JsonDocument.Parse(request.Arguments);
-                        object result = request.Name switch
-                        {
-                            "search_knowledge" => new { candidates = SettingsService.Search(publication.Knowledge, args.RootElement.Text("query")) },
-                            "record_knowledge_use" => new { recorded = Array.Empty<string>() },
-                            _ => new { error = "テスト中は転送できません。" },
-                        };
-                        var item = new { type = "function_call_output", call_id = request.CallId, output = JsonSerializer.Serialize(result, DataJson.Options) };
+                        var item = new { type = "function_call_output", call_id = request.CallId, output = trace.Execute(request, publication.Knowledge) };
                         await socket.Send(new { type = "response.item.create", item }, ct);
                     }
 
                     if (requests.Length > 0)
                     {
                         await socket.Send(new { type = "response.create" }, ct);
+                        trace.Log($"関数結果を {requests.Length} 件送信し、応答の続行を要求しました。");
                     }
 
                     break;
                 case "error":
-                    throw new InvalidOperationException("Foundry が音声要求を拒否しました。");
+                    throw new InvalidOperationException("AI が音声要求を拒否しました。");
                 case "session.closed":
                     return;
             }
@@ -134,6 +127,9 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
 
     private async Task Talk(Publication publication, CancellationToken ct)
     {
+        using var trace = new ConversationTrace(Console.Out);
+        var service = string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint) ? "Foundry" : "Azure OpenAI Live";
+        trace.Log($"接続開始 {service} Live={options.LiveModel} Responses={options.ResponsesModel} 設定版={publication.Id}");
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
         startup.CancelAfter(TimeSpan.FromSeconds(20));
         using var socket = await foundry.Connect(publication.AgentVersion, SettingsService.ParsePrompts(publication.Settings.PromptsYaml), startup.Token);
@@ -143,11 +139,12 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         var local = new AudioFormat(Codec.Pcm16, 16000, 1);
         using var audio = new ConsoleAudio();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        Console.WriteLine("会話中です。Enter でマイクとスピーカーを停止します。");
+        trace.Log($"接続完了 {format.Text("type")} {remote.Rate} Hz");
+        trace.Log("会話中です。Enter でマイクとスピーカーを停止します。");
         var input = Capture(audio, socket, new(local, remote), stop.Token);
-        var output = Listen(audio, socket, new(remote, local), publication, stop.Token);
+        var output = Listen(audio, socket, new(remote, local), publication, trace, stop.Token);
         var end = WaitForEnter(stop.Token);
-        await Task.WhenAny(input, output, end);
+        var finished = await Task.WhenAny(input, output, end);
         await stop.CancelAsync();
         try
         {
@@ -156,6 +153,10 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
             // 先に終わった方向に合わせて、反対側の入出力も終了します。
+        }
+        finally
+        {
+            trace.Log(finished == end && !ct.IsCancellationRequested ? "会話終了（Enter）" : "会話終了");
         }
     }
 }
