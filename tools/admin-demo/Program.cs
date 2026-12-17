@@ -41,6 +41,8 @@ builder.Services.AddSingleton(new PhoneOptions
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<Telephony>();
 builder.Services.AddSingleton<NttCpaas>();
+builder.Services.AddSingleton<TransferSignals>();
+builder.Services.AddSingleton<KnowledgeProposals>();
 builder.Services.AddSingleton<NttTransfers>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<NttRecovery>();
@@ -224,7 +226,7 @@ sealed class DemoPublisher : IAgentPublisher
 
 sealed class DemoTwilio : ITwilioUpdates
 {
-    public Task Update(string call, Twilio.TwiML.VoiceResponse response) => Task.CompletedTask;
+    public Task Update(string call, Twilio.TwiML.VoiceResponse response, CancellationToken ct) => Task.CompletedTask;
 }
 
 sealed class DemoAzureLive : ILiveConnection

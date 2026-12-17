@@ -1402,7 +1402,7 @@ public sealed partial class CallTests
 
         public string Twiml { get; private set; } = string.Empty;
 
-        public Task Update(string call, VoiceResponse response)
+        public Task Update(string call, VoiceResponse response, CancellationToken ct)
         {
             Count++;
             Twiml = response.ToString();

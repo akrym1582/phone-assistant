@@ -27,6 +27,7 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="PhoneAssistant.Tests" />
+    <InternalsVisibleTo Include="OperatorIntegration" />
     <EmbeddedResource Include="Resources/*.ulaw" WithCulture="false" LogicalName="fallback.%(Filename)" />
     <EmbeddedResource Include="prompts.yaml;knowledge.csv" />
     <Content Remove="ClientApp/**" />

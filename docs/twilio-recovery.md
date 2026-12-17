@@ -18,7 +18,7 @@
 ## 事前設定と確認手順
 
 1. [README の Twilio 設定](../README.md) に従って着信先と終了通知先を登録します。リバースプロキシは `/twilio/media` の WebSocket と `/twilio/recover` の POST を通し、署名ヘッダー、公開 URL、クエリを保持してください。復旧 URL は TwiML が生成します。
-2. 複数台では全台で同じ公開 URL、Twilio 設定、Cosmos DB、Blob Storage を使います。ローカルの App_Data は単一プロセスでの検証用です。ブラウザー受電と手動介入は単一インスタンスで運用してください。
+2. 複数台では全台で同じ公開 URL、Twilio 設定、Cosmos DB、Blob Storage を使います。ローカルの App_Data は単一プロセスでの検証用です。ブラウザー受電と手動介入を複数台で使う場合は、[分散受電と内部中継](operator-relay.md)も構成してください。
 3. 検証番号で Live 単独の切断、WebSocket の切断、プロセス強制停止、デプロイ、スケールインを別々に試します。同じ着信のまま双方向音声が再開し、録音が区間ごとに分かれることを確認します。転送の呼び出し中、応答直後、不通時にも二重発信や AI の混入がないことを確認してください。
 4. [Twilio の仕様](https://www.twilio.com/docs/voice/twiml/stream) ではサーバーが WebSocket を閉じた後に後続の TwiML が実行されます。通信断や全台停止時にも Twilio が後続の Redirect を実行してアプリへ到達できるかは実回線での確認が必要です。通話が終了した場合や継続要求が届かない場合は音声を再開できません。
 

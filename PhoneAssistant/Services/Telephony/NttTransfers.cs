@@ -9,7 +9,8 @@ namespace PhoneAssistant.Services;
 /// <param name="records">通話 ID ごとの通知と再起動後の作業一覧。</param>
 /// <param name="api">契約先への個別操作。</param>
 /// <param name="log">結果不明のまま照会期限を超えた場合の運用通知。</param>
-public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, ILogger<NttTransfers> log)
+/// <param name="signals">保存した状態を再照合するための起床先。</param>
+public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, ILogger<NttTransfers> log, TransferSignals? signals = null)
 {
     private readonly NttLegStore legs = new(records);
 
@@ -37,6 +38,7 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
     /// <returns>処理の完了を表すタスク。</returns>
     internal async Task Notify(string raw, string type, JsonElement properties, CancellationToken ct)
     {
+        TransferMetrics.Mark("webhook");
         var established = type == "CALL_ESTABLISHED";
         var field = established ? "call" : "callLog";
         var data = properties.ValueKind == JsonValueKind.Object && properties.TryGetProperty(field, out var entry) ? entry : properties;
@@ -57,6 +59,7 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
             await records.Read<Job>("nttjob", key, ct) is { } job)
         {
             await records.Update<Job>("nttjob", key, old => (old ?? job) with { Candidate = raw }, ct);
+            signals?.Enqueue(key);
         }
     }
 
@@ -68,7 +71,7 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
     internal async Task Activate(string id, string attempt, CancellationToken ct)
     {
         await Schedule(id, attempt, ct);
-        await calls.Update(
+        var saved = await TransferMetrics.Measure("ready.save", () => calls.Update(
             id,
             call => call.Transfers.LastOrDefault() is { Ntt.Phase: "reserved" } t && t.Id == attempt
             ? Replace(
@@ -77,7 +80,11 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
                     Segments = MediaRecovery.CloseOpen(call.Segments, t.Started),
                 },
                 t with { Ntt = t.Ntt with { Phase = "ready", Next = null } }) : call,
-            ct);
+            ct));
+        if (saved is { Ended: null } && saved.Transfers.LastOrDefault() is { Ntt.Phase: "ready" } ready && ready.Id == attempt)
+        {
+            signals?.Enqueue(attempt);
+        }
     }
 
     /// <summary>同じ試行に復帰案内が重複しないよう送信権を取得します。</summary>
@@ -85,8 +92,9 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
     /// <param name="attempt">試行 ID。</param>
     /// <param name="ct">処理の中断通知。</param>
     /// <param name="generation">復帰案内を担当できる音声接続の世代。</param>
+    /// <param name="segment">待機中に交代していないことを確認する録音区間。</param>
     /// <returns>送信権を取得できた場合のみ真。</returns>
-    internal async Task<bool> Claim(string id, string attempt, CancellationToken ct, string? generation = null)
+    internal async Task<bool> Claim(string id, string attempt, CancellationToken ct, string? generation = null, string? segment = null)
     {
         var claimed = false;
         await calls.Update(
@@ -95,7 +103,8 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
         {
             var last = c.Transfers.LastOrDefault();
             claimed = c.Ended == null && (generation == null || c.Ntt?.Generation == generation) &&
-                last?.Id == attempt && last.Ntt is { Phase: "returning", Resumed: null };
+                (segment == null || c.Segments.LastOrDefault()?.Id == segment) &&
+                last?.Id == attempt && last.Answered == null && last.Ntt is { Phase: "returning", Resumed: null };
             return claimed ? Replace(c with { Status = "answering" }, last! with
             {
                 Ended = DateTimeOffset.UtcNow,
@@ -103,6 +112,7 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
             }) : c;
         },
             ct);
+        TransferMetrics.Mark("claim", result: claimed ? "won" : "lost");
         return claimed;
     }
 
@@ -120,7 +130,8 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
     /// <returns>処理の完了を表すタスク。</returns>
     internal async Task Process(Job job, CancellationToken ct)
     {
-        var call = await calls.Get(job.Parent, ct);
+        using var span = TransferMetrics.Trace("transfer.process", job.Parent, job.Attempt);
+        var call = await TransferMetrics.Measure("state.read", () => calls.Get(job.Parent, ct));
         var item = call?.Transfers.LastOrDefault();
         if (call?.Ntt is not { } link || item?.Id != job.Attempt || item.Ntt is not { } state || state.Phase == "done")
         {
@@ -219,9 +230,14 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
                     await Save(now < state.Deadline ? state : state with { Phase = "resume" }, now < state.Deadline ? "dialing" : "failed");
                     return;
                 case "ready":
+                    TransferMetrics.Mark("ready.process");
                     try
                     {
-                        await api.Silence(link, true, ct);
+                        await TransferMetrics.Measure("mute", async () =>
+                        {
+                            await api.Silence(link, true, ct);
+                            return true;
+                        });
                     }
                     catch (Exception) when (!ct.IsCancellationRequested)
                     {
@@ -240,7 +256,7 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
                     lease = posting;
                     try
                     {
-                        var destination = await api.Dial(link, item, ct);
+                        var destination = await TransferMetrics.Measure("dial", () => api.Dial(link, item, ct));
                         ValidateChild(destination, parent, link);
                         await Save(state with { Phase = "ringing", Destination = destination }, "dialing");
                     }
@@ -257,13 +273,13 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
                         return;
                     }
 
-                    if (!await api.Active(parent, ct))
+                    if (!await TransferMetrics.Measure("state.inspect", () => api.Active(parent, ct)))
                     {
                         await Save(state with { Phase = "closing" }, "canceled", parentEnded: true);
                         return;
                     }
 
-                    if (state.MediaEnded || (await legs.Read(link.Media, ct))?.Result != null || !await api.Active(link.Media, ct))
+                    if (state.MediaEnded || (await legs.Read(link.Media, ct))?.Result != null || !await TransferMetrics.Measure("state.inspect", () => api.Active(link.Media, ct)))
                     {
                         await Save(state with { Phase = "recovering", MediaEnded = true }, item.Result);
                         return;
@@ -283,7 +299,7 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
             var result = leg.Result;
             var reason = leg.Reason;
             var lostMedia = item.Answered == null && (state.MediaEnded || (await legs.Read(link.Media, ct))?.Result != null);
-            if (lostMedia && !await api.Active(parent, ct))
+            if (lostMedia && !await TransferMetrics.Measure("state.inspect", () => api.Active(parent, ct)))
             {
                 await Save(state with { Phase = "closing" }, "canceled", parentEnded: true);
                 return;
@@ -325,7 +341,7 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
 
             if (answer != null)
             {
-                if (item.Answered == null && !await api.Active(parent, ct))
+                if (item.Answered == null && !await TransferMetrics.Measure("state.inspect", () => api.Active(parent, ct)))
                 {
                     await Save(state with { Phase = "closing" }, "canceled", parentEnded: true);
                     return;
@@ -361,7 +377,7 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
                 }
                 else if (now >= state.Deadline)
                 {
-                    await Save(state with { Deadline = now.AddSeconds(15) }, "answered", answer, parentEnded: !await api.Active(parent, ct));
+                    await Save(state with { Deadline = now.AddSeconds(15) }, "answered", answer, parentEnded: !await TransferMetrics.Measure("state.inspect", () => api.Active(parent, ct)));
                 }
                 else
                 {
@@ -399,14 +415,15 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
                 keepLease: true);
         }
 
-        Task<CallRecord> Save(
+        async Task<CallRecord> Save(
             NttAttempt updated,
             string result,
             DateTimeOffset? answered = null,
             bool finish = false,
             bool parentEnded = false,
-            bool keepLease = false) =>
-            calls.Update(
+            bool keepLease = false)
+        {
+            var stored = await TransferMetrics.Measure(updated.Phase == "posting" ? "posting.save" : "result.save", () => calls.Update(
                 call.Id,
                 old =>
                 {
@@ -428,7 +445,22 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
                         Ended = finish ? ended : last.Ended,
                     });
                 },
-                ct);
+                ct));
+            if (stored.Transfers.LastOrDefault() is { Ntt: { } actual } latest &&
+                latest.Id == item.Id && actual.Phase == updated.Phase && !keepLease)
+            {
+                if (actual.Phase == "returning")
+                {
+                    signals?.Returning(item.Id);
+                }
+                else if (actual.Phase == "resume")
+                {
+                    signals?.Enqueue(item.Id);
+                }
+            }
+
+            return stored;
+        }
     }
 
     private static void ValidateChild(string raw, string parent, NttLink link)

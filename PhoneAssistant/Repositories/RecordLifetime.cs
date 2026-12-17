@@ -11,6 +11,12 @@ internal static class RecordLifetime
     internal static DateTimeOffset? Expires(object? item) => item switch
     {
         MediaLease lease => lease.Expires,
+        HandoffSummary h => h.Expires,
+        ProposalSource source => source.Expires,
+        ProposalReview review => review.Expires,
+        OperatorLease seat => seat.Expires,
+        OperatorPresence presence => presence.Expires,
+        OperatorSlot slot => slot.Expires,
         NttLeg leg => leg.Expires,
         CaseRecord c when c.Status is "対応済み" or "対応不要" => c.Updated.AddDays(365),
         NotificationRecord n => n.Created.AddDays(90),

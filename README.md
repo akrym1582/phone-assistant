@@ -10,6 +10,16 @@
 
 新規構築時は [業務機能の導入手順](docs/center.md) を参照してください。管理画面の **業務機能設定** で案件管理、通知、手動介入、AI 分析、多言語応対などを個別に有効化します。この画面の機能は初期状態ですべて無効です。NTT CPaaS の電話転送はアプリ設定で制御します。新しいデータ領域を使用してください。
 
+以下の機能はアプリ設定で個別に有効化します。既定はすべて無効です。まず検証環境で[段階導入の手順](docs/center.md#段階導入と切り戻し)に従ってください。
+
+| 設定 | 有効にしたときの動作 |
+| --- | --- |
+| `Phone__TransferSignalsEnabled` | [NTT CPaaS の転送処理と復帰](docs/transfer-monitoring.md)を保存直後に通知します。定期照合も続けます。 |
+| `Phone__DistributedReceptionEnabled` | [ブラウザー受電](docs/web-operator.md)を複数台で共有します。Cosmos DB と[内部 WSS 中継](docs/operator-relay.md)が必要です。 |
+| `Phone__HandoffEnabled` | [担当者への引き継ぎ](docs/web-operator.md)を表示します。 |
+| `Phone__HandoffSummaryEnabled` | 引き継ぎ有効時に、発話から補足情報を非同期で抽出します。 |
+| `Phone__KnowledgeProposalsEnabled` | 通話から[ナレッジ改善候補](docs/knowledge-proposals.md)を集計します。公開には編集者の操作が必要です。 |
+
 ## 管理画面を使う
 
 [画面付きガイド](docs/admin-screens.md)で、ダッシュボードの読み方、受電履歴から AI 通話要約を開く手順、着信制限と休業日の設定を確認できます。

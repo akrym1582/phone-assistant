@@ -40,6 +40,10 @@ public sealed record Publication(string Id, string KnowledgeVersion, string Agen
         1),
         []);
 
+    /// <summary>Gets the reviewed proposal versions. 公開の前後を着信時の版で識別します。</summary>
+    [System.Text.Json.Serialization.JsonInclude]
+    internal Dictionary<string, int> ProposalVersions { get; init; } = [];
+
     private static string Seed(string path)
     {
         using var reader = new StreamReader(typeof(Publication).Assembly.GetManifestResourceStream("PhoneAssistant." + path)!);

@@ -14,8 +14,9 @@ namespace PhoneAssistant.Services;
 /// 電話応対に使う設定の検証、公開、読み取りを担当します。公開に失敗した場合も、既存の着信と次の着信が参照する版を保ちます。
 /// </summary>
 /// <param name="records">公開版と現在版への参照を保持するストア。</param>
+/// <param name="options">有効な場合だけ改善案の検索試験を再確認します。</param>
 /// <param name="publisher">挨拶や応対方針に対応する 応対設定の版を作るサービス。</param>
-public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
+public sealed class SettingsService(IRecords records, IAgentPublisher publisher, PhoneOptions? options = null)
 {
     /// <summary>
     /// YAML に四つの応対方針が揃っていることを確認します。着信後に初めて文面の不足が分かる事態を防ぎます。
@@ -223,6 +224,8 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
         var prompts = ParsePrompts(settings.PromptsYaml);
         var knowledge = ParseKnowledge(settings.KnowledgeCsv);
         Validate(settings);
+        var proposals = options?.KnowledgeProposalsEnabled == true && prior.Settings.KnowledgeCsv != settings.KnowledgeCsv
+            ? await KnowledgeProposals.ValidatePublication(records, prior, knowledge, ct) : prior.ProposalVersions;
         var numbers = new HashSet<string>();
         var people = new List<Person>();
         foreach (var person in settings.People ?? throw new FormatException("個人設定を確認してください。"))
@@ -244,7 +247,7 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher)
         var hasPeople = people.Count > 0;
         var agent = reusable && hasPeople == (prior.Settings.People.Length > 0) && publisher.CanReuse(prior.AgentVersion)
             ? prior.AgentVersion : await publisher.Publish(Customize(prompts, null, hasPeople), ct);
-        var next = new Publication(id, prior.Settings.KnowledgeCsv == settings.KnowledgeCsv ? prior.KnowledgeVersion : id, agent, settings, knowledge) { PromptRevision = revision };
+        var next = new Publication(id, prior.Settings.KnowledgeCsv == settings.KnowledgeCsv ? prior.KnowledgeVersion : id, agent, settings, knowledge) { PromptRevision = revision, ProposalVersions = proposals };
         foreach (var person in people.Where(p => p.Enabled))
         {
             var custom = Customize(prompts, person, true);

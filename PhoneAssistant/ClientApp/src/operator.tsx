@@ -1,3 +1,5 @@
+import { Handoffs } from "./handoffs";
+import { connectOperator } from "./operator-wire";
 import { LiveInsights } from "./insights";
 import { CallerInfo } from "./cases";
 import { useCenter } from "./center";
@@ -51,7 +53,7 @@ export function OperatorPage() {
   const [message, setMessage] = useState("");
   const hubRef = useRef<HubConnection | null>(null);
   const audioRef = useRef<AudioSession | null>(null);
-  const socketRef = useRef<WebSocket | null>(null);
+  const socketRef = useRef<ReturnType<typeof connectOperator> | null>(null);
   const wantedRef = useRef(false);
 
   useEffect(() => {
@@ -86,17 +88,34 @@ export function OperatorPage() {
       setInvites((current) => current.filter((item) => item.id !== id));
     });
     connection.onreconnecting(() => {
-      wantedRef.current = false;
       setWaiting(false);
       setProfile(undefined);
       setInvites([]);
-      if (!socketRef.current) {
-        audioRef.current?.close();
-        audioRef.current = null;
-      }
-      setMessage("接続を復旧しています。復旧後に待機を再開してください。");
+      setMessage("通知接続を復旧しています。");
     });
-    connection.onreconnected(() => void readProfile());
+    connection.onreconnected(async () => {
+      await readProfile();
+      if (!mounted || !wantedRef.current || !audioRef.current) return;
+      try {
+        const departments = await connection.invoke<string[]>(
+          "SetWaiting",
+          true,
+        );
+        if (!mounted || !wantedRef.current) return;
+        if (departments.length === 0) throw new Error();
+        setWaiting(true);
+        setMessage("");
+      } catch {
+        if (!mounted) return;
+        wantedRef.current = false;
+        setInvites([]);
+        if (!socketRef.current) {
+          audioRef.current?.close();
+          audioRef.current = null;
+        }
+        setMessage("待機を再開できませんでした。部署登録を確認してください。");
+      }
+    });
     connection.onclose(() => {
       if (mounted) {
         wantedRef.current = false;
@@ -186,61 +205,43 @@ export function OperatorPage() {
       }
       if (hubRef.current !== connection || audioRef.current !== session) return;
 
-      const url = new URL(
-        "/operator/audio/" + encodeURIComponent(invite.id),
-        location.origin,
-      );
-      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-      const wire = new WebSocket(url);
-      wire.binaryType = "arraybuffer";
-      socketRef.current = wire;
       setCaptions(emptyCaptions);
-      wire.onopen = () => wire.send(ticket);
-      let connected = false;
-      wire.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {
-        if (socketRef.current !== wire) return;
-        if (typeof event.data === "string") {
+      socketRef.current = connectOperator(invite.id, ticket, session, {
+        connected() {
+          setMessage("");
+          setAttempt(invite.id);
+          setActive(session);
+        },
+        muted: () => mutedRef.current,
+        caption(text) {
           try {
-            const payload: unknown = JSON.parse(event.data);
+            const payload: unknown = JSON.parse(text);
             setCaptions((previous) => updateCaptions(previous, payload));
           } catch {
-            // 通話音声には影響させず、読めない字幕を無視します。
+            // 読めない字幕は音声再生に影響させない。
           }
-          return;
-        }
-        if (
-          event.data instanceof ArrayBuffer &&
-          event.data.byteLength === 320
-        ) {
-          if (!connected) {
-            connected = true;
-            setAttempt(invite.id);
-            setActive(session);
+        },
+        retrying() {
+          setMessage("音声接続を復旧しています。");
+          setCaptions(emptyCaptions);
+          setActive(null);
+          setAttempt("");
+        },
+        finished() {
+          socketRef.current = null;
+          setAttempt("");
+          setActive(null);
+          setCaptions(emptyCaptions);
+          session.setMuted(false);
+          mutedRef.current = false;
+          setMuted(false);
+          setMessage("音声接続が終了しました。");
+          if (!wantedRef.current) {
+            session.close();
+            audioRef.current = null;
           }
-          session.node.port.postMessage(event.data, [event.data]);
-        }
-      };
-      session.node.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
-        if (wire.readyState === WebSocket.OPEN && wire.bufferedAmount < 1600) {
-          wire.send(mutedRef.current ? new ArrayBuffer(320) : data);
-        }
-      };
-      wire.onclose = () => {
-        if (socketRef.current !== wire) return;
-        socketRef.current = null;
-        session.node.port.onmessage = null;
-        session.node.port.postMessage(null);
-        setActive(null);
-        setCaptions(emptyCaptions);
-        session.setMuted(false);
-        mutedRef.current = false;
-        setMuted(false);
-        setMessage("音声接続が終了しました。");
-        if (!wantedRef.current) {
-          session.close();
-          audioRef.current = null;
-        }
-      };
+        },
+      });
     } catch {
       setMessage("着信に応答できませんでした。");
     } finally {
@@ -290,6 +291,7 @@ export function OperatorPage() {
         受電待機中
       </label>
       {message && <p role="status">{message}</p>}
+      {!active && profile && <Handoffs />}
       {active ? (
         <div className="operator-call">
           <div className="operator-call-header">
@@ -298,14 +300,12 @@ export function OperatorPage() {
               <Button type="button" aria-pressed={muted} onClick={toggleMute}>
                 {muted ? "ミュート解除" : "ミュート"}
               </Button>{" "}
-              <Button
-                type="button"
-                onClick={() => socketRef.current?.send("end")}
-              >
+              <Button type="button" onClick={() => socketRef.current?.end()}>
                 終話
               </Button>
             </div>
           </div>
+          <Handoffs key={attempt} attempt={attempt} />
           {center?.features.includes("assist") && <Support attempt={attempt} />}
           <OperatorMonitor session={active} captions={captions} />
         </div>

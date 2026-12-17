@@ -3,10 +3,56 @@ using PhoneAssistant.Repositories;
 namespace PhoneAssistant.Services;
 
 /// <summary>通知の受信処理を待たせず、再起動時にも予約済みの発信と終話処理を回収します。</summary>
-internal sealed class NttTransferWorker(NttCpaas api, NttTransfers transfers, Calls calls, IRecords records, ILogger<NttTransferWorker> log) : BackgroundService
+internal sealed class NttTransferWorker(NttCpaas api, NttTransfers transfers, Calls calls, IRecords records, TransferSignals signals, ILogger<NttTransferWorker> log) : BackgroundService
 {
+    private readonly SemaphoreSlim slots = new(signals.Concurrency, signals.Concurrency);
+
     /// <inheritdoc/>
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        signals.Enabled
+            ? Task.WhenAll(Scan(stoppingToken), Dispatch(stoppingToken))
+            : Scan(stoppingToken);
+
+    private async Task Dispatch(CancellationToken ct)
+    {
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, signals.Concurrency),
+            new ParallelOptions { CancellationToken = ct, MaxDegreeOfParallelism = signals.Concurrency },
+            async (_, token) =>
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    var id = await signals.Next(token);
+                    if (api.Enabled)
+                    {
+                        await Process(id, null, token);
+                    }
+                }
+            });
+    }
+
+    private async Task Process(string id, NttTransfers.Job? snapshot, CancellationToken ct)
+    {
+        await slots.WaitAsync(ct);
+        try
+        {
+            var job = snapshot ?? await records.Read<NttTransfers.Job>("nttjob", id, ct);
+            if (job != null)
+            {
+                await transfers.Process(job, ct);
+            }
+        }
+        catch (Exception error) when (!ct.IsCancellationRequested)
+        {
+            log.LogWarning("NTT transfer deferred {Error}", error.GetType().Name);
+        }
+        finally
+        {
+            slots.Release();
+        }
+    }
+
+    private async Task Scan(CancellationToken stoppingToken)
     {
         var recovery = DateTimeOffset.MinValue;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
@@ -41,12 +87,12 @@ internal sealed class NttTransferWorker(NttCpaas api, NttTransfers transfers, Ca
 
                 await Parallel.ForEachAsync(
                     records.List<NttTransfers.Job>("nttjob", stoppingToken),
-                    new ParallelOptions { CancellationToken = stoppingToken, MaxDegreeOfParallelism = 8 },
-                    async (job, ct) => await transfers.Process(job, ct));
+                    new ParallelOptions { CancellationToken = stoppingToken, MaxDegreeOfParallelism = signals.Concurrency },
+                    async (job, ct) => await Process(job.Attempt, job, ct));
             }
             catch (Exception error) when (!stoppingToken.IsCancellationRequested)
             {
-                log.LogWarning(error, "NTT conference reconciliation failed");
+                log.LogWarning("NTT conference reconciliation failed {Error}", error.GetType().Name);
             }
         }
     }

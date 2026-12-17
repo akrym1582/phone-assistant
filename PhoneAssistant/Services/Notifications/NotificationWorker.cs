@@ -29,6 +29,15 @@ public sealed class NotificationWorker(
     internal static Task Alert(IRecords records, CenterSettings center, string callId, CancellationToken ct, bool fault = false) =>
         Enqueue(records, center, fault ? "AI 接続障害" : "高リスクの受電", callId, null, center.Supervisor, ct);
 
+    /// <summary>重大な誤案内の疑いは、同じ通話で一度だけ管理者の確認を求めます。</summary>
+    /// <param name="records">通知の保存先。</param>
+    /// <param name="center">通知の許可と送信先。</param>
+    /// <param name="callId">受電履歴のキー。</param>
+    /// <param name="ct">作成中止の通知。</param>
+    /// <returns>通知登録を待つタスク。</returns>
+    internal static Task KnowledgeAlert(IRecords records, CenterSettings center, string callId, CancellationToken ct) =>
+        Enqueue(records, center, "重大な誤案内の疑い", callId, null, center.Supervisor, ct);
+
     /// <summary>営業開始前の待ち時間や休日を除外して、現在までの直近の営業分数を巻き戻します。</summary>
     /// <param name="publication">営業時間と休業期間。</param>
     /// <param name="now">今回の判定時刻。</param>
@@ -200,7 +209,7 @@ public sealed class NotificationWorker(
             return;
         }
 
-        var origin = title is "AI 接続障害" or "高リスクの受電" ? callId : item!.Id;
+        var origin = title is "AI 接続障害" or "高リスクの受電" || item == null ? callId : item.Id;
         var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{origin}|{title}|{deadline}")));
         var email = center.Has("escalation") && !string.IsNullOrWhiteSpace(recipient) ? recipient : null;
         await store.Update<NotificationRecord>(

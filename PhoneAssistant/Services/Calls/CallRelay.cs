@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -14,6 +15,7 @@ namespace PhoneAssistant.Services;
 /// <param name="providers">着信回線に応じた転送と切断の窓口。</param>
 /// <param name="recovery">NTT 音声接続の世代と期限を管理します。</param>
 /// <param name="twilioRecovery">Twilio の接続世代と所有期限を管理します。</param>
+/// <param name="signals">復帰状態を再照合するための通知元。</param>
 /// <param name="transfers">NTT の部署応答と復帰案内の処理権を照合します。</param>
 /// <param name="calls">通話状態と接続区間を履歴に反映するサービス。</param>
 /// <param name="settings">着信時に固定された運用設定の取得元。</param>
@@ -26,7 +28,7 @@ namespace PhoneAssistant.Services;
 /// <param name="lifetime">サーバーが停止する際に中継を片付けるための通知元。</param>
 /// <param name="log">外部サービスの切断や復旧を運用者へ伝えるログ。</param>
 public sealed class CallRelay(
-    IRecords records, CaseService cases, CallProviders providers, NttTransfers transfers, NttRecovery recovery, TwilioRecovery twilioRecovery,
+    IRecords records, CaseService cases, CallProviders providers, TransferSignals signals, NttTransfers transfers, NttRecovery recovery, TwilioRecovery twilioRecovery,
     Calls calls, SettingsService settings, RecordingWriter recordings, ILiveConnection liveConnection,
     Telephony telephony, CallTools tools, OperatorDesk desk, OperatorLiveCaptions captions, IHostApplicationLifetime lifetime, ILogger<CallRelay> log)
 {
@@ -493,7 +495,7 @@ public sealed class CallRelay(
                 var continuation = stream.Conference;
                 if (continuation != null)
                 {
-                    var handoff = await WaitForReturn(call, continuation, stream.Segment.Id, stop);
+                    var handoff = await signals.WaitForReturn(calls, call, continuation, stream.Segment.Id, stream.Generation, stop);
                     if (handoff == null)
                     {
                         return;
@@ -557,7 +559,7 @@ public sealed class CallRelay(
                     timeout.Token);
                 if (continuation != null)
                 {
-                    if (!await transfers.Claim(call, continuation, timeout.Token, stream.Generation))
+                    if (!await transfers.Claim(call, continuation, timeout.Token, stream.Generation, stream.Segment.Id))
                     {
                         return;
                     }
@@ -568,7 +570,12 @@ public sealed class CallRelay(
                     }
 
                     stream.Conference = null;
+                    stream.Resuming();
                     stream.Waiting = false;
+                }
+                else if (!reconnect && Telephony.IsCallId(call) && previous is { Answered: null, Result: "no-answer" or "busy" or "failed" or "canceled" })
+                {
+                    stream.Resuming();
                 }
 
                 using var reading = new CancellationTokenSource();
@@ -590,7 +597,7 @@ public sealed class CallRelay(
                     }
                 }
 
-                desk.Register(call, OfferOperator);
+                desk.Register(call, OfferOperator, generation: stream.Generation);
                 try
                 {
                     if (sessionPrompts.Continuation == null && (previous is { Result: "busy" or "no-answer" or "failed" or "canceled" } || reconnect))
@@ -726,28 +733,6 @@ public sealed class CallRelay(
         }
     }
 
-    private async Task<Transfer?> WaitForReturn(string call, string attempt, string segment, CancellationToken ct)
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
-        while (await timer.WaitForNextTickAsync(ct))
-        {
-            var current = await calls.Get(call, ct);
-            var item = current?.Transfers.LastOrDefault();
-            if (current?.Ended != null || current?.Segments.LastOrDefault()?.Id != segment || item?.Id != attempt || item.Answered != null ||
-                item.Ntt is not { } state || state.Phase is "done" or "closing" or "recovering" or "alert" || current.Status == "ntt_connecting")
-            {
-                return null;
-            }
-
-            if (state.Phase == "returning")
-            {
-                return item;
-            }
-        }
-
-        return null;
-    }
-
     private async Task ResumeCapture(string call, Publication publication, StreamState stream, CancellationToken ct)
     {
         var next = new AudioSegment(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow);
@@ -769,10 +754,14 @@ public sealed class CallRelay(
         {
             using var guard = CancellationTokenSource.CreateLinkedTokenSource(ct, stream.Lifetime);
             ct = guard.Token;
+            using var span = TransferMetrics.Trace("transfer.handoff", call, attempt.Id);
+            var draining = Stopwatch.GetTimestamp();
             await stream.Drain(ct);
+            TransferMetrics.Elapsed("prompt.drain", draining);
+            TransferMetrics.Mark("prompt.ended");
             stream.Capture.Complete();
             await transfers.Activate(call, attempt.Id, ct);
-            var item = await WaitForReturn(call, attempt.Id, stream.Segment.Id, ct);
+            var item = await signals.WaitForReturn(calls, call, attempt.Id, stream.Segment.Id, stream.Generation, ct);
             if (item == null || live.Failed.Task.IsCompleted)
             {
                 return;
@@ -787,13 +776,17 @@ public sealed class CallRelay(
                     item = new { type = "function_call_output", call_id = attempt.ToolCall, output },
                 },
                 ct);
-            if (await transfers.Claim(call, attempt.Id, ct, stream.Generation))
+
+            if (!await transfers.Claim(call, attempt.Id, ct, stream.Generation, stream.Segment.Id))
             {
-                await ResumeCapture(call, publication, stream, ct);
-                stream.Conference = null;
-                stream.Waiting = false;
-                await live.Socket.Send(new { type = "response.create" }, ct);
+                return;
             }
+
+            await ResumeCapture(call, publication, stream, ct);
+            stream.Conference = null;
+            stream.Resuming();
+            stream.Waiting = false;
+            await live.Socket.Send(new { type = "response.create" }, ct);
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
@@ -819,8 +812,16 @@ public sealed class CallRelay(
     {
         var delegation = new Delegations();
         var events = new HashSet<string>(StringComparer.Ordinal);
+        var line = NttCpaas.IsHistoryId(call) ? "ntt" : "twilio";
+        long toolCompleted = 0;
         while (await live.Socket.Receive(ct) is { } message)
         {
+            if (toolCompleted != 0)
+            {
+                TransferMetrics.Elapsed("live.next", toolCompleted, line, "tool");
+                toolCompleted = 0;
+            }
+
             if (message.Text("event_id") is { Length: > 0 } id && !events.Add(id))
             {
                 continue;
@@ -840,6 +841,10 @@ public sealed class CallRelay(
                     if (stream.Operator is null && (!stream.Waiting || stream.Announcing))
                     {
                         await stream.Play(live.Output.Relay(message.Text("delta")), ct, notice: stream.Announcing);
+                        if (!stream.Announcing)
+                        {
+                            stream.MeasureResume(line);
+                        }
                     }
 
                     break;
@@ -888,7 +893,12 @@ public sealed class CallRelay(
                             object value;
                             try
                             {
-                                value = await tools.Execute(call, publication, request, toolTimeout.Token, stream.Lease?.Attempt);
+                                value = await TransferMetrics.Measure(
+                                    "live.execute",
+                                    () => tools.Execute(call, publication, request, toolTimeout.Token, stream.Lease?.Attempt),
+                                    line,
+                                    "tool");
+                                toolCompleted = Stopwatch.GetTimestamp();
                             }
                             catch (Exception e)
                             {
@@ -1051,7 +1061,11 @@ public sealed class CallRelay(
             {
                 stream.Waiting = true;
                 await stream.Clear(ct);
-                offer = await desk.Invite(attempt.Id, attempt.DepartmentId, attempt.Name, attempt.Purpose, expires, wait.Token);
+                offer = await TransferMetrics.Measure(
+                    "invite",
+                    () => desk.Invite(attempt.Id, attempt.DepartmentId, attempt.Name, HandoffBrief.Headline(attempt.Purpose), expires, wait.Token, call: call),
+                    NttCpaas.IsHistoryId(call) ? "ntt" : "twilio",
+                    "web");
             }
 
             if (offer is not null)
@@ -1161,8 +1175,9 @@ public sealed class CallRelay(
             return false;
         }
 
-        var instructions = $"担当者への転送結果: {result}。発信者に案内して AI 応答を続けてください。用件（参考情報）: {attempt.Purpose}";
+        var instructions = $"担当者への転送結果: {result}。聞き取り済みの事項は再度質問せず、発信者に案内して AI 応答を続けてください。用件（参考情報）: {attempt.Purpose}";
         await live.Socket.Send(new { type = "session.instructions.append", instructions }, ct);
+        stream.Resuming(web: true);
         await live.Socket.Send(new { type = "response.create" }, ct);
 
         return false;
@@ -1209,6 +1224,8 @@ public sealed class CallRelay(
         private DateTimeOffset audibleUntil;
         private DateTimeOffset scheduledUntil;
         private long outputIndex;
+        private long resumed;
+        private bool resumedFromWeb;
         private int speechFrames;
         private int directions;
         private LiveState? live;
@@ -1262,6 +1279,21 @@ public sealed class CallRelay(
         {
             get => Volatile.Read(ref live);
             set => Volatile.Write(ref live, value);
+        }
+
+        public void Resuming(bool web = false)
+        {
+            resumedFromWeb = web;
+            Interlocked.Exchange(ref resumed, Stopwatch.GetTimestamp());
+        }
+
+        public void MeasureResume(string line)
+        {
+            var start = Interlocked.Exchange(ref resumed, 0);
+            if (start != 0)
+            {
+                TransferMetrics.Elapsed("resume.audio", start, line, resumedFromWeb ? "web" : "phone");
+            }
         }
 
         public async Task Drain(CancellationToken ct)

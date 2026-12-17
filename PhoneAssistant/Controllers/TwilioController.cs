@@ -140,7 +140,9 @@ public sealed class TwilioController(Telephony telephony, SettingsService settin
         }
 
         var result = form.GetValueOrDefault("DialCallStatus", "failed");
+        TransferMetrics.Mark("webhook", "twilio");
         var updated = await tools.Complete(id, attempt, result, ct);
+        TransferMetrics.Mark("result.saved", "twilio");
         if (updated.Ended is null && updated.Status == "starting" && updated.Transfers.LastOrDefault()?.Answered == null && result is "busy" or "no-answer" or "failed" or "canceled")
         {
             return Xml(await recovery.Open(id, "転送先につながらなかったため、AI応答に戻ります。", attempt, ct));
@@ -169,7 +171,9 @@ public sealed class TwilioController(Telephony telephony, SettingsService settin
 
         if (form.GetValueOrDefault("CallStatus") == "in-progress" && await calls.Get(call, ct) is not null)
         {
+            TransferMetrics.Mark("webhook", "twilio");
             await tools.Answered(call, attempt, ct);
+            TransferMetrics.Mark("result.saved", "twilio");
         }
 
         return NoContent();
