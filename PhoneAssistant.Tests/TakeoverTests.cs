@@ -77,15 +77,17 @@ public sealed partial class CallTests
         Assert.Equal("answering", (await calls.Get(call, ct))!.Status);
         if (media != null)
         {
-            await media.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", ct);
-        }
-        else
-        {
-            await twilio!.Send(new { @event = "stop" }, ct);
+            await EndNttMedia(media, liveConnection, ct);
+            return;
         }
 
+        await twilio!.Send(new { @event = "stop" }, ct);
         await liveConnection.Receive("session.close", ct);
         await liveConnection.Send(new { type = "session.closed" }, ct);
+        while (await twilio.Receive(ct) != null)
+        {
+            // 担当者の音声や再生確認を読み切ってから一時ストアを破棄します。
+        }
     }
 
     /// <summary>連続する接続失敗で代替音声が送信され、障害の対応案件が残ることを検証します。</summary>
@@ -113,7 +115,7 @@ public sealed partial class CallTests
         Assert.Equal(320, (await media.ReceiveAsync(frame.AsMemory(), ct)).Count);
         var cases = await records.List<CaseRecord>("case", ct).ToArrayAsync(ct);
         Assert.Contains(cases, item => item.CallId == call && item.Key == "fault");
-        await media.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", ct);
+        await EndNttMedia(media, null, ct);
     }
 
     private static async Task<WebSocket> OpenNttTestMedia(PhoneFactory app, string call, CancellationToken ct)

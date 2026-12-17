@@ -1250,10 +1250,24 @@ public sealed partial class CallTests
         await media.SendAsync(buffer.AsMemory(), WebSocketMessageType.Binary, true, ct);
         var input = await liveConnection.Receive("session.input_audio.append", ct);
         Assert.Equal(new byte[160], Convert.FromBase64String(input.Text("audio")));
+        await EndNttMedia(media, liveConnection, ct);
+    }
+
+    private static async Task EndNttMedia(WebSocket media, Connection? live, CancellationToken ct)
+    {
         await media.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", ct);
-        _ = await liveConnection.Receive("session.close", ct);
-        await liveConnection.Send(new { type = "session.closed" }, ct);
-        Assert.Equal(WebSocketMessageType.Close, (await media.ReceiveAsync(buffer.AsMemory(), ct)).MessageType);
+        if (live != null)
+        {
+            await live.Receive("session.close", ct);
+            await live.Send(new { type = "session.closed" }, ct);
+        }
+
+        // 中継は録音と区間終了の保存後に Close を返すため、一時ストアを破棄する前に受け取ります。
+        var frame = new byte[320];
+        while ((await media.ReceiveAsync(frame.AsMemory(), ct)).MessageType != WebSocketMessageType.Close)
+        {
+            // 切断前に送信済みの音声を読み切ります。
+        }
     }
 
     private static Task SendText(WebSocket socket, string text, CancellationToken ct) =>

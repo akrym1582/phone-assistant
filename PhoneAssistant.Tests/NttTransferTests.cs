@@ -67,7 +67,7 @@ public sealed partial class CallTests
             await WaitFor("connected");
             Assert.Equal(new[] { "media" }, handler.HungUp.ToArray());
             (await Notify("CALL_FINISHED", "media")).EnsureSuccessStatusCode();
-            await media.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "done", ct);
+            await EndNttMedia(media, null, ct);
             Assert.Null((await calls.Get("NTabc", ct))!.Ended);
             (await Notify("CALL_FINISHED", "child")).EnsureSuccessStatusCode();
             await WaitFor("done");
@@ -85,6 +85,7 @@ public sealed partial class CallTests
             Assert.Contains("初回の挨拶はせず", resumed.Continuation);
             await WaitFor("done");
             await resumed.Receive("session.input_audio.append", ct);
+            await EndNttMedia(media, resumed, ct);
         }
         else
         {
@@ -101,6 +102,7 @@ public sealed partial class CallTests
             Assert.False(await app.Services.GetRequiredService<NttTransfers>().Claim(current.Id, item.Id, ct));
             Assert.Equal(new[] { true, false }, handler.Muted.ToArray());
             Assert.Empty(handler.HungUp);
+            await EndNttMedia(media, live, ct);
         }
 
         var segments = (await calls.Get("NTabc", ct))!.Segments;
