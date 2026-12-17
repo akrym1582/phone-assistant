@@ -552,9 +552,38 @@ describe("ナレッジ", () => {
   });
 });
 
+it("ダッシュボードの受電数は期間に依存せず、実通話の開始と終了で集計も更新する", async () => {
+  const dashboard = vi.fn(() => ({ data: [{ date: "2026-05-02", total: 4 }] }));
+  mockApi({
+    "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
+    "GET /api/live": { data: [{ ...call, id: "console-test" }] },
+    "GET /api/dashboard": dashboard,
+  });
+  const { user, unmount } = openPage("#dashboard");
+  expect(await screen.findByText("うち AI 会話テスト 1 件")).toBeVisible();
+  expect(
+    screen.getByRole("link", { name: "ライブ監視を開く" }),
+  ).toHaveAttribute("href", "#live");
+  const stream = TestEventSource.connections[0];
+  act(() => stream.update(call.id, call));
+  expect(await screen.findByText("2 件")).toBeVisible();
+  await waitFor(() => expect(dashboard).toHaveBeenCalledTimes(2));
+  await user.click(screen.getByText("今日"));
+  expect(screen.getByText("2 件")).toBeVisible();
+  act(() => stream.update("console-test", null));
+  expect(await screen.findByText("1 件")).toBeVisible();
+  expect(screen.queryByText(/うち AI 会話テスト/)).toBeNull();
+  expect(dashboard).toHaveBeenCalledTimes(2);
+  act(() => stream.update(call.id, null));
+  await waitFor(() => expect(dashboard).toHaveBeenCalledTimes(3));
+  unmount();
+  expect(stream.close).toHaveBeenCalledOnce();
+});
+
 it("ダッシュボードの期間を切り替えてAI応答した通話だけで率と時間を計算する", async () => {
   mockApi({
     "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
+    "GET /api/live": { data: [] },
     "GET /api/dashboard": {
       data: [
         {

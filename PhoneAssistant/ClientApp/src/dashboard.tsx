@@ -1,13 +1,36 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
-import type { DailyCalls } from "./api/@types";
+import { Radio, ArrowRight } from "lucide-react";
+import { useLiveCalls } from "./use-live-calls";
+import type { CallRecord, DailyCalls } from "./api/@types";
 import { Button } from "./components/ui/button";
 
-export function Dashboard({ load }: { load: () => Promise<DailyCalls[]> }) {
+export function Dashboard({
+  load,
+  loadLive,
+}: {
+  load: () => Promise<DailyCalls[]>;
+  loadLive: () => Promise<CallRecord[]>;
+}) {
+  const live = useLiveCalls(loadLive);
   const [period, setPeriod] = useState(7);
   const { data, error, mutate, isValidating } = useSWR("dashboard", load, {
     refreshInterval: 60000,
   });
+  const calls = live.data;
+  const realIds = calls
+    ?.filter((call) => !call.id.startsWith("console-"))
+    .map((call) => call.id);
+  const active = realIds?.join(",");
+  const previousRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (active === undefined) return;
+    if (previousRef.current !== undefined && previousRef.current !== active) {
+      void mutate();
+    }
+    previousRef.current = active;
+  }, [active, mutate]);
+  const tests = (calls?.length ?? 0) - (realIds?.length ?? 0);
   if (error)
     return (
       <p role="alert">
@@ -48,6 +71,25 @@ export function Dashboard({ load }: { load: () => Promise<DailyCalls[]> }) {
   ];
   return (
     <div className="stack">
+      <section className="panel section-head flex-wrap" aria-label="現在受電中">
+        <div className="flex flex-wrap items-center gap-3">
+          <Radio size={20} className="text-blue-600" />
+          <h2>現在受電中</h2>
+          <strong className="text-xl tabular-nums" aria-live="polite">
+            {live.error ? "取得失敗" : calls ? calls.length + " 件" : "—"}
+          </strong>
+          {calls && !live.error && tests > 0 && (
+            <span className="subtle">うち AI 会話テスト {tests} 件</span>
+          )}
+          <span className="connection subtle flex items-center gap-2">
+            <i className={live.connection === "接続済み" ? "connected" : ""} />
+            {live.connection}
+          </span>
+        </div>
+        <a href="#live" className="inline text-sm font-medium text-blue-700">
+          ライブ監視を開く <ArrowRight size={16} />
+        </a>
+      </section>
       <div className="panel section-head flex-wrap">
         <div className="flex gap-2">
           {[1, 7, 30].map((n) => (

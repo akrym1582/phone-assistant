@@ -1,5 +1,6 @@
 import { Audit } from "./audit";
 import { KnowledgeSource, type DraftSource } from "./knowledge-source";
+import { useLiveCalls } from "./use-live-calls";
 import { Dashboard } from "./dashboard";
 import { Reception } from "./reception";
 import { lazy, Suspense } from "react";
@@ -193,7 +194,10 @@ export function App() {
           <h1>{selected.name}</h1>
         </header>
         {route === "dashboard" && (
-          <Dashboard load={() => api.api.dashboard.$get()} />
+          <Dashboard
+            load={() => api.api.dashboard.$get()}
+            loadLive={() => api.api.live.$get()}
+          />
         )}
         {route === "live" && <Live />}
         {route === "history" && (
@@ -276,57 +280,13 @@ function Status({ value }: { value: string }) {
 }
 
 function Live() {
-  const { data, error, mutate } = useSWR("live", () => api.api.live.$get());
-  const [connection, setConnection] = useState("接続中");
+  const { data, error, connection } = useLiveCalls(() => api.api.live.$get());
   const [selected, setSelected] = useState<string>();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    type LiveChange = { id: string; call: CallRecord | null };
-    let pending: LiveChange[] | undefined;
-
-    function apply(calls: CallRecord[], change: LiveChange) {
-      const next = calls.filter((call) => call.id !== change.id);
-      return change.call
-        ? [change.call, ...next].sort((a, b) =>
-            b.started.localeCompare(a.started),
-          )
-        : next;
-    }
-
-    function refresh() {
-      const changes: LiveChange[] = [];
-      pending = changes;
-      void mutate().then(() => {
-        if (pending !== changes) return;
-        pending = undefined;
-        if (changes.length > 0) {
-          void mutate((calls) => changes.reduce(apply, calls ?? []), false);
-        }
-      });
-    }
-
-    function applyUpdate(event: MessageEvent<string>) {
-      const change = JSON.parse(event.data) as LiveChange;
-      if (pending) {
-        pending.push(change);
-      } else {
-        void mutate((calls) => apply(calls ?? [], change), false);
-      }
-    }
-    const events = new EventSource("/api/live/events");
-    events.onopen = () => setConnection("接続済み");
-    events.onerror = () => setConnection("再接続中");
-    events.addEventListener("reset", refresh);
-    events.addEventListener("update", applyUpdate);
     const clock = setInterval(() => setNow(Date.now()), 1000);
-    return () => {
-      pending = undefined;
-      clearInterval(clock);
-      events.removeEventListener("reset", refresh);
-      events.removeEventListener("update", applyUpdate);
-      events.close();
-    };
-  }, [mutate]);
+    return () => clearInterval(clock);
+  }, []);
 
   const current = data?.find((call) => call.id === selected) ?? data?.[0];
   const elapsed = current
