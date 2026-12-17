@@ -219,11 +219,11 @@ if (Directory.Exists(assets))
     });
 }
 
-app.MapGet("/index.html", () => Results.Redirect("/")).RequireAuthorization("View").ExcludeFromDescription();
-app.MapFallbackToFile("index.html", new StaticFileOptions
+app.MapGet("/index.html", () => Results.Redirect("/")).AllowAnonymous().ExcludeFromDescription();
+app.MapFallbackToFile("/", "index.html", new StaticFileOptions
 {
     OnPrepareResponse = context => context.Context.Response.Headers.CacheControl = "no-store",
-}).RequireAuthorization("View");
+}).AllowAnonymous();
 app.Run();
 
 /// <summary>

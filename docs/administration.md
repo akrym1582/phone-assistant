@@ -8,6 +8,8 @@ Development では既定でテスト管理者が有効です。`Phone__LocalTest
 
 ## サインインと画面
 
+Release 発行後は Vite を起動せず、ASP.NET Core がサインイン画面の HTML と JS・CSS を未認証でも配信します。サインイン前の `/api/identity` は 401 を返します。
+
 管理画面、管理 API、ライブ通知、録音の取得には Microsoft Entra ID の社内アカウントとアプリロールが必要です。認証後は同一オリジンの認証 Cookie を使います。未認証の場合はサインインを案内し、認証済みでも必要なロールがない場合は権限不足を表示します。サインアウトの成功後は管理画面を閉じてサインイン画面へ戻ります。
 
 | 画面       | `Phone.Viewer`                                                                             | `Phone.Editor`                                     |

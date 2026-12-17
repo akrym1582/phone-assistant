@@ -902,6 +902,32 @@ public sealed class CallTests
         Assert.Equal(allowed, response.User.IsInRole("Phone.Editor"));
     }
 
+    /// <summary>発行後は未認証でも React を読み込めますが、管理 API は認証を要求します。</summary>
+    /// <returns>本番環境の配信と認可を確認するタスク。</returns>
+    [Fact]
+    public async Task ProductionServesSignInPageWithoutGrantingApiAccess()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(root.FullName, "index.html"), "<html>React</html>");
+            using var factory = new WebApplicationFactory<Program>();
+            using var app = factory.WithWebHostBuilder(builder =>
+                builder.UseEnvironment("Production").UseWebRoot(root.FullName).UseSetting("Phone:LaunchVite", "false"));
+            using var client = app.CreateClient();
+            using var page = await client.GetAsync("/index.html");
+            Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+            Assert.True(page.Headers.CacheControl?.NoStore);
+            Assert.Equal("<html>React</html>", await page.Content.ReadAsStringAsync());
+            using var identity = await client.GetAsync("/api/identity");
+            Assert.Equal(HttpStatusCode.Unauthorized, identity.StatusCode);
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
     /// <summary>電話キーが両方空なら、権限を持つ利用者も受電待機に接続できません。</summary>
     /// <returns>テストモードの切り替えと受電経路を確認するタスク。</returns>
     [Fact]
