@@ -6,7 +6,9 @@ targetScope = 'resourceGroup'
 param prefix string
 param location string = resourceGroup().location
 param foundryAccountName string
-param foundryProject string
+@description('Leave blank to use the Azure OpenAI v1 endpoint directly.')
+param foundryProject string = ''
+param azureOpenAIEndpoint string = 'https://${foundryAccountName}.openai.azure.com/openai/v1/'
 param foundryResourceGroup string = resourceGroup().name
 param liveDeployment string
 param responsesDeployment string
@@ -120,6 +122,18 @@ resource docs 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@202
     resource: {
       id: container
       defaultTtl: -1
+      indexingPolicy: {
+        automatic: true
+        indexingMode: 'consistent'
+        includedPaths: [
+          { path: '/*' }
+        ]
+        excludedPaths: [
+          { path: '/data/transcriptParts/*' }
+          { path: '/data/finalUsage/*' }
+          { path: '/data/durableBatches/*' }
+        ]
+      }
       partitionKey: {
         paths: [
           '/kind'
@@ -184,7 +198,8 @@ resource settings 'Microsoft.Web/sites/config@2024-04-01' = {
     ASPNETCORE_ENVIRONMENT: 'Production'
     Phone__PublicOrigin: 'https://${web.properties.defaultHostName}'
     Phone__LaunchVite: 'false'
-    Phone__FoundryProject: 'https://${foundryAccountName}.services.ai.azure.com/api/projects/${foundryProject}'
+    Phone__AzureOpenAIEndpoint: empty(foundryProject) ? azureOpenAIEndpoint : ''
+    Phone__FoundryProject: empty(foundryProject) ? '' : 'https://${foundryAccountName}.services.ai.azure.com/api/projects/${foundryProject}'
     Phone__LiveModel: liveDeployment
     Phone__ResponsesModel: responsesDeployment
     Phone__CosmosEndpoint: cosmos.properties.documentEndpoint

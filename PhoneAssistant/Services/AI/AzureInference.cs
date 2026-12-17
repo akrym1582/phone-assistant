@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Azure.Core;
 using PhoneAssistant.Models;
 
@@ -48,5 +49,39 @@ internal static class AzureInference
 
         var token = await credential.GetTokenAsync(new(["https://cognitiveservices.azure.com/.default"]), ct);
         return ("Authorization", $"Bearer {token.Token}");
+    }
+
+    /// <summary>プロジェクト未指定でも直接接続先と Responses 用のデプロイで分析・採点します。</summary>
+    /// <param name="options">推論サービスの構成。</param>
+    /// <param name="credential">キーを使わない場合の資格情報。</param>
+    /// <param name="clients">リダイレクトを許可しない HTTP 接続。</param>
+    /// <param name="instructions">評価規則。</param>
+    /// <param name="input">命令と区別して渡す会話資料。</param>
+    /// <param name="ct">通信の中断。</param>
+    /// <returns>モデルが返した JSON 本文。</returns>
+    internal static async Task<string> Respond(PhoneOptions options, TokenCredential credential, IHttpClientFactory clients, string instructions, string input, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(options.ResponsesModel))
+        {
+            throw new InvalidOperationException("Phone__ResponsesModel に分析用デプロイ名を設定してください。");
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(Endpoint(options), "responses"));
+        var header = await Header(options, credential, ct);
+        request.Headers.Add(header.Name, header.Value);
+        request.Content = JsonContent.Create(new
+        {
+            model = options.ResponsesModel,
+            store = false,
+            instructions,
+            input,
+            text = new { format = new { type = "json_object" } },
+        });
+        using var client = clients.CreateClient("AzureOpenAI");
+        using var response = await client.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
+        return body.GetProperty("output").EnumerateArray().Last(o => o.Text("type") == "message")
+            .GetProperty("content").EnumerateArray().First(o => o.Text("type") == "output_text").Text("text");
     }
 }

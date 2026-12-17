@@ -55,7 +55,7 @@ public sealed class InsightTests
             },
             ct);
         var settings = new SettingsService(store, new SettingsTests.TestPublisher());
-        var options = new PhoneOptions { AzureOpenAIEndpoint = "https://example.test/openai/v1/", AzureOpenAIApiKey = "dummy" };
+        var options = new PhoneOptions { ResponsesModel = "analysis", AzureOpenAIEndpoint = "https://example.test/openai/v1/", AzureOpenAIApiKey = "dummy" };
         using var mock = new ResponseHandler();
         using var worker = new InsightsWorker(store, settings, new CaseService(store), options, new ManagedIdentityCredential(), mock, NullLogger<InsightsWorker>.Instance);
         await worker.Scan(config, ct);

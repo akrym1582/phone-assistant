@@ -102,7 +102,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         DateOnly LocalDay(DateTimeOffset time) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(time, zone).DateTime);
         var today = LocalDay(DateTimeOffset.UtcNow);
         var days = Enumerable.Range(-29, 30).Select(offset => new DailyCalls(today.AddDays(offset))).ToArray();
-        await foreach (var call in calls.List(ct))
+        await foreach (var call in calls.Candidates("c.data.started >= DateTimeAdd('day', -32, GetCurrentDateTime())", ct))
         {
             var index = LocalDay(call.Started).DayNumber - days[0].Date.DayNumber;
             if (index >= 0 && index < days.Length)

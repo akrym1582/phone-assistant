@@ -58,7 +58,7 @@ public sealed class ReviewTests
         var tools = new CallTools(calls, phone, phone);
         var search = await tools.Execute(call.Id, version, new("a", "1", "search_knowledge", "{}"), ct);
         Assert.True(JsonSerializer.SerializeToElement(search).TryGetProperty("candidates", out _));
-        var options = new PhoneOptions { FoundryProject = "https://sample.services.ai.azure.com/api/projects/test" };
+        var options = new PhoneOptions { ResponsesModel = "analysis", FoundryProject = "https://sample.services.ai.azure.com/api/projects/test" };
         var review = new CallReview(calls, settings, options, new Credential("analysis"), new Credential("graph"), http, NullLogger<CallReview>.Instance);
         var ended = await calls.Update(
             call.Id,
@@ -125,7 +125,8 @@ public sealed class ReviewTests
         await settings.Publish(version.Settings with { People = [Owner with { Email = "new@example.com" }] }, version.Id, ct);
         var options = new PhoneOptions
         {
-            FoundryProject = "https://sample.services.ai.azure.com/api/projects/test",
+            ResponsesModel = "analysis",
+            FoundryProject = sender.Length == 0 ? string.Empty : "https://sample.services.ai.azure.com/api/projects/test",
             AzureOpenAIEndpoint = sender.Length == 0 ? "https://sample.openai.azure.com/openai/v1/" : string.Empty,
             AzureOpenAIApiKey = sender.Length == 0 ? "test-only" : string.Empty,
             EmailSender = sender,
@@ -245,6 +246,8 @@ public sealed class ReviewTests
             object result = new { status = "Succeeded" };
             if (request.RequestUri!.AbsolutePath.EndsWith("/responses", StringComparison.Ordinal))
             {
+                var payload = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken);
+                Assert.Equal("analysis", payload.Text("model"));
                 AnalysisEndpoint = request.RequestUri.AbsoluteUri;
                 AnalysisAuth = request.Headers.TryGetValues("api-key", out var keys) ? keys.Single() : request.Headers.Authorization?.ToString();
                 var text = JsonSerializer.Serialize(new Assessment(Risk, "送金要求", "確認", "送金", "不明", "不明"));

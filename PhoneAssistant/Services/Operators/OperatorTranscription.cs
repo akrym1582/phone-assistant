@@ -41,7 +41,7 @@ internal sealed class OperatorTranscription(
         {
             try
             {
-                await foreach (var call in calls.List(stoppingToken))
+                await foreach (var call in calls.Candidates("c.data.recordingReady AND c.data.record AND EXISTS(SELECT VALUE s FROM s IN c.data.segments WHERE s.operatorAudio AND s.available AND IS_NULL(s.transcriptionStatus))", stoppingToken))
                 {
                     if (!call.Record || !call.RecordingReady || call.Ended is null ||
                         call.Started.AddDays(call.RetentionDays) <= DateTimeOffset.UtcNow)

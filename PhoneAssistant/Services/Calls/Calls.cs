@@ -81,6 +81,15 @@ public sealed class Calls(IRecords records)
         },
             ct);
 
+    /// <summary>定期実行する処理で終了済みの全通話を毎回転送しないよう、保存先で候補を絞ります。</summary>
+    /// <param name="condition">アプリ内の固定 SQL 条件。利用者の入力は渡しません。</param>
+    /// <param name="ct">読み取りの中断。</param>
+    /// <returns>ローカルでは後段で絞り込むため全件を返します。</returns>
+    internal IAsyncEnumerable<CallRecord> Candidates(string condition, CancellationToken ct) =>
+        records is CosmosRecords cosmos
+            ? cosmos.Query<CallRecord>("call", new Microsoft.Azure.Cosmos.QueryDefinition("SELECT c.data FROM c WHERE " + condition), ct)
+            : List(ct);
+
     /// <summary>履歴を作らずに、会話テストをライブ監視だけに表示します。</summary>
     /// <param name="publication">開始時の応対設定。</param>
     /// <returns>接続失敗や終了時に破棄すると表示を取り除くセッション。</returns>
@@ -96,7 +105,7 @@ public sealed class Calls(IRecords records)
     /// <returns>進行中の受電と、このプロセスで実行中の会話テスト。</returns>
     internal async IAsyncEnumerable<CallRecord> Live([EnumeratorCancellation] CancellationToken ct)
     {
-        await foreach (var call in List(ct))
+        await foreach (var call in Candidates("IS_NULL(c.data.ended)", ct))
         {
             if (call.Ended is null)
             {

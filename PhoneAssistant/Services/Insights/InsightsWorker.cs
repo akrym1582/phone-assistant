@@ -271,24 +271,7 @@ internal sealed class InsightsWorker(
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(25));
-        var token = deadline.Token;
-        var header = await AzureInference.Header(options, credential, token);
-        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(AzureInference.Endpoint(options), "responses"));
-        request.Headers.Add(header.Name, header.Value);
-        request.Content = JsonContent.Create(new
-        {
-            model = options.ResponsesModel,
-            store = false,
-            instructions = Instructions + "\n評価基準の補足：" + rubric,
-            input,
-            text = new { format = new { type = "json_object" } },
-        });
-        using var client = clients.CreateClient("AzureOpenAI");
-        using var response = await client.SendAsync(request, token);
-        response.EnsureSuccessStatusCode();
-        var body = await response.Content.ReadFromJsonAsync<JsonElement>(token);
-        var json = body.GetProperty("output").EnumerateArray().Last(o => o.Text("type") == "message")
-            .GetProperty("content").EnumerateArray().First(o => o.Text("type") == "output_text").Text("text");
+        var json = await AzureInference.Respond(options, credential, clients, Instructions + "\n評価基準の補足：" + rubric, input, deadline.Token);
         return JsonSerializer.Deserialize<Inference>(json, JsonSerializerOptions.Web) ?? throw new JsonException();
     }
 

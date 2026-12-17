@@ -206,7 +206,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                     }
                 }
 
-                await foreach (var record in calls.List(stoppingToken))
+                await foreach (var record in calls.Candidates("IS_NULL(c.data.ended) OR NOT c.data.recordingReady", stoppingToken))
                 {
                     if (record.Ended is null && now - record.Updated > (record.Status is "transferring" or "human_connected" ? TimeSpan.FromHours(4) : TimeSpan.FromMinutes(2)))
                     {
