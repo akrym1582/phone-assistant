@@ -14,6 +14,69 @@ public sealed class ReviewTests
 {
     private static readonly Person Owner = new("担当者", "090-1234-5678", "owner@example.com", string.Empty, string.Empty, false, false, true, true);
 
+    /// <summary>省略時は伝言と報告を有効にし、本人の氏名を挨拶と指示に展開します。</summary>
+    [Fact]
+    public void PersonalDefaults()
+    {
+        var owner = JsonSerializer.Deserialize<Person>(
+            """{"name":"田中","number":"09012345678","email":"a@example.com","greeting":"","prompt":"{name}宛の伝言を受ける"}""",
+            JsonSerializerOptions.Web)!;
+        Assert.True(owner.Notify);
+        var common = new Prompts("電話対応", "ご質問をどうぞ", "部署", "伝言");
+        Assert.False(common.AllowQa);
+        Assert.False(common.AllowTransfer);
+        var personal = SettingsService.Customize(common, owner, true);
+        Assert.False(personal.AllowQa);
+        Assert.False(personal.AllowTransfer);
+        Assert.StartsWith("田中はただいま電話に出られません。", personal.Greeting);
+        Assert.Contains("田中宛の伝言", personal.System);
+        Assert.Equal("田中は不在です。", SettingsService.Customize(common, owner with { Greeting = "{name}は不在です。" }, true).Greeting);
+        var template = common with { Greeting = "{name}は席を外しております。" };
+        Assert.Equal("田中は席を外しております。", SettingsService.Customize(template, owner, true).Greeting);
+        Assert.Equal("担当者は席を外しております。", SettingsService.Customize(template, null, true).Greeting);
+        var unknown = SettingsService.Customize(common, null, true);
+        Assert.True(unknown.AllowQa);
+        Assert.False(unknown.AllowTransfer);
+        Assert.Equal(common.Greeting, unknown.Greeting);
+    }
+
+    /// <summary>転送元が不明なら質問を受け、AI が低リスクと評価しても高リスクと要約を保存します。</summary>
+    /// <returns>模擬通話の分析を待つタスク。</returns>
+    [Fact]
+    public async Task UnknownForwarderStaysHighRisk()
+    {
+        using var files = new TestFiles();
+        using var http = new Transport { Risk = "低" };
+        var ct = TestContext.Token;
+        var settings = new SettingsService(files.Repository, new SettingsTests.TestPublisher());
+        var version = await settings.Publish(Publication.Initial.Settings with { People = [Owner] }, "initial", ct);
+        var calls = new Calls(files.Repository);
+        var call = await calls.Start("unknown", Owner.Number, version, ct);
+        Assert.Equal("高", call.Assessment?.Risk);
+        Assert.Null(call.MailState);
+        var phone = new Telephony(new());
+        var tools = new CallTools(calls, phone, phone);
+        var search = await tools.Execute(call.Id, version, new("a", "1", "search_knowledge", "{}"), ct);
+        Assert.True(JsonSerializer.SerializeToElement(search).TryGetProperty("candidates", out _));
+        var options = new PhoneOptions { FoundryProject = "https://sample.services.ai.azure.com/api/projects/test" };
+        var review = new CallReview(calls, settings, options, new Credential("analysis"), new Credential("graph"), http, NullLogger<CallReview>.Instance);
+        var ended = await calls.Update(
+            call.Id,
+            old => old with
+            {
+                Ended = DateTimeOffset.UtcNow,
+                RecordingReady = true,
+                Transcripts = [new("a", "caller", call.Started, call.Started, "質問です")],
+            },
+            ct);
+        await review.Process(ended, ct);
+        var result = await calls.Get(call.Id, ct);
+        Assert.Equal("高", result?.Assessment?.Risk);
+        Assert.Contains("転送元", result?.Assessment?.Reason);
+        Assert.Equal("送金", result?.Assessment?.Summary);
+        Assert.Empty(http.Recipients);
+    }
+
     /// <summary>応答の権限を別々に適用し、同じ番号の別表記は拒否します。</summary>
     /// <param name="qa">質問に回答できるか。</param>
     /// <param name="transfer">転送できるか。</param>
@@ -92,6 +155,7 @@ public sealed class ReviewTests
         var silent = await calls.Start("silent", "other", version, ct);
         await review.Process(await calls.Update(silent.Id, old => old with { Ended = DateTimeOffset.UtcNow, RecordingReady = true }, ct), ct);
         Assert.Equal("insufficient", (await calls.Get(silent.Id, ct))?.AnalysisState);
+        Assert.Equal("高", (await calls.Get(silent.Id, ct))?.Assessment?.Risk);
     }
 
     /// <summary>Live の開始時にモデル、挨拶、権限を固定し、認証情報は本文に含めません。</summary>
@@ -116,7 +180,7 @@ public sealed class ReviewTests
         Assert.Equal(key.Length == 0 ? ("Authorization", "Bearer analysis") : ("api-key", key), header);
         Assert.Equal("wss://sample.openai.azure.com/openai/v1/live/sessions", AzureInference.LiveEndpoint(options).AbsoluteUri);
         var foundry = new Foundry(options, credential, http);
-        var prompts = new Prompts("system", "hello", "routing", "fallback") { AllowTransfer = false };
+        var prompts = new Prompts("system", "hello", "routing", "fallback") { AllowQa = true };
         var version = await foundry.Publish(prompts, ct);
         Assert.True(foundry.CanReuse(version));
         Assert.False(foundry.CanReuse("1"));
@@ -153,6 +217,8 @@ public sealed class ReviewTests
 
     private sealed class Transport : HttpMessageHandler, IHttpClientFactory
     {
+        public string Risk { get; init; } = "高";
+
         public string? AnalysisEndpoint { get; private set; }
 
         public string? AnalysisAuth { get; private set; }
@@ -172,7 +238,7 @@ public sealed class ReviewTests
             {
                 AnalysisEndpoint = request.RequestUri.AbsoluteUri;
                 AnalysisAuth = request.Headers.TryGetValues("api-key", out var keys) ? keys.Single() : request.Headers.Authorization?.ToString();
-                var text = JsonSerializer.Serialize(new Assessment("高", "送金要求", "確認", "送金", "不明", "不明"));
+                var text = JsonSerializer.Serialize(new Assessment(Risk, "送金要求", "確認", "送金", "不明", "不明"));
                 result = new { output = new[] { new { type = "message", content = new[] { new { type = "output_text", text } } } } };
             }
             else if (request.Method == HttpMethod.Post)

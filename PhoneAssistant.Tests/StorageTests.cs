@@ -90,13 +90,13 @@ public sealed class StorageTests
 
         var now = DateTimeOffset.UtcNow;
         await store.Update<CallRecord>("call", expired, _ => new(expired, "test", now.AddDays(-31), "initial", "initial"), ct);
-        await store.Update<RecordingWriter.Expiry>("expiry", expired, _ => new(expired, now.AddSeconds(-1)), ct);
-        await store.Update<RecordingWriter.Expiry>("expiry", current, _ => new(current, now.AddDays(30)), ct);
+        await store.Update<RecordingExpiry>("expiry", expired, _ => new(expired, now.AddSeconds(-1)), ct);
+        await store.Update<RecordingExpiry>("expiry", current, _ => new(current, now.AddDays(30)), ct);
         using var worker = new RecordingRecovery(calls, store, audio, NullLogger<RecordingRecovery>.Instance);
         await worker.StartAsync(ct);
         try
         {
-            while (await store.Read<RecordingWriter.Expiry>("expiry", expired, ct) is not null)
+            while (await store.Read<RecordingExpiry>("expiry", expired, ct) is not null)
             {
                 await Task.Delay(50, ct);
             }

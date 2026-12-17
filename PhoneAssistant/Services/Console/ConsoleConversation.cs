@@ -183,7 +183,8 @@ internal sealed class ConsoleConversation(PhoneOptions options, SettingsService 
         trace.Log($"接続開始 {service} Live={options.LiveModel} Responses={options.ResponsesModel} 設定版={publication.Id}");
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
         startup.CancelAfter(TimeSpan.FromSeconds(20));
-        var prompts = SettingsService.ParsePrompts(publication.Settings.PromptsYaml);
+        var prompts = SettingsService.Customize(
+            SettingsService.ParsePrompts(publication.Settings.PromptsYaml), null, publication.Settings.People.Length > 0);
         var greeting = new ConsoleGreeting(string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint) ? null : prompts.Greeting);
         using var socket = await foundry.Connect(publication.AgentVersion, prompts, startup.Token);
         var started = await CallRelay.WaitFor(socket, "session.started", startup.Token);

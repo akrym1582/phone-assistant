@@ -193,7 +193,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
             try
             {
                 var now = DateTimeOffset.UtcNow;
-                await foreach (var expiry in records.List<RecordingWriter.Expiry>("expiry", stoppingToken))
+                await foreach (var expiry in records.List<RecordingExpiry>("expiry", stoppingToken))
                 {
                     if (expiry.At <= now)
                     {

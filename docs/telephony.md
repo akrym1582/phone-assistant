@@ -32,7 +32,7 @@
 - 発信者の音声は 20 ミリ秒の時間枠で送ります。フレームが途切れた時間枠には μ-law の無音を送り、録音には欠落として印を付けます。発信者の音声レベルから発話を検出したとき、AI 音声の再生確認が残っていれば Twilio に `clear` を送ります。クリア済みの `mark` が後から返っても「再生確認済み」にはしません。
 - Foundry 側だけが切断した場合は、発信者側の接続と録音を続けながら再接続します。再接続後の AI セッションは同じ着信履歴に追加します。通常終了時は `session.close` を送り、最大4秒待って `session.closed` の最終使用量を取得します。Foundry の1セッションの上限は30分で、アプリは29分45秒を目安に終了処理を始めます。
 
-[音声中継コード](../PhoneAssistant/Services/CallRelay.cs) · [Foundry Voice Agent の公式仕様](https://learn.microsoft.com/en-us/azure/foundry/reference/voice-agent-websocket-api-reference)
+[音声中継コード](../PhoneAssistant/Services/Calls/CallRelay.cs) · [Foundry Voice Agent の公式仕様](https://learn.microsoft.com/en-us/azure/foundry/reference/voice-agent-websocket-api-reference)
 
 ## 転送の判断と結果
 
@@ -45,7 +45,7 @@
 
 アプリは `response.output_item.done` で受け取った関数呼び出しを、その委任の `response.completed` が届くまで保留します。失敗、未完了、キャンセルで終わった委任は破棄します。実行結果は `response.item.create` の `function_call_output` として返し、`response.create` で続行します。
 
-転送前に CallSid、委任 ID、関数呼び出し ID、転送試行 ID を履歴に保存し、同じ要求や進行中の転送があれば重ねて発信しません。電話番号への転送先は Twilio の `<Dial>` で20秒間呼び出します。ブラウザーへの転送では、同じ着信を維持して対象部署の待機者に通知します。 [ブラウザー受電](web-operator.md)部署が応答したら接続時刻を記録し、その後は転送結果と終了時刻を残します。話中、無応答、失敗、キャンセルのコールバックで元の電話がつながっている場合は、案内を流して AI に復帰し、直前の用件と転送結果を引き継ぎます。通話更新の結果が不明な場合は `uncertain` として保存し、コールバックで結果を確定します。 [転送と委任の実装](../PhoneAssistant/Services/CallTools.cs) · [Twilio の Dial 仕様](https://www.twilio.com/docs/voice/twiml/dial)
+転送前に CallSid、委任 ID、関数呼び出し ID、転送試行 ID を履歴に保存し、同じ要求や進行中の転送があれば重ねて発信しません。電話番号への転送先は Twilio の `<Dial>` で20秒間呼び出します。ブラウザーへの転送では、同じ着信を維持して対象部署の待機者に通知します。 [ブラウザー受電](web-operator.md)部署が応答したら接続時刻を記録し、その後は転送結果と終了時刻を残します。話中、無応答、失敗、キャンセルのコールバックで元の電話がつながっている場合は、案内を流して AI に復帰し、直前の用件と転送結果を引き継ぎます。通話更新の結果が不明な場合は `uncertain` として保存し、コールバックで結果を確定します。 [転送と委任の実装](../PhoneAssistant/Services/Calls/CallTools.cs) · [Twilio の Dial 仕様](https://www.twilio.com/docs/voice/twiml/dial)
 
 ## NTT CPaaS での受電
 
@@ -54,6 +54,8 @@
 Twilio の設定がそろえば Twilio を優先し、そうでなければ NTT CPaaS の設定一式で受電します。どちらも不足する場合も管理画面は起動できます。
 NTT の通知は Basic 認証と着信先を照合し、`CALL_RECEIVED` で応答、`CALL_ESTABLISHED` で案内し、`SAY_FINISHED` で案内の完了を確認します。公開版があり営業時間内なら AI へ接続し、それ以外は切断します。通知の再送で同じ操作を重複させません。
 WebSocket は通話別の照合値と 8 kHz L16 を確認し、公開版、録音、中継処理を共用します。認証失敗時は AI に接続しません。
+認証済みの `CALL_RECEIVED` の `properties.forwardedFrom[].number` を正規化します。転送履歴のうち有効な個人設定と一致する番号が一つならその人を選びます。一致しない番号が一つだけなら番号だけ記録します。複数の登録者に一致する場合、空、不正な場合は本人を特定せず、高リスクとして処理します。発信者と受電番号は転送元の代用にしません。
+
 NTT では部署転送を候補に出さず、再生確認と送信済み音声の取り消しは行いません。
 
 ## コンソールでの AI 会話テスト

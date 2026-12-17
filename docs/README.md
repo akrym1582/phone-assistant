@@ -42,3 +42,9 @@ flowchart LR
 ## 検証の範囲
 
 CI は生成 API クライアントを除く React ソースと C# の行・分岐カバレッジを記録します。リポジトリの自動テストでは、模擬接続を使って PCMU 音声の一致、Foundry の再接続、話中・無応答からの復帰、録音復元、設定公開の競合、管理 API の認可を確認しています。Cosmos の競合応答と Blob の HTTP 応答は模擬し、本番で使用するアダプターの再試行、保存、取得、期限削除を検証します。実番号での応答、Entra ID の実テナントへの接続、Azure 上での復元、同時通話時の遅延と安定性は導入先での確認項目です。 [テストコード](../PhoneAssistant.Tests)
+
+## ソースコードの配置
+
+- [Repositories/Models](../PhoneAssistant/Repositories/Models) は Cosmos DB とローカル保存で共用する通話履歴・公開設定・監査・保存期限のモデルと、Cosmos DB の文書形式をまとめています。
+- [Models](../PhoneAssistant/Models) は API 表示用の集計・通知、音声チャンクとフレーム、起動設定と応対指示に分かれています。
+- [Services](../PhoneAssistant/Services) は通話処理、通信事業者、AI、音声変換、録音、ブラウザー受電、コンソール会話、管理、設定、通信の役割別に分かれています。

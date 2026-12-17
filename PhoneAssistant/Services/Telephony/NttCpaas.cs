@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using PhoneAssistant.Models;
 
@@ -26,6 +27,42 @@ public sealed class NttCpaas(PhoneOptions options, Telephony twilio, IHttpClient
     /// <param name="id">NT を付けた元通話の識別子。</param>
     /// <returns>NTT の履歴に使える場合は true。</returns>
     public static bool IsHistoryId(string id) => Regex.IsMatch(id, @"\ANT[a-zA-Z0-9_-]{1,128}\z");
+
+    /// <summary>転送履歴から報告先を一人に絞れる場合に限り、個人設定と照合できる番号を返します。</summary>
+    /// <param name="properties">認証済みの着信イベントのプロパティ。</param>
+    /// <param name="people">着信時の個人設定。無効な設定は照合しません。</param>
+    /// <returns>一意の登録番号、または履歴に一つだけある未登録番号。曖昧な場合は空。</returns>
+    internal static string? ForwardedFrom(JsonElement properties, Person[] people)
+    {
+        if (!properties.TryGetProperty("forwardedFrom", out var history) || history.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        var numbers = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var hop in history.EnumerateArray())
+        {
+            if (hop.ValueKind != JsonValueKind.Object || !hop.TryGetProperty("number", out var field) ||
+                field.ValueKind != JsonValueKind.String || field.GetString()?.Trim() is not { Length: > 0 } value)
+            {
+                continue;
+            }
+
+            var number = SettingsService.NormalizeNumber(value[0] is '+' or '0' ? value : "+" + value);
+            if (number != null)
+            {
+                numbers.Add(number);
+            }
+        }
+
+        if (numbers.Count <= 1)
+        {
+            return numbers.SingleOrDefault();
+        }
+
+        var matches = people.Where(p => p.Enabled && numbers.Contains(p.Number)).Take(2).ToArray();
+        return matches.Length == 1 ? matches[0].Number : null;
+    }
 
     /// <summary>国番号の先頭の + を除いて照合します。</summary>
     /// <param name="number">通知先の電話番号。</param>

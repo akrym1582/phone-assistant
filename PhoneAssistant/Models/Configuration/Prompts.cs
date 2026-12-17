@@ -11,9 +11,9 @@ public sealed record Prompts(string System, string Greeting, string Routing, str
 {
     /// <summary>Gets a value indicating whether answers are enabled.</summary>
     /// <remarks>応答時の検索と回答の許可。</remarks>
-    public bool AllowQa { get; init; } = true;
+    public bool AllowQa { get; init; }
 
     /// <summary>Gets a value indicating whether transfers are enabled.</summary>
     /// <remarks>部署照会と転送の許可。</remarks>
-    public bool AllowTransfer { get; init; } = true;
+    public bool AllowTransfer { get; init; }
 }
