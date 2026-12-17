@@ -56,6 +56,7 @@ public sealed partial class KnowledgeProposals
             : records.List<CallRecord>("call", ct).Where(c => c.Ended != null && c.Record).Select(c => c.Id);
         var ids = await active.ToHashSetAsync(StringComparer.Ordinal, ct);
         var now = clock.GetUtcNow();
+
         // These reads are not atomic. A source missing from the earlier call snapshot
         // may have just been created by the scanner. Filter only; TTL and the scan own cleanup.
         var sources = new List<ProposalSource>();
