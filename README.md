@@ -208,3 +208,16 @@ dotnet publish PhoneAssistant -c Release -o ./publish
 `publish/` に ASP.NET Core と管理画面のファイルがそろいます。本番では同じ App Service が API と管理画面を配信します。
 
 ブラウザーで AI からの転送を受ける場合は、担当者登録と受電待機の手順を参照してください。 [ブラウザー受電](docs/web-operator.md)
+
+## YAML で AI 会話を自動テストする
+
+Azure OpenAI の接続設定または公開済みの Foundry エージェントを使います。リポジトリ直下の [scenario.yaml](scenario.yaml) を参考に、UTF-8 の文字列配列に発信者の発言を順に書いてください。ファイルは実行時の作業ディレクトリからの相対パスまたは絶対パスで指定します。
+
+```yaml
+- "テストの田中です。"
+- "折り返しをお願いします。"
+```
+
+発行先では `PhoneAssistant.exe --scenario scenario.yaml`、開発時は `dotnet run --project PhoneAssistant -- --scenario ../scenario.yaml` で起動します。発行先にはテスト用 YAML を別途用意してください。
+
+AI の挨拶後、応答を待ちながら一件ずつ送信し、最後の応答後に自動終了します。終了コードは成功時 0、入力不備や応答待ちのタイムアウト（各 60 秒）などの失敗時 1 です。双方の発言と関数の実行内容がログに出るので架空の情報を使ってください。実行中はライブ監視でも発言を確認できます。音声デバイスやキー入力は不要です。電話や通知は送信しません。Live への指示で発言を疑似的に再現するため、音声認識は対象外です。

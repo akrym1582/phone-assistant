@@ -10,6 +10,18 @@ using PhoneAssistant.Models;
 using PhoneAssistant.Repositories;
 using PhoneAssistant.Services;
 
+ConversationScenario? scenario;
+try
+{
+    scenario = ConversationScenario.Load(args);
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine($"シナリオを読み込めません。{error.Message}");
+    Environment.ExitCode = 1;
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 var options = builder.Configuration.GetSection("Phone").Get<PhoneOptions>() ?? new();
 var entraConfigured = options.EntraTenantId.Length > 0 && options.EntraClientId.Length > 0 && options.EntraClientSecret.Length > 0;
@@ -62,9 +74,19 @@ builder.Services.AddSingleton<OperatorDesk>();
 builder.Services.AddSingleton<OperatorLiveCaptions>();
 builder.Services.AddSingleton<RecordingWriter>();
 builder.Services.AddSingleton<RecordingRecovery>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<RecordingRecovery>());
-builder.Services.AddHostedService<OperatorTranscription>();
-builder.Services.AddHostedService<CallReview>();
+if (scenario is null)
+{
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<RecordingRecovery>());
+    builder.Services.AddHostedService<OperatorTranscription>();
+    builder.Services.AddHostedService<CallReview>();
+}
+else
+{
+    options.TwilioAuthToken = string.Empty;
+    options.NttCpaasApiKey = string.Empty;
+    builder.Services.AddSingleton(scenario);
+}
+
 builder.Services.AddHostedService<ConsoleConversation>();
 builder.Services.AddTransient<CallTools>();
 builder.Services.AddTransient<CallRelay>();
@@ -129,6 +151,12 @@ var app = builder.Build();
 app.UseWebSockets();
 app.Use(async (context, next) =>
 {
+    if (scenario is not null && (context.Request.Path.StartsWithSegments("/twilio") || context.Request.Path.StartsWithSegments("/ntt")))
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return;
+    }
+
     if (context.Request.Path.StartsWithSegments("/operator") &&
         context.RequestServices.GetRequiredService<PhoneOptions>().ConsoleMode)
     {
