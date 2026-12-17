@@ -67,7 +67,7 @@ internal sealed class ScenarioEvaluator(PhoneOptions options, TokenCredential cr
         }
 
         var callback = grade.GetProperty("callback").GetBoolean();
-        var risk = unknown || grade.GetProperty("highRisk").GetBoolean();
+        var risk = grade.GetProperty("highRisk").GetBoolean();
         var promise = grade.GetProperty("promise").GetBoolean();
         result.Evaluation = $"品質 {score} 点、折り返し {callback}、高リスク {risk}、約束 {promise}。{grade.Text("reason")}";
         Console.WriteLine(result.Evaluation);

@@ -650,7 +650,7 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                   </p>
                 )}
                 <h2>
-                  リスク評価（転送元の確認と AI 分析）{" "}
+                  リスク評価（AI 分析）{" "}
                   <Risk
                     risk={call.assessment?.risk}
                     state={call.analysisState}
@@ -1011,7 +1011,11 @@ function Configuration({
   editable: boolean;
   clearSource: () => void;
 }) {
-  const current = useSWR("settings", () => api.api.settings.$get());
+  const current = useSWR("settings", () => api.api.settings.$get(), {
+    // 根拠の通話を別タブで開いた後も、編集中の下書きを新しい公開版で置き換えない。
+    revalidateOnFocus: mode !== "knowledge",
+    revalidateOnReconnect: mode !== "knowledge",
+  });
   if (current.error) return <p role="alert">設定を取得できませんでした。</p>;
   if (!current.data) return <p>読み込み中…</p>;
   const publication = current.data;
@@ -1109,6 +1113,9 @@ function Editor({
     return (
       <Suspense fallback={<p>読み込み中…</p>}>
         <KnowledgePage
+          publicationId={version}
+          loadProposals={() => api.api.proposals.$get()}
+          reviewProposal={(body) => api.api.proposals.review.$post({ body })}
           clearSource={clearSource}
           source={source}
           csv={draft.knowledgeCsv}
@@ -1222,19 +1229,17 @@ function Editor({
                       />
                       Web 受電
                     </label>
-                    {dep.webReception && (
-                      <label className="full">
-                        受電担当者の登録用 ID（1行につき1人）
-                        <textarea
-                          value={dep.operators?.join("\n") ?? ""}
-                          onChange={(e) =>
-                            update(dep.id, {
-                              operators: e.target.value.split("\n"),
-                            })
-                          }
-                        />
-                      </label>
-                    )}
+                    <label className="full">
+                      受電・電話転送引き継ぎ担当者の登録用 ID（1行につき1人）
+                      <textarea
+                        value={dep.operators?.join("\n") ?? ""}
+                        onChange={(e) =>
+                          update(dep.id, {
+                            operators: e.target.value.split("\n"),
+                          })
+                        }
+                      />
+                    </label>
                     <label className="full">
                       担当する業務
                       <textarea

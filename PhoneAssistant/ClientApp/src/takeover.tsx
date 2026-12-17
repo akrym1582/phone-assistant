@@ -1,3 +1,5 @@
+import { Handoffs } from "./handoffs";
+import { connectOperator } from "./operator-wire";
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import useSWR from "swr";
@@ -18,12 +20,13 @@ function CallControls({ id }: { id: string }) {
   const [state, setState] = useState<"idle" | "connecting" | "connected">(
     "idle",
   );
+  const [attempt, setAttempt] = useState("");
   const [notice, setNotice] = useState("");
   const [muted, setMuted] = useState(false);
   type Session = {
     abort: AbortController;
     audio?: Awaited<ReturnType<typeof openAudio>>;
-    wire?: WebSocket;
+    wire?: ReturnType<typeof connectOperator>;
   };
   const sessionRef = useRef<Session | null>(null);
   function release() {
@@ -70,32 +73,23 @@ function CallControls({ id }: { id: string }) {
         },
       );
       if (abort.signal.aborted) return;
-      const url = new URL(
-        "/operator/audio/" + encodeURIComponent(response.data.id),
-        location.origin,
+      current.wire = connectOperator(
+        response.data.id,
+        response.data.ticket,
+        audio,
+        {
+          connected() {
+            setAttempt(response.data.id);
+            setState("connected");
+            setNotice("");
+          },
+          retrying() {
+            setState("connecting");
+            setNotice("音声接続を復旧しています。");
+          },
+          finished: () => finish("担当者の音声接続が終了しました。"),
+        },
       );
-      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-      const wire = new WebSocket(url);
-      current.wire = wire;
-      wire.binaryType = "arraybuffer";
-      const deadline = setTimeout(
-        () => finish("音声接続の期限を過ぎました。"),
-        20000,
-      );
-      abort.signal.addEventListener("abort", () => clearTimeout(deadline));
-      wire.onopen = () => wire.send(response.data.ticket);
-      wire.onclose = () => finish("担当者の音声接続が終了しました。");
-      wire.onmessage = (event: MessageEvent<unknown>) => {
-        if (abort.signal.aborted || !(event.data instanceof ArrayBuffer))
-          return;
-        clearTimeout(deadline);
-        setState("connected");
-        audio.node.port.postMessage(event.data, [event.data]);
-      };
-      audio.node.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
-        if (wire.readyState === WebSocket.OPEN && wire.bufferedAmount < 1600)
-          wire.send(event.data);
-      };
     } catch {
       finish(
         "受話できませんでした。マイク、部署登録、通話の状態を確認してください。",
@@ -121,11 +115,10 @@ function CallControls({ id }: { id: string }) {
           >
             {muted ? "ミュート解除" : "ミュート"}
           </Button>
-          <Button onClick={() => sessionRef.current?.wire?.send("end")}>
-            終話
-          </Button>
+          <Button onClick={() => sessionRef.current?.wire?.end()}>終話</Button>
         </>
       )}
+      {state === "connected" && <Handoffs key={attempt} attempt={attempt} />}
       {state !== "idle" && (
         <p>別の通話や画面に移動すると音声接続が切れます。</p>
       )}

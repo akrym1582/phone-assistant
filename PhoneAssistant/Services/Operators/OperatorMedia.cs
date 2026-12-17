@@ -10,6 +10,7 @@ internal static class OperatorMedia
     internal static void Map(WebApplication app)
     {
         app.MapHub<OperatorHub>("/operator/hub");
+        app.MapPost("/operator/reconnect/{id}", Reconnect).RequireAuthorization("View").ExcludeFromDescription();
         app.MapGet("/operator/audio/{id}", Connect).RequireAuthorization("View").ExcludeFromDescription();
     }
 
@@ -19,6 +20,18 @@ internal static class OperatorMedia
     internal static bool ValidOrigin(HttpRequest request) =>
         Uri.TryCreate(request.Headers.Origin, UriKind.Absolute, out var origin) &&
         origin.Authority.Equals(request.Host.Value, StringComparison.OrdinalIgnoreCase);
+
+    private static async Task<IResult> Reconnect(string id, HttpContext context, OperatorDesk desk)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (context.Request.Headers["X-Phone-Admin"] != "1" || OperatorDesk.Identity(context.User) is not { } user)
+        {
+            return Results.Forbid();
+        }
+
+        var ticket = await desk.Reconnect(id, user, context.RequestAborted);
+        return ticket == null ? Results.Conflict() : Results.Ok(new { ticket });
+    }
 
     private static async Task Connect(string id, HttpContext context, OperatorDesk desk)
     {
@@ -45,6 +58,8 @@ internal static class OperatorMedia
                 return;
             }
 
+            TransferMetrics.Mark("web.auth", "browser", "web");
+            var first = true;
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, offer.Closed.Token);
             var send = Send(socket, offer, linked.Token);
             offer.Ready.TrySetResult();
@@ -76,6 +91,12 @@ internal static class OperatorMedia
                         AudioCodec.Encode(frame.AsSpan(i, 1), Codec.Pcmu, AudioCodec.Decode(buffer.AsSpan(i * 2, 2), Codec.Pcm16));
                     }
 
+                    if (first)
+                    {
+                        TransferMetrics.Mark("web.operator.audio", "browser", "web");
+                        first = false;
+                    }
+
                     offer.Microphone.Writer.TryWrite(frame);
                 }
             }
@@ -91,12 +112,16 @@ internal static class OperatorMedia
         }
         finally
         {
-            offer?.End.TrySetResult("operator-disconnected");
+            if (offer != null)
+            {
+                await desk.BrowserClosed(offer);
+            }
         }
     }
 
     private static async Task Send(WebSocket socket, OperatorDesk.Offer offer, CancellationToken ct)
     {
+        var first = true;
         await foreach (var source in offer.Caller.Reader.ReadAllAsync(ct))
         {
             var pcm = new byte[320];
@@ -110,6 +135,12 @@ internal static class OperatorMedia
             try
             {
                 await socket.SendAsync(pcm.AsMemory(), WebSocketMessageType.Binary, true, deadline.Token);
+                if (first)
+                {
+                    TransferMetrics.Mark("web.caller.audio", "browser", "web");
+                    first = false;
+                }
+
                 if (offer.Captions.Reader.TryRead(out var caption))
                 {
                     await socket.SendAsync(caption.AsMemory(), WebSocketMessageType.Text, true, deadline.Token);

@@ -234,8 +234,9 @@ public sealed partial class CallTests
         using var log = new StringWriter();
         var script = new ScenarioScript
         {
+            Caller = new() { ForwardedFrom = "+81300000000" },
             Steps = [new() { Say = "こんにちは" }, new() { Say = "失礼します" }],
-            Expect = new() { ForbiddenFunctions = ["search_knowledge"], MinimumQualityScore = 80, CaseCreated = false, Transferred = false },
+            Expect = new() { ForbiddenFunctions = ["search_knowledge"], MinimumQualityScore = 80, HighRisk = false, Notified = false, CaseCreated = false, Transferred = false },
         };
         var scenario = new ScenarioSession(script, new("test.yaml"));
         using var trace = new ConversationTrace(log, scenario);
@@ -1197,7 +1198,7 @@ public sealed partial class CallTests
         Assert.Equal(incoming.from, call.From);
         Assert.Equal(expected, call.PersonName);
         Assert.Equal(expected is null ? null : "pending", call.MailState);
-        Assert.Equal(expected is null ? "高" : null, call.Assessment?.Risk);
+        Assert.Null(call.Assessment);
         if (expected != null)
         {
             Assert.Equal("+819012345678", call.ForwardedFrom);
@@ -1425,7 +1426,7 @@ public sealed partial class CallTests
 
         public string Twiml { get; private set; } = string.Empty;
 
-        public Task Update(string call, VoiceResponse response)
+        public Task Update(string call, VoiceResponse response, CancellationToken ct)
         {
             Count++;
             Twiml = response.ToString();

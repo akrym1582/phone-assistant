@@ -7,7 +7,7 @@ PhoneAssistant.exe --scenario ./scenarios --report ./results
 
 作業ディレクトリを基準に UTF-8 のファイルまたはディレクトリを指定します。ディレクトリ直下の .yaml と .yml をファイル名順に一度ずつ実行します。Azure OpenAI または公開済みの Azure OpenAI Live の接続が必要です。音声機器とキー操作は不要です。Live の挨拶後、委任が完了し AI の発話と文字起こしが 1.5 秒途切れたら次の発言を送ります。長い間を終話と誤判定する可能性があります。発言は session.instructions.append で疑似的に再現するため、音声認識は評価できません。応答ごとに 60 秒でタイムアウトします。
 
-[単体サンプル](../scenario.yaml) と [一括サンプル](../scenarios) を参照してください。発言は steps の各要素の say に書きます。language は ja-JP（既定）、en-US、zh-CN、ko-KR から指定します。caller.phone は模擬発信者番号、caller.forwardedFrom は転送元です。明示した転送元に対応する公開済みの個人がいない場合は高リスクと判定します。settings は allowQa、allowTransfer、notify をテスト内で指定できます。
+[単体サンプル](../scenario.yaml) と [一括サンプル](../scenarios) を参照してください。発言は steps の各要素の say に書きます。language は ja-JP（既定）、en-US、zh-CN、ko-KR から指定します。caller.phone は模擬発信者番号、caller.forwardedFrom は転送元です。明示した転送元に対応する有効な個人設定がない場合は模擬報告を行いません。リスクは通常どおり会話内容から判定します。settings は allowQa、allowTransfer、notify をテスト内で指定できます。
 
 expect の省略時は会話が完了すれば成功します。forbiddenFunctions と requiredFunctions は実行した関数名、transferred は模擬転送の成否を検証します。callbackRequired、caseCreated、notified、highRisk、minimumQualityScore、requiredTopics の判定には Responses API も使用します。案件は折り返し・約束・高リスクを対象にメモリ上で判定し、通知は notify による模擬報告を検証します。実際の外線発信、メール送信、業務データの登録は行いません。AI 判定は実行ごとに変動するため根拠も確認してください。
 

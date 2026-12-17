@@ -12,6 +12,7 @@ public interface ITwilioUpdates
     /// </summary>
     /// <param name="call">動作を変更する元の通話の CallSid。</param>
     /// <param name="response">次に Twilio が実行する TwiML。</param>
+    /// <param name="ct">発信側が設定した委任の中止通知。</param>
     /// <returns>Twilio が更新要求に応答するまでのタスク。</returns>
-    Task Update(string call, VoiceResponse response);
+    Task Update(string call, VoiceResponse response, CancellationToken ct);
 }

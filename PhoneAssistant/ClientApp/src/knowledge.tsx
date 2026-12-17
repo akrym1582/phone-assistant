@@ -1,3 +1,14 @@
+import type {
+  KnowledgeProposal,
+  ProposalList,
+  ReviewProposal,
+} from "./api/@types";
+import useSWR from "swr";
+import {
+  ProposalOverview,
+  ProposalReview,
+  type ProposalChanges,
+} from "./knowledge-proposals";
 import type { DraftSource } from "./knowledge-source";
 import { useMemo, useState, type FormEvent } from "react";
 import { Plus } from "lucide-react";
@@ -50,6 +61,9 @@ function readCsv(csv: string) {
 type Entry = NonNullable<ReturnType<typeof readCsv>>["items"][number];
 
 export default function KnowledgePage({
+  publicationId,
+  loadProposals,
+  reviewProposal,
   source,
   clearSource,
   csv,
@@ -60,6 +74,9 @@ export default function KnowledgePage({
   onPublish,
   onChange,
 }: {
+  publicationId: string;
+  loadProposals: () => Promise<ProposalList>;
+  reviewProposal: (body: ReviewProposal) => Promise<KnowledgeProposal>;
   source?: DraftSource;
   clearSource: () => void;
   csv: string;
@@ -89,6 +106,13 @@ export default function KnowledgePage({
         : null,
   );
   const [problem, setProblem] = useState("");
+  const [review, setReview] = useState<KnowledgeProposal>();
+  const [result, setResult] = useState("");
+  const feed = useSWR(
+    editable ? ["proposals", publicationId] : null,
+    loadProposals,
+    { shouldRetryOnError: false },
+  );
   if (!data)
     return (
       <p role="alert" className="error">
@@ -112,13 +136,74 @@ export default function KnowledgePage({
   const current = Math.min(page, pages - 1);
   const start = current * pageSize;
 
-  function apply(rows: string[][]) {
+  function buildCsv(rows: string[][]) {
     const next = stringify([header, ...rows], { quoted_match: /^\s|\s$/ });
-    if (next.length > 250000) {
-      setProblem("CSV が25万文字を超えます。内容を短くしてください。");
-      return;
+    if (next.length > 250000)
+      throw new Error("CSV が25万文字を超えます。内容を短くしてください。");
+    return next;
+  }
+
+  function replaceRow(
+    original: Entry | undefined,
+    row: string[],
+    removeIds: string[] = [],
+  ) {
+    const rows = items
+      .filter((item) => !removeIds.includes(item.id))
+      .map((item) => (item === original ? row : item.row));
+    if (!original) rows.unshift(row);
+    return rows;
+  }
+
+  function prepare({
+    targetId,
+    question,
+    answer,
+    removeIds,
+    update,
+  }: ProposalChanges) {
+    if (!targetId || !question || !answer)
+      throw new Error("ID、質問、回答を入力してください。");
+    const original = items.find((item) => item.id === targetId);
+    if (!update && original) throw new Error("この ID は既に使われています。");
+    for (const id of update ? [targetId, ...removeIds] : removeIds) {
+      const draft = items.find((item) => item.id === id);
+      const existing = review?.existing.find((item) => item.id === id);
+      if (
+        !draft ||
+        !existing ||
+        fields.some((field) => draft[field] !== existing[field])
+      ) {
+        throw new Error(
+          "対象の回答が下書きで変更されています。下書きの内容を確認してください。",
+        );
+      }
     }
+    const row = original ? [...original.row] : Array(header.length).fill("");
+    row[columns[0]] = targetId;
+    row[columns[2]] = question;
+    row[columns[3]] = answer;
+    if (original?.question === question && original.answer === answer) {
+      throw new Error(
+        "質問と回答が既存の内容と同じです。更新内容を確認してください。",
+      );
+    }
+    return buildCsv(replaceRow(original, row, removeIds));
+  }
+
+  function apply(rows: string[][]) {
+    try {
+      commit(buildCsv(rows));
+    } catch (e) {
+      setProblem(
+        e instanceof Error ? e.message : "下書きに反映できませんでした。",
+      );
+    }
+  }
+
+  function commit(next: string) {
     onChange(next);
+    setResult("");
     clearSource();
     setEdit(null);
     setProblem("");
@@ -145,13 +230,77 @@ export default function KnowledgePage({
     fields.forEach((field, index) => {
       row[columns[index]] = field === "id" ? value.id.trim() : value[field];
     });
-    const rows = items.map((item) => (item === original ? row : item.row));
-    if (!original) rows.unshift(row);
-    apply(rows);
+    apply(replaceRow(original, row));
   }
+
+  if (review && editable)
+    return (
+      <ProposalReview
+        item={review}
+        current={
+          feed.error
+            ? undefined
+            : feed.data?.items.find((item) => item.id === review.id)
+        }
+        publicationId={publicationId}
+        prepare={prepare}
+        close={() => setReview(undefined)}
+        review={async (body) => {
+          const updated = await reviewProposal(body);
+          if (body.draftCsv) commit(body.draftCsv);
+          setReview(undefined);
+          setResult(
+            body.draftCsv
+              ? "検索テストに合格し、下書きに反映しました。内容を確認してから公開してください。"
+              : "改善候補を" + body.status + "にしました。",
+          );
+          void feed.mutate(
+            (current) =>
+              current && {
+                ...current,
+                items: current.items.map((item) =>
+                  item.id === updated.id ? updated : item,
+                ),
+              },
+            false,
+          );
+        }}
+      />
+    );
 
   return (
     <div className="stack">
+      {editable &&
+        !edit &&
+        (feed.error ? (
+          <p className="subtle" role="status">
+            改善候補を取得できませんでした。
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => void feed.mutate()}
+            >
+              再試行
+            </Button>
+          </p>
+        ) : (
+          feed.data?.enabled &&
+          (feed.data.publicationId !== publicationId ? (
+            <p className="error" role="alert">
+              公開版が変更されました。下書きの内容を控えてから最新の画面を読み直してください。
+            </p>
+          ) : (
+            <ProposalOverview
+              items={feed.data.items}
+              open={(item) => {
+                setReview(item);
+                setResult("");
+              }}
+              saving={saving}
+            />
+          ))
+        ))}
+      {result && <p role="status">{result}</p>}
       <form className="panel section-head" onSubmit={onPublish}>
         <strong>{dirty ? "未公開の変更があります" : "公開中のナレッジ"}</strong>
         {editable && (

@@ -21,7 +21,7 @@ internal sealed class TwilioTransferProvider(Telephony phone, ITwilioUpdates upd
     public bool CanReserve(CallRecord call, Publication publication) => true;
 
     /// <inheritdoc/>
-    public async Task<TransferAction> Start(string call, Transfer attempt, Department target)
+    public async Task<TransferAction> Start(string call, Transfer attempt, Department target, CancellationToken ct)
     {
         if (target.WebReception)
         {
@@ -30,7 +30,14 @@ internal sealed class TwilioTransferProvider(Telephony phone, ITwilioUpdates upd
 
         try
         {
-            await updates.Update(call, phone.Dial(call, attempt));
+            await TransferMetrics.Measure(
+                "dial",
+                async () =>
+                {
+                    await updates.Update(call, phone.Dial(call, attempt), ct);
+                    return true;
+                },
+                "twilio");
             return TransferAction.Dialing;
         }
         catch (Twilio.Exceptions.ApiException e) when (e.Status is >= 400 and < 500 && e.Status is not (408 or 429))
@@ -48,6 +55,6 @@ internal sealed class TwilioTransferProvider(Telephony phone, ITwilioUpdates upd
     {
         var response = new VoiceResponse();
         response.Hangup();
-        return updates.Update(call, response);
+        return updates.Update(call, response, ct);
     }
 }

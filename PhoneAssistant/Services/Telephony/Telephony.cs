@@ -148,7 +148,7 @@ public sealed class Telephony(PhoneOptions options, IHttpClientFactory? clients 
     }
 
     /// <inheritdoc/>
-    public async Task Update(string call, VoiceResponse response)
+    public async Task Update(string call, VoiceResponse response, CancellationToken ct)
     {
         using var transport = clients?.CreateClient("Twilio") ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
         transport.Timeout = TimeSpan.FromSeconds(8);
@@ -156,6 +156,10 @@ public sealed class Telephony(PhoneOptions options, IHttpClientFactory? clients 
             options.TwilioAccountSid,
             options.TwilioAuthToken,
             httpClient: new Twilio.Http.SystemNetHttpClient(transport));
+
+        // SDK の更新メソッドは中止トークンを取らないため、この要求専用のクライアントで伝播します。
+        using var registration = ct.Register(transport.CancelPendingRequests);
+        ct.ThrowIfCancellationRequested();
         await CallResource.UpdateAsync(call, twiml: new Twiml(response.ToString()), client: client);
     }
 

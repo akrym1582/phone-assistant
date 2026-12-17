@@ -50,11 +50,6 @@ public sealed class CallReview(
                 result = item.Transcripts.Any(t => t.Speaker == "caller" && !string.IsNullOrWhiteSpace(t.Text))
                     ? await Analyze(item, ct) : null;
                 analysis = result is null || result.Risk == "情報不足" ? "insufficient" : "done";
-                if (item.PersonName is null)
-                {
-                    result = Assessment.UnknownForwarder(result);
-                }
-
                 attempts = 0;
             }
             else if (operation != null)

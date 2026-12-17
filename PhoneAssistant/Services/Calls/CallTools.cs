@@ -8,7 +8,8 @@ namespace PhoneAssistant.Services;
 /// </summary>
 /// <param name="calls">転送試行や回答に使った根拠を残す履歴。</param>
 /// <param name="providers">着信元に対応する転送操作の選択先。</param>
-public sealed class CallTools(Calls calls, CallProviders providers)
+/// <param name="options">ナレッジ検索の根拠を記録する機能の設定。</param>
+public sealed class CallTools(Calls calls, CallProviders providers, PhoneOptions? options = null)
 {
     private readonly Dictionary<string, string> candidates = new(StringComparer.Ordinal);
     private readonly HashSet<string> returnedKnowledge = new(StringComparer.Ordinal);
@@ -24,7 +25,9 @@ public sealed class CallTools(Calls calls, CallProviders providers)
     /// <returns>委任側が応対を続けるための結果またはエラー情報。</returns>
     public async Task<object> Execute(string call, Publication publication, FunctionRequest request, CancellationToken ct, string? attempt = null)
     {
-        var generation = attempt == null ? null : await calls.OwnedGeneration(call, attempt, ct);
+        var line = NttCpaas.IsHistoryId(call) ? "ntt" : "twilio";
+        using var trace = request.Name == "request_transfer" ? TransferMetrics.Trace("transfer.request", call) : null;
+        var generation = attempt == null ? null : await TransferMetrics.Measure("ownership", () => calls.OwnedGeneration(call, attempt, ct), line, "tool");
         if (attempt != null && generation == null)
         {
             return new { error = "音声接続の担当が変わりました。" };
@@ -32,7 +35,7 @@ public sealed class CallTools(Calls calls, CallProviders providers)
 
         if (publication.Settings.People.Length > 0)
         {
-            var record = await calls.Get(call, ct) ?? throw new InvalidOperationException();
+            var record = await TransferMetrics.Measure("history", () => calls.Get(call, ct), line, "tool") ?? throw new InvalidOperationException();
             var person = publication.Settings.People.FirstOrDefault(p => p.Enabled && p.Number == record.ForwardedFrom);
             var knowledge = request.Name is "search_knowledge" or "record_knowledge_use";
             if (knowledge ? person?.AllowQa == false : person?.AllowTransfer != true)
@@ -47,6 +50,11 @@ public sealed class CallTools(Calls calls, CallProviders providers)
         {
             case "search_knowledge":
                 var items = SettingsService.Search(publication.Knowledge, fields.Text("query"));
+                if (options?.KnowledgeProposalsEnabled == true)
+                {
+                    await KnowledgeProposals.RecordSearch(calls, call, publication, request, fields.Text("query"), items, ct);
+                }
+
                 returnedKnowledge.UnionWith(items.Select(i => i.Id));
                 return new { candidates = items };
             case "record_knowledge_use":
@@ -55,6 +63,11 @@ public sealed class CallTools(Calls calls, CallProviders providers)
                 if (ids.Length > 0)
                 {
                     await calls.Update(call, current => current with { KnowledgeIds = [.. current.KnowledgeIds.Concat(ids).Distinct()] }, ct);
+                }
+
+                if (options?.KnowledgeProposalsEnabled == true)
+                {
+                    await KnowledgeProposals.RecordUse(calls, call, request, ids, ct);
                 }
 
                 return new { recorded = ids };
@@ -157,17 +170,26 @@ public sealed class CallTools(Calls calls, CallProviders providers)
             fields.Text("purpose"),
             DateTimeOffset.UtcNow,
             "dialing"));
-        var reserved = await calls.Update(
-            call,
-            old => TransferPolicy.CanReserve(old, reservation, generation) && provider.CanReserve(old, publication)
-                ? old with { Transfers = [.. old.Transfers, reservation], Status = "transferring" } : old,
-            ct);
+        var route = department.WebReception ? "web" : "phone";
+        var line = reservation.Ntt == null ? "twilio" : "ntt";
+        using var span = TransferMetrics.Trace("transfer.reserve", call, reservation.Id);
+        var reserved = await TransferMetrics.Measure(
+            "reservation",
+            () => calls.Update(
+                call,
+                old => TransferPolicy.CanReserve(old, reservation, generation) && provider.CanReserve(old, publication)
+                    ? old with { Transfers = [.. old.Transfers, reservation], Status = "transferring" } : old,
+                ct),
+            line,
+            route);
         if (!reserved.Transfers.Any(t => t.Id == reservation.Id))
         {
             return new { status = "duplicate_or_unavailable" };
         }
 
-        switch (await provider.Start(call, reservation, department))
+        var action = await provider.Start(call, reservation, department, ct);
+        TransferMetrics.Mark("dispatch", line, route, action.ToString());
+        switch (action)
         {
             case TransferAction.Conference:
                 candidates.Clear();
@@ -179,16 +201,18 @@ public sealed class CallTools(Calls calls, CallProviders providers)
             case TransferAction.Failed:
                 await Complete(call, reservation.Id, "failed", ct);
                 return new { error = "転送に失敗しました。" };
-            default:
-                await calls.Update(
-                    call,
-                    old => old with
-                    {
-                        Transfers = [.. old.Transfers.Select(t => t.Id == reservation.Id && t.Result == "dialing" ? t with { Result = "uncertain" } : t)],
-                    },
-                    ct);
-                return new { error = "転送の接続結果を確認しています。" };
         }
+
+        // 委任期限後も結果不明を記録し、追加発信を防ぎます。
+        using var persist = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await calls.Update(
+            call,
+            old => old with
+            {
+                Transfers = [.. old.Transfers.Select(t => t.Id == reservation.Id && t.Result == "dialing" ? t with { Result = "uncertain" } : t)],
+            },
+            persist.Token);
+        return new { error = "転送の接続結果を確認しています。" };
     }
 
     /// <summary>音声を止めてから発信する予約です。</summary>

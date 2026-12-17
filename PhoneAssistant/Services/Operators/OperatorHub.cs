@@ -28,7 +28,7 @@ public sealed class OperatorHub(OperatorDesk desk) : Hub
     public async Task<string[]> SetWaiting(bool enabled)
     {
         var user = RequireIdentity();
-        return desk.Wait(Context.ConnectionId, user, enabled, await desk.Departments(user, Context.ConnectionAborted));
+        return await desk.SetWaiting(Context.ConnectionId, user, enabled, await desk.Departments(user, Context.ConnectionAborted), Context.ConnectionAborted);
     }
 
     /// <summary>
@@ -39,7 +39,13 @@ public sealed class OperatorHub(OperatorDesk desk) : Hub
     public async Task<string?> Accept(string id)
     {
         var user = RequireIdentity();
-        return desk.Accept(id, Context.ConnectionId, user, await desk.Departments(user, Context.ConnectionAborted));
+        var ticket = await desk.Claim(id, Context.ConnectionId, user, await desk.Departments(user, Context.ConnectionAborted), Context.ConnectionAborted);
+        if (ticket != null)
+        {
+            TransferMetrics.Mark("web.accept", "browser", "web");
+        }
+
+        return ticket;
     }
 
     /// <inheritdoc/>

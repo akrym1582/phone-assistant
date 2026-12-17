@@ -3,7 +3,7 @@ namespace PhoneAssistant.Models;
 /// <summary>
 /// 環境ごとに変わる接続先と起動設定をまとめます。運用環境では秘密値を Key Vault から注入し、部署や営業時間など通話ごとの設定は管理画面から公開します。
 /// </summary>
-public sealed class PhoneOptions
+public sealed partial class PhoneOptions
 {
     /// <summary>Gets the EmailSender value.</summary>
     /// <remarks>Graph で使う送信元。空の場合は報告先本人のメールボックスを使います。</remarks>

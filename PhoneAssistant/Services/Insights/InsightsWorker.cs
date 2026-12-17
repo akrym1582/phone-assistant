@@ -95,7 +95,7 @@ internal sealed class InsightsWorker(
                 continue;
             }
 
-            if (call.PersonName == null || call.Assessment?.Risk == "高")
+            if (call.Assessment?.Risk == "高")
             {
                 await NotificationWorker.Alert(records, config, call.Id, ct);
                 if (config.Has("cases"))
@@ -249,10 +249,10 @@ internal sealed class InsightsWorker(
         var tasks = live ? [] : (ai.Tasks ?? []).Where(t => Grounded(t, lines) &&
             config.Has(t.Kind == "callback" ? "callback" : "promises")).DistinctBy(t => t.Quote).Take(12).ToArray();
         var risk = config.Has("risk") && ai.Risk is "高" or "中" or "低" ? ai.Risk : "情報不足";
-        if ((session == null && call.PersonName == null) || call.Assessment?.Risk == "高" || old?.Risk == "高")
+        if (call.Assessment?.Risk == "高" || old?.Risk == "高")
         {
             risk = "高";
-            ai = ai with { Reason = call.Assessment?.Risk == "高" ? call.Assessment.Reason : old?.Reason ?? "転送元を特定できません。" };
+            ai = ai with { Reason = call.Assessment?.Risk == "高" ? call.Assessment.Reason : old?.Reason ?? ai.Reason };
         }
 
         if (risk == "高" && session == null)

@@ -36,7 +36,6 @@ public sealed class Calls(IRecords records)
             {
                 ForwardedFrom = number,
                 PersonName = person?.Name,
-                Assessment = person is null ? Assessment.UnknownForwarder(null) : null,
                 AnalysisState = "pending",
                 MailState = person?.Notify == true ? "pending" : null,
                 RetentionDays = settings.Settings.RetentionDays,

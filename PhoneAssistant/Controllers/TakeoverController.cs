@@ -36,13 +36,13 @@ public sealed class TakeoverController(OperatorDesk desk, Calls calls, IRecords 
             return Forbid();
         }
 
-        var offer = desk.Take(id, department, user);
+        var offer = await desk.TakeShared(id, department, user, ct);
         return offer is null ? Conflict() : new Connection(offer.Id, offer.Ticket!);
     }
 
     private async Task<string?> Allowed(string id, string user, CancellationToken ct)
     {
-        if (!desk.Available(id))
+        if (!await desk.CanTake(id, ct))
         {
             return null;
         }

@@ -10,7 +10,7 @@ internal sealed class NttTransferProvider(NttCpaas api) : ITransferProvider
     public Prompts Configure(Prompts prompts, Department[] departments) => !prompts.AllowTransfer ? prompts : prompts with
     {
         AllowTransfer = departments.Any(CanDial),
-        Routing = prompts.Routing + "\n転送の了承を得たら、最大20秒ほどお待ちくださいと案内してから転送を要求してください。",
+        Routing = prompts.Routing + "\n転送の了承後は「おつなぎします。最大20秒お待ちください」と短く案内してから転送を要求してください。",
     };
 
     /// <inheritdoc/>
@@ -24,7 +24,7 @@ internal sealed class NttTransferProvider(NttCpaas api) : ITransferProvider
         call.Status == "answering" && call.Ntt != null && call.PublicationId == publication.Id;
 
     /// <inheritdoc/>
-    public Task<TransferAction> Start(string call, Transfer attempt, Department target) => Task.FromResult(TransferAction.Conference);
+    public Task<TransferAction> Start(string call, Transfer attempt, Department target, CancellationToken ct) => Task.FromResult(TransferAction.Conference);
 
     /// <inheritdoc/>
     public Task Hangup(string call, CancellationToken ct) => api.Send(call, "hangup", new { }, ct);

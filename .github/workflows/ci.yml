@@ -38,6 +38,9 @@ jobs:
         with:
           name: react-coverage
           path: PhoneAssistant/ClientApp/coverage/coverage-summary.json
+      - name: Test distributed operator reception over loopback WSS
+        timeout-minutes: 5
+        run: bash tools/operator-integration/run.sh
       - name: Run .NET unit and mocked service tests
         run: >-
           dotnet test PhoneAssistant.slnx -c Release --no-build --filter 'Category!=Integration'

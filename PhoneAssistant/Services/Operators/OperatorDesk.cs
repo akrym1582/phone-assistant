@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.SignalR;
+using PhoneAssistant.Models;
+using PhoneAssistant.Repositories;
 
 namespace PhoneAssistant.Services;
 
@@ -9,7 +11,14 @@ namespace PhoneAssistant.Services;
 /// </summary>
 /// <param name="hub">待機中のブラウザーへ通知する接続先。</param>
 /// <param name="settings">現在の登録状況を照合する公開設定。</param>
-public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService settings)
+/// <param name="records">共有する受電権の保存先。</param>
+/// <param name="options">受電を共有する場合の明示設定。</param>
+/// <param name="log">失敗した処理の種類だけを記録します。</param>
+/// <param name="relay">別プロセスとの音声接続。</param>
+/// <param name="signals">制御用の即時通知。</param>
+public sealed partial class OperatorDesk(
+    IHubContext<OperatorHub> hub, SettingsService settings, IRecords records, PhoneOptions options, ILogger<OperatorDesk> log,
+    OperatorRelay? relay = null, OperatorSignals? signals = null) : BackgroundService
 {
     private readonly object gate = new();
     private readonly Dictionary<string, string> waiting = [];
@@ -61,6 +70,8 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
         {
             waiting.Remove(connection);
         }
+
+        Changed();
     }
 
     /// <summary>
@@ -83,12 +94,23 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
     /// <param name="purpose">転送前に確認した発信者の用件。</param>
     /// <param name="expires">通知の応答を受け付ける期限。</param>
     /// <param name="ct">通話または画面の処理が終了したときに中止するトークン。</param>
+    /// <param name="call">共有受電権を一意にする着信の履歴キー。</param>
     /// <returns>通知した転送試行。待機者がいなければ空。</returns>
-    internal async Task<Offer?> Invite(string id, string department, string label, string purpose, DateTimeOffset expires, CancellationToken ct)
+    internal async Task<Offer?> Invite(string id, string department, string label, string purpose, DateTimeOffset expires, CancellationToken ct, string? call = null)
     {
+        if (options.OperatorDrain)
+        {
+            return null;
+        }
+
         var publication = await settings.Current(ct);
         var members = publication.Settings.Departments.SingleOrDefault(d => d.Id == department && d.Enabled && d.WebReception)?.Operators ?? [];
         var offer = new Offer(id, department, expires);
+        if (options.DistributedReceptionEnabled)
+        {
+            return call == null ? null : await InviteShared(call, offer, members, label, purpose, ct);
+        }
+
         string[] targets;
         lock (gate)
         {
@@ -156,6 +178,11 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
     internal async Task<Offer?> Connect(string id, string ticket, string user, CancellationToken ct)
     {
         var departments = await Departments(user, ct);
+        if (options.DistributedReceptionEnabled)
+        {
+            return await ConnectShared(id, ticket, user, departments, ct);
+        }
+
         lock (gate)
         {
             if (!offers.TryGetValue(id, out var offer) || offer.User != user || offer.Ticket != ticket ||
@@ -182,6 +209,19 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
         }
 
         offer.Closed.Cancel();
+        if (options.DistributedReceptionEnabled && offer.Call != null)
+        {
+            using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            try
+            {
+                await Release(offer.Call, offer.Id, release.Token);
+            }
+            catch (Exception error)
+            {
+                log.LogWarning("Operator claim will expire {Error}", error.GetType().Name);
+            }
+        }
+
         await Dismiss(offer);
     }
 
@@ -205,7 +245,8 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
     /// <param name="call">通話識別子。</param>
     /// <param name="start">受話要求を予約します。中継終了時は空にします。</param>
     /// <param name="expected">登録を解除する場合は旧接続が新しい担当を解除しないように照合します。</param>
-    internal void Register(string call, Func<Offer, bool>? start, Func<Offer, bool>? expected = null)
+    /// <param name="generation">電話側の所有世代。旧接続へ転送しないため照合します。</param>
+    internal void Register(string call, Func<Offer, bool>? start, Func<Offer, bool>? expected = null, string? generation = null)
     {
         lock (gate)
         {
@@ -214,13 +255,17 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
                 if (expected == null || relays.GetValueOrDefault(call) == expected)
                 {
                     relays.Remove(call);
+                    generations.Remove(call);
                 }
             }
             else
             {
                 relays[call] = start;
+                generations[call] = generation;
             }
         }
+
+        Changed();
     }
 
     /// <summary>履歴だけ残った着信は受け付けません。</summary>
@@ -275,6 +320,22 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
     internal sealed class Offer(string id, string department, DateTimeOffset expires)
     {
         private volatile OperatorLiveCaptions.Feed? captionAudio;
+        private int armed;
+
+        /// <summary>Gets or sets the parent call. 分散受電のときだけ指定します。</summary>
+        internal string? Call { get; set; }
+
+        /// <summary>Gets or sets the current relay generation. 別プロセスの旧接続を無効にします。</summary>
+        internal long Generation { get; set; }
+
+        /// <summary>Gets or sets the paired generation. 合流に失敗した再接続では期限を延長しません。</summary>
+        internal long PairedGeneration { get; set; }
+
+        /// <summary>Gets or sets the active media session. 旧世代の音声を先に停止します。</summary>
+        internal CancellationTokenSource? Bridge { get; set; }
+
+        /// <summary>Gets or sets the current relay task. 同時に二つの送信処理を動かさないようにします。</summary>
+        internal Task? Pump { get; set; }
 
         /// <summary>Gets the value used by this transfer.</summary>
         /// <remarks>転送試行を画面の通知や音声接続と結びつける識別子。</remarks>
@@ -338,6 +399,19 @@ public sealed class OperatorDesk(IHubContext<OperatorHub> hub, SettingsService s
         {
             get => captionAudio;
             set => captionAudio = value;
+        }
+
+        /// <summary>保存先に到達できなくなっても期限を越えて旧世代の音声を送り続けないようにします。</summary>
+        /// <param name="until">保存済みの受電権の期限。</param>
+        internal void Arm(DateTimeOffset until)
+        {
+            if (Interlocked.Exchange(ref armed, 1) == 0)
+            {
+                Closed.Token.Register(() => End.TrySetResult("operator-disconnected"));
+            }
+
+            var remaining = until - DateTimeOffset.UtcNow;
+            Closed.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
         }
 
         private static Channel<byte[]> AudioChannel() => Channel.CreateBounded<byte[]>(new BoundedChannelOptions(5)

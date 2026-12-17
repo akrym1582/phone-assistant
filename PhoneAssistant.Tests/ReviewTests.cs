@@ -40,19 +40,23 @@ public sealed class ReviewTests
         Assert.Equal(common.Greeting, unknown.Greeting);
     }
 
-    /// <summary>転送元が不明なら質問を受け、AI が低リスクと評価しても高リスクと要約を保存します。</summary>
+    /// <summary>転送元が不明でも質問を受け、会話の評価と要約を保存します。</summary>
+    /// <param name="risk">模擬分析が返す会話のリスク。</param>
     /// <returns>模擬通話の分析を待つタスク。</returns>
-    [Fact]
-    public async Task UnknownForwarderStaysHighRisk()
+    [Theory]
+    [InlineData("低")]
+    [InlineData("中")]
+    [InlineData("高")]
+    public async Task UnknownForwarderUsesConversationRisk(string risk)
     {
         using var files = new TestFiles();
-        using var http = new Transport { Risk = "低" };
+        using var http = new Transport { Risk = risk };
         var ct = TestContext.Token;
         var settings = new SettingsService(files.Repository, new SettingsTests.TestPublisher());
         var version = await settings.Publish(Publication.Initial.Settings with { People = [Owner] }, "initial", ct);
         var calls = new Calls(files.Repository);
         var call = await calls.Start("unknown", Owner.Number, version, ct);
-        Assert.Equal("高", call.Assessment?.Risk);
+        Assert.Null(call.Assessment);
         Assert.Null(call.MailState);
         var phone = new Telephony(new());
         var tools = new CallTools(calls, new(phone, phone));
@@ -71,8 +75,8 @@ public sealed class ReviewTests
             ct);
         await review.Process(ended, ct);
         var result = await calls.Get(call.Id, ct);
-        Assert.Equal("高", result?.Assessment?.Risk);
-        Assert.Contains("転送元", result?.Assessment?.Reason);
+        Assert.Equal(risk, result?.Assessment?.Risk);
+        Assert.Equal("送金要求", result?.Assessment?.Reason);
         Assert.Equal("送金", result?.Assessment?.Summary);
         Assert.Empty(http.Recipients);
     }
@@ -155,7 +159,7 @@ public sealed class ReviewTests
         var silent = await calls.Start("silent", "other", version, ct);
         await review.Process(await calls.Update(silent.Id, old => old with { Ended = DateTimeOffset.UtcNow, RecordingReady = true }, ct), ct);
         Assert.Equal("insufficient", (await calls.Get(silent.Id, ct))?.AnalysisState);
-        Assert.Equal("高", (await calls.Get(silent.Id, ct))?.Assessment?.Risk);
+        Assert.Null((await calls.Get(silent.Id, ct))?.Assessment);
     }
 
     /// <summary>Live の開始時にモデル、挨拶、権限を固定し、認証情報は本文に含めません。</summary>
