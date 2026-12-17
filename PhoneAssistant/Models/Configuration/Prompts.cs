@@ -9,6 +9,9 @@ namespace PhoneAssistant.Models;
 /// <param name="Fallback">公開ナレッジに答えが見つからないときの応対方針。</param>
 public sealed record Prompts(string System, string Greeting, string Routing, string Fallback)
 {
+    /// <summary>Gets the test locale. 実際の通話では空にして設定済みの応対言語を使います。</summary>
+    public string? ScenarioLanguage { get; init; }
+
     /// <summary>Gets a value indicating whether answers are enabled.</summary>
     /// <remarks>応答時の検索と回答の許可。</remarks>
     public bool AllowQa { get; init; }

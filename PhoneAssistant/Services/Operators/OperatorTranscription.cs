@@ -15,9 +15,10 @@ namespace PhoneAssistant.Services;
 /// <param name="credential">Speech にアクセスするアプリの資格情報。</param>
 /// <param name="http">Speech 用の HTTPS クライアントを生成する窓口。</param>
 /// <param name="log">録音には影響しない文字起こしの障害を記録するログ。</param>
+/// <param name="records">認識時に有効な言語を取得する設定ストア。</param>
 internal sealed class OperatorTranscription(
     PhoneOptions options, Calls calls, IAudioStore audio, TokenCredential credential,
-    IHttpClientFactory http, ILogger<OperatorTranscription> log) : BackgroundService
+    IHttpClientFactory http, ILogger<OperatorTranscription> log, IRecords records) : BackgroundService
 {
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -104,7 +105,9 @@ internal sealed class OperatorTranscription(
         var file = new ByteArrayContent(wav);
         file.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
         body.Add(file, "audio", "phone.wav");
-        body.Add(new StringContent("""{"locales":["ja-JP"],"channels":[0,1]}""", System.Text.Encoding.UTF8, "application/json"), "definition");
+        var locales = LanguagePolicy.Locales(await CenterSettings.Load(records, ct));
+        var definition = JsonSerializer.Serialize(new { locales, channels = new[] { 0, 1 } });
+        body.Add(new StringContent(definition, System.Text.Encoding.UTF8, "application/json"), "definition");
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = body };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);

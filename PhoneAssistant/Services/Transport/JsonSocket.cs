@@ -12,6 +12,9 @@ public sealed class JsonSocket(WebSocket socket) : IDisposable
 {
     private readonly SemaphoreSlim sends = new(1);
 
+    /// <summary>Gets or sets the initial event. 公開済みエージェントへの追加指示は開始通知の後に一度だけ送ります。</summary>
+    internal object? OnStart { get; set; }
+
     /// <summary>
     /// 音声や制御イベントを一つのテキストメッセージとして送ります。複数の送信を同時に開始しても、メッセージが混ざらないよう順番を守ります。
     /// </summary>
@@ -62,6 +65,12 @@ public sealed class JsonSocket(WebSocket socket) : IDisposable
 
         output.Position = 0;
         using var json = await JsonDocument.ParseAsync(output, cancellationToken: ct);
+        if (OnStart is { } command && json.RootElement.Text("type") == "session.started")
+        {
+            OnStart = null;
+            await Send(command, ct);
+        }
+
         return json.RootElement.Clone();
     }
 

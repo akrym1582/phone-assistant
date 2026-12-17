@@ -196,6 +196,15 @@ public sealed class ReviewTests
         var backend = session.GetProperty("delegation").GetProperty("responses");
         Assert.Equal("backend", backend.Text("model"));
         Assert.Equal(["search_knowledge", "record_knowledge_use"], backend.GetProperty("tools").EnumerateArray().Select(tool => tool.Text("name")));
+
+        var multi = JsonSerializer.SerializeToElement(foundry.Start(prompts, ["ja-JP", "en-US"])).GetProperty("session");
+        Assert.Contains("英語", multi.Text("instructions"));
+        Assert.DoesNotContain("韓国語", multi.Text("instructions"));
+        Assert.Contains("日本語", multi.GetProperty("input")[0].GetProperty("content")[0].Text("text"));
+        Assert.Contains("転送の提案と実行は禁止", multi.Text("instructions"));
+        var scenario = JsonSerializer.SerializeToElement(foundry.Start(prompts with { ScenarioLanguage = "ko-KR" })).GetProperty("session");
+        Assert.Contains("韓国語", scenario.Text("instructions"));
+        Assert.Contains("訳して", scenario.GetProperty("input")[0].GetProperty("content")[0].Text("text"));
     }
 
     /// <summary>暗号化されない接続先や異なる API パスにキーを送信しません。</summary>

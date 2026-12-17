@@ -4,6 +4,7 @@ using Azure.Core;
 using Microsoft.CognitiveServices.Speech;
 using Microsoft.CognitiveServices.Speech.Audio;
 using PhoneAssistant.Models;
+using PhoneAssistant.Repositories;
 
 namespace PhoneAssistant.Services;
 
@@ -11,7 +12,8 @@ namespace PhoneAssistant.Services;
 /// <param name="options">ライブ認識に使う Speech リソースの設定。</param>
 /// <param name="credential">Speech リソースのトークンを取得するアプリの資格情報。</param>
 /// <param name="log">発話を含めずに認識障害を記録するログ。</param>
-public sealed class OperatorLiveCaptions(PhoneOptions options, TokenCredential credential, ILogger<OperatorLiveCaptions> log)
+/// <param name="records">有効な言語を取得する設定ストア。</param>
+public sealed class OperatorLiveCaptions(PhoneOptions options, TokenCredential credential, ILogger<OperatorLiveCaptions> log, IRecords records)
 {
     /// <summary>通話の録音条件と Speech の設定を確認し、音声中継と独立して認識を開始します。</summary>
     /// <param name="offer">認証された担当者用の音声接続と入出力のキュー。</param>
@@ -68,6 +70,7 @@ public sealed class OperatorLiveCaptions(PhoneOptions options, TokenCredential c
         var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = 0;
+        var languages = CenterSettings.Load(records, workers.Token);
         var caller = Pump(feed.Caller.Reader, "caller");
         var agent = Pump(feed.Operator.Reader, "operator");
 
@@ -111,13 +114,25 @@ public sealed class OperatorLiveCaptions(PhoneOptions options, TokenCredential c
             var token = workers.Token;
             token.ThrowIfCancellationRequested();
             var authorization = await Authorize(token);
-            var config = SpeechConfig.FromEndpoint(endpoint);
+            var locales = LanguagePolicy.Locales(await languages);
+            var origin = locales.Length > 1 ? new Uri(endpoint, "/stt/speech/universal/v2") : endpoint;
+            var config = SpeechConfig.FromEndpoint(origin);
             config.AuthorizationToken = authorization.Value;
-            config.SpeechRecognitionLanguage = "ja-JP";
+            if (locales.Length > 1)
+            {
+                config.SetProperty(PropertyId.SpeechServiceConnection_LanguageIdMode, "Continuous");
+            }
+            else
+            {
+                config.SpeechRecognitionLanguage = locales[0];
+            }
+
             using var format = AudioStreamFormat.GetWaveFormatPCM(8000, 16, 1);
             using var input = AudioInputStream.CreatePushStream(format);
             using var inputConfig = AudioConfig.FromStreamInput(input);
-            using var recognizer = new SpeechRecognizer(config, inputConfig);
+            using var recognizer = locales.Length > 1
+                ? new SpeechRecognizer(config, AutoDetectSourceLanguageConfig.FromLanguages(locales), inputConfig)
+                : new SpeechRecognizer(config, inputConfig);
             recognizer.Recognizing += (_, e) => Publish(e.Result.Text, false);
             recognizer.Recognized += (_, e) => Publish(e.Result.Text, true);
             recognizer.Canceled += (_, _) => failed.TrySetResult();
