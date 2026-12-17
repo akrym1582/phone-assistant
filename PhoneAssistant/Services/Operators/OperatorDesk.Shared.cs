@@ -191,8 +191,8 @@ public sealed partial class OperatorDesk
 
     private async Task Broadcast(OperatorLease seat, KeyValuePair<string, string>[] listeners, CancellationToken ct)
     {
-        var members = (await settings.Current(ct)).Settings.Departments
-            .FirstOrDefault(d => d.Enabled && d.WebReception && d.Id == seat.Department)?.Operators ?? [];
+        var members = Members((await settings.Current(ct)).Settings.Departments
+            .FirstOrDefault(d => d.WebReception && d.Id == seat.Department));
         if (!notified.TryGetValue(seat.Attempt, out var sent))
         {
             sent = [];

@@ -74,6 +74,21 @@ public sealed partial class OperatorDesk(
         Changed();
     }
 
+    /// <summary>公開設定を変更せず、有効な部署の受電担当者にローカルのテスト管理者を加えます。</summary>
+    /// <param name="department">照合する部署。未登録・無効な部署には担当者を割り当てません。</param>
+    /// <returns>受電や引き継ぎを許可する担当者の登録用 ID。</returns>
+    internal string[] Members(Department? department)
+    {
+        if (department is not { Enabled: true })
+        {
+            return [];
+        }
+
+        var members = department.Operators ?? [];
+        return options.TestOperatorId is { } id && !members.Contains(id, StringComparer.OrdinalIgnoreCase)
+            ? [.. members, id] : members;
+    }
+
     /// <summary>
     /// 現在公開されている部署登録を照合し、公開後の登録解除を受話にも反映します。
     /// </summary>
@@ -82,7 +97,7 @@ public sealed partial class OperatorDesk(
     /// <returns>所属する有効な Web 受電部署の一覧。</returns>
     internal async Task<string[]> Departments(string user, CancellationToken ct) =>
         [.. (await settings.Current(ct)).Settings.Departments
-            .Where(d => d.Enabled && d.WebReception && d.Operators?.Contains(user, StringComparer.OrdinalIgnoreCase) == true)
+            .Where(d => d.WebReception && Members(d).Contains(user, StringComparer.OrdinalIgnoreCase))
             .Select(d => d.Id)];
 
     /// <summary>
@@ -104,7 +119,7 @@ public sealed partial class OperatorDesk(
         }
 
         var publication = await settings.Current(ct);
-        var members = publication.Settings.Departments.SingleOrDefault(d => d.Id == department && d.Enabled && d.WebReception)?.Operators ?? [];
+        var members = Members(publication.Settings.Departments.SingleOrDefault(d => d.Id == department && d.WebReception));
         var offer = new Offer(id, department, expires);
         if (options.DistributedReceptionEnabled)
         {

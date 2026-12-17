@@ -16,15 +16,26 @@ public sealed record CenterSettings(int Version, string[] Features, string[] Lan
     /// <summary>Gets the team mailboxes. 部署 ID で監督者とは別の送信先を引きます。</summary>
     public Dictionary<string, string> DepartmentEmails { get; init; } = [];
 
+    /// <summary>Gets the defaults for a new environment. 業務管理のみ有効にし、通知先は未設定にします。</summary>
+    internal static CenterSettings Initial => new(
+        0,
+        ["cases", "callback", "promises", "customers", "repeat", "notifications", "escalation"],
+        [],
+        string.Empty,
+        string.Empty,
+        30,
+        24,
+        string.Empty);
+
     /// <summary>機能の利用可否を判定します。</summary>
     /// <param name="key">機能識別子。</param>
     /// <returns>管理者が有効にした場合は真。</returns>
     public bool Has(string key) => Features.Contains(key);
 
-    /// <summary>未設定の環境は全機能を停止して開始します。</summary>
+    /// <summary>保存済みの設定を優先し、初回のみ業務管理の既定値を使います。</summary>
     /// <param name="records">設定ストア。</param>
     /// <param name="ct">読み込みの中止。</param>
     /// <returns>現在の業務設定。</returns>
     public static async Task<CenterSettings> Load(IRecords records, CancellationToken ct) =>
-        await records.Read<CenterSettings>("center", "settings", ct) ?? new(0, [], [], string.Empty, string.Empty, 30, 24, string.Empty);
+        await records.Read<CenterSettings>("center", "settings", ct) ?? Initial;
 }

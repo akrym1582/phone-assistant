@@ -32,7 +32,7 @@ public sealed class HandoffController(Calls calls, SettingsService settings, IRe
 
         var published = await settings.Current(ct);
         var allowed = published.Settings.Departments.Where(d =>
-            d.Enabled && d.WebReception == (attempt != null) && d.Operators?.Contains(user, StringComparer.OrdinalIgnoreCase) == true).ToArray();
+            d.WebReception == (attempt != null) && desk.Members(d).Contains(user, StringComparer.OrdinalIgnoreCase)).ToArray();
         if (allowed.Length == 0)
         {
             return Array.Empty<HandoffBrief>();

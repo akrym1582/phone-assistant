@@ -15,7 +15,7 @@ namespace PhoneAssistant.Controllers;
 [Route("api/center")]
 public sealed class CenterController(IRecords records, SettingsService settings) : ControllerBase
 {
-    private static readonly string[] Features = ["cases", "callback", "customers", "repeat", "notifications", "escalation", "takeover", "nttTakeover", "fallback", "emotion", "risk", "quality", "faq", "promises", "languages", "assist"];
+    private static readonly string[] Features = [.. CenterSettings.Initial.Features, "takeover", "nttTakeover", "fallback", "emotion", "risk", "quality", "faq", "languages", "assist"];
 
     /// <summary>通知先と内部指示は編集者だけに返します。</summary>
     /// <param name="ct">取得の中断。</param>
@@ -78,7 +78,7 @@ public sealed class CenterController(IRecords records, SettingsService settings)
         var result = await records.Update<CenterSettings>(
             "center",
             "settings",
-            current => (current?.Version ?? 0) == input.Version ? next : current ?? new(0, [], [], string.Empty, string.Empty, 30, 24, string.Empty),
+            current => (current?.Version ?? 0) == input.Version ? next : current ?? CenterSettings.Initial,
             ct);
         return ReferenceEquals(result, next) ? next : Conflict();
     }

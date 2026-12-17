@@ -207,6 +207,9 @@ app.Use(async (context, next) =>
 app.UseAuthentication();
 if (app.Environment.IsDevelopment() && app.Configuration.GetValue<bool>("Phone:LocalTestAdmin"))
 {
+    const string tenant = "11111111-1111-4111-8111-111111111111";
+    const string user = "22222222-2222-4222-8222-222222222222";
+    options.TestOperatorId = $"{tenant}/{user}";
     app.Logger.LogWarning("ローカルのテスト管理者が有効です。Phone__LocalTestAdmin=false で再起動すると通常の認証に戻ります。");
     app.Use(async (context, next) =>
     {
@@ -222,8 +225,8 @@ if (app.Environment.IsDevelopment() && app.Configuration.GetValue<bool>("Phone:L
                     new Claim(ClaimTypes.Name, "テスト管理者"),
                     new Claim(ClaimTypes.Role, "Phone.Viewer"),
                     new Claim(ClaimTypes.Role, "Phone.Editor"),
-                    new Claim("tid", "11111111-1111-4111-8111-111111111111"),
-                    new Claim("oid", "22222222-2222-4222-8222-222222222222"),
+                    new Claim("tid", tenant),
+                    new Claim("oid", user),
                 ],
                 "LocalTestAdmin"));
         }

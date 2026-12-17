@@ -43,7 +43,9 @@ public sealed partial class CallTests
         editor.DefaultRequestHeaders.Add("X-Phone-Admin", "1");
         var original = await editor.GetFromJsonAsync<CenterSettings>("/api/center");
         Assert.NotNull(original);
-        Assert.Empty(original.Features);
+        Assert.Equal(["cases", "callback", "promises", "customers", "repeat", "notifications", "escalation"], original.Features);
+        Assert.Empty(original.Supervisor);
+        Assert.Empty(original.DepartmentEmails);
         var value = original with { Supervisor = "admin@example.test", Features = ["cases", "notifications", "callback"] };
         using var invalid = await editor.PutAsJsonAsync("/api/center", original with { Features = ["callback"] });
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
@@ -58,8 +60,15 @@ public sealed partial class CallTests
         Assert.NotNull(visible);
         Assert.Empty(visible.Supervisor);
         Assert.True(visible.Has("callback"));
+        Assert.False(visible.Has("escalation"));
+        Assert.False(visible.Has("customers"));
         using var denied = await viewer.PutAsJsonAsync("/api/center", visible);
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var disabled = await editor.PutAsJsonAsync("/api/center", visible with { Features = [] });
+        Assert.Equal(HttpStatusCode.OK, disabled.StatusCode);
+        var reloaded = await editor.GetFromJsonAsync<CenterSettings>("/api/center");
+        Assert.NotNull(reloaded);
+        Assert.Empty(reloaded.Features);
         var entries = await app.Services.GetRequiredService<IRecords>().AuditPage("z", CancellationToken.None);
         Assert.Contains(entries, entry => entry.Status == 409);
     }
@@ -1063,7 +1072,26 @@ public sealed partial class CallTests
             context.Request.Path = "/api/identity";
         });
         Assert.Equal(allowed ? 200 : 401, response.Response.StatusCode);
+        Assert.Equal(allowed, response.User.IsInRole("Phone.Viewer"));
         Assert.Equal(allowed, response.User.IsInRole("Phone.Editor"));
+        var desk = app.Services.GetRequiredService<OperatorDesk>();
+        var department = new Department("sales", "営業", "営業担当", [], string.Empty, true, true);
+        Assert.Empty(desk.Members(department with { Enabled = false }));
+        Assert.Empty(desk.Members(null));
+        if (allowed)
+        {
+            Assert.Equal(OperatorDesk.Identity(response.User), Assert.Single(desk.Members(department)));
+            Assert.Null(department.Operators);
+        }
+        else
+        {
+            Assert.Null(OperatorDesk.Identity(response.User));
+        }
+
+        if (environment != "Development" || enabled == false)
+        {
+            Assert.Empty(desk.Members(department));
+        }
     }
 
     /// <summary>発行後は未認証でも React を読み込めますが、管理 API は認証を要求します。</summary>
