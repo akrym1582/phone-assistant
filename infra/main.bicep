@@ -17,7 +17,7 @@ param entraClientId string
 param nttBaseUrl string = ''
 param nttNumber string = ''
 param nttWebsocketEndpointConfigId string = ''
-param nttRecoveryEnabled bool = false
+param nttRecoveryEnabled bool = true
 param nttTransferEnabled bool = true
 
 @minValue(1)

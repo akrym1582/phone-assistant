@@ -34,12 +34,6 @@ else if (!string.IsNullOrWhiteSpace(options.AzureOpenAIApiKey))
     throw new InvalidOperationException("キー認証には Phone:AzureOpenAIEndpoint を指定してください。");
 }
 
-if (scenario == null && options.NttCpaasRecoveryEnabled &&
-    (string.IsNullOrWhiteSpace(options.CosmosEndpoint) || string.IsNullOrWhiteSpace(options.BlobEndpoint)))
-{
-    throw new InvalidOperationException("NTT 音声の自動復旧には共有の Phone__CosmosEndpoint と Phone__BlobEndpoint を指定してください。");
-}
-
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<NttRecovery>();
 builder.Services.AddSingleton(options);
@@ -162,6 +156,12 @@ builder.Services.AddAuthorizationBuilder()
     .AddPolicy("Edit", p => p.RequireAuthenticatedUser().RequireRole("Phone.Editor"));
 
 var app = builder.Build();
+if (scenario == null && options.NttCpaasRecoveryEnabled && app.Services.GetRequiredService<NttCpaas>().Enabled &&
+    (string.IsNullOrWhiteSpace(options.CosmosEndpoint) || string.IsNullOrWhiteSpace(options.BlobEndpoint)))
+{
+    throw new InvalidOperationException("NTT 音声の自動復旧には共有の Phone__CosmosEndpoint と Phone__BlobEndpoint を指定してください。自動復旧を使用しない場合は Phone__NttCpaasRecoveryEnabled=false を指定してください。");
+}
+
 app.UseWebSockets();
 app.Use(async (context, next) =>
 {

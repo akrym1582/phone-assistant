@@ -28,7 +28,7 @@ public sealed partial class CallTests
         using var wire = new RecoveryWire { LoseResponse = lost };
         var ct = TestContext.Token;
         var calls = new Calls(store);
-        var options = new PhoneOptions { NttCpaasRecoveryEnabled = true };
+        var options = new PhoneOptions();
         ConfigureNtt(options);
         var clock = new RecoveryClock();
         var api = new NttCpaas(options, new Telephony(options), wire);
@@ -147,7 +147,7 @@ public sealed partial class CallTests
         var ct = TestContext.Token;
         var calls = new Calls(store);
         var options = new PhoneOptions();
-        Assert.False(options.NttCpaasRecoveryEnabled);
+        Assert.True(options.NttCpaasRecoveryEnabled);
         options.NttCpaasRecoveryEnabled = path is not ("disabled" or "alone");
         ConfigureNtt(options);
         var clock = new RecoveryClock();

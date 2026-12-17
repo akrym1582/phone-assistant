@@ -139,7 +139,7 @@ Twilio の導入時は実番号から、初回案内、質問への回答、発�
 | `Phone__NttCpaasBaseUrl` | 通話操作用の契約先 HTTPS オリジン（パスなし） |
 | `Phone__NttCpaasNumber` | 国番号付き受電番号（先頭の + は任意）。部署転送時の発信元にも使用 |
 | `Phone__NttCpaasTransferEnabled` | 部署の電話番号への転送。省略時は `true`。新規の電話転送を停止する場合は `false` |
-| `Phone__NttCpaasRecoveryEnabled` | [既存会議への音声の再追加](docs/ntt-recovery.md)。既定は `false`。共有 Cosmos DB・Blob と契約回線での事前検証が必要 |
+| `Phone__NttCpaasRecoveryEnabled` | [既存会議への音声の再追加](docs/ntt-recovery.md)。既定は `true`。共有 Cosmos DB・Blob と契約回線での事前検証が必要 |
 | `Phone__NttCpaasWebhookSecret` | 手順 2 のパスワード |
 | `Phone__NttCpaasWebsocketEndpointConfigId` | 手順 1 の id |
 
@@ -148,6 +148,8 @@ Twilio の公開 URL、アカウント SID、認証トークン、番号がそ�
 [NTT CPaaS の通知仕様](https://docs.nttcpaas.com/openapi_voice.json) に従い、`CALL_RECEIVED` の `properties.forwardedFrom[].number` と個人設定を照合します。国内番号と国番号付き（+ の有無は任意）の両方に対応します。経由した番号のうち有効な登録者が一人に絞れる場合のみ本人向けの応対・報告を行います。回線によっては履歴が通知されないため、試験着信で転送元番号と担当者を確認してください。
 
 NTT では AI 応答と録音に対応します。AI からブラウザー担当者への転送、送信済み音声の取り消しと再生確認は利用できません。[WebSocket の仕様](https://ib.nttcpaas.com/docs/voice-and-video/calls/use-websocket-streaming) に合わせ、音声は 8 kHz の L16 を 20 ms 単位で送受信します。
+
+NTT の音声接続の自動復旧も既定で有効です。共有ストレージがない環境や契約回線で再参加を検証する前は、起動前に `Phone__NttCpaasRecoveryEnabled=false` を指定してください。
 
 ### NTT CPaaS で部署の電話を呼び出す
 
