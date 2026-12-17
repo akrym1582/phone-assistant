@@ -113,7 +113,7 @@ public sealed class AzureLive(PhoneOptions options, TokenCredential credential, 
                 {
                     type = "message",
                     role = "developer",
-                    content = new[] { new { type = "input_text", text = $"今すぐ{greeting}「{prompts.Greeting}」と案内し、相手の発話を待ってください。" } },
+                    content = new[] { new { type = "input_text", text = prompts.Continuation ?? $"今すぐ{greeting}「{prompts.Greeting}」と案内し、相手の発話を待ってください。" } },
                 },
             },
             audio = new { format = new { type = "audio/pcmu", rate = 8000 }, output = new { voice = options.Voice } },

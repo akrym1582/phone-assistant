@@ -1211,6 +1211,7 @@ public sealed partial class CallTests
         }
 
         Assert.Equal(new[] { "answer", "say", "connect" }, app.Ntt.Actions);
+        Assert.Equal(new NttLink("room", "media"), (await app.Services.GetRequiredService<Calls>().Get("NTabc", ct))!.Ntt);
         var data = app.Ntt.Body.GetProperty("callRequest").GetProperty("customData");
         var client = app.Server.CreateWebSocketClient();
         var uri = new Uri("ws://localhost/ntt/media");
@@ -1345,6 +1346,8 @@ public sealed partial class CallTests
 
     private sealed class NttHandler : HttpMessageHandler
     {
+        public ConferenceHandler? Conference { get; set; }
+
         public List<string> Actions { get; } = [];
 
         public JsonElement Body { get; private set; }
@@ -1352,9 +1355,19 @@ public sealed partial class CallTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Equal("App key", request.Headers.Authorization?.ToString());
+            if (Conference != null)
+            {
+                return await Conference.Handle(request, cancellationToken);
+            }
+
             Assert.StartsWith("https://ntt.test/calls/1/calls/abc/", request.RequestUri!.AbsoluteUri);
             Actions.Add(request.RequestUri.Segments.Last());
             Body = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken);
+            if (Actions.Last() == "connect")
+            {
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { conference = new { id = "room" }, call = new { id = "media" } }) };
+            }
+
             return new(HttpStatusCode.OK);
         }
     }
@@ -1482,7 +1495,7 @@ public sealed partial class CallTests
 
         public async Task<JsonSocket> Connect(string version, Prompts prompts, CancellationToken ct)
         {
-            var wire = new Connection(version);
+            var wire = new Connection(version) { Continuation = prompts.Continuation };
             await Connections.Writer.WriteAsync(wire, ct);
             return new(new TestSocket(wire));
         }
@@ -1490,6 +1503,8 @@ public sealed partial class CallTests
 
     private sealed record Connection(string Version)
     {
+        public string? Continuation { get; init; }
+
         public Channel<byte[]> Inbound { get; } = Channel.CreateUnbounded<byte[]>();
 
         public Channel<byte[]> Outbound { get; } = Channel.CreateUnbounded<byte[]>();

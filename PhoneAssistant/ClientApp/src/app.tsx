@@ -99,6 +99,7 @@ const statuses: Record<string, string> = {
   web_connected: "担当者と通話中",
   human_connected: "部署と通話中",
   answered: "応答あり",
+  ntt_connecting: "AI 接続中",
   transferred: "転送完了",
   transfer_ended: "転送先との通話終了",
   completed: "完了",
@@ -110,6 +111,7 @@ const statuses: Record<string, string> = {
   dialing: "呼び出し中",
   uncertain: "接続結果確認中",
   busy: "話中",
+  rejected: "応答拒否",
   "no-answer": "無応答",
   failed: "接続失敗",
   canceled: "キャンセル",
@@ -939,6 +941,13 @@ function Transfers({ items }: { items: NonNullable<CallRecord["transfers"]> }) {
           <li key={item.id}>
             {item.name} {item.number} <Status value={item.result} />{" "}
             {localDate(item.ended ?? item.started)}
+            {item.ntt?.resumed && <p>AI 復帰 {localDate(item.ntt.resumed)}</p>}
+            {(item.ntt?.phase === "alert" ||
+              Number(item.ntt?.failures ?? 0) >= 6) && (
+              <p role="alert">
+                回線の状態を確認できません。契約先の通話状況を確認してください。
+              </p>
+            )}
             <p>{item.purpose}</p>
           </li>
         ))}

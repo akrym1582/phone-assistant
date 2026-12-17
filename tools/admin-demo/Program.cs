@@ -40,6 +40,8 @@ builder.Services.AddSingleton(new PhoneOptions
 });
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<Telephony>();
+builder.Services.AddSingleton<NttCpaas>();
+builder.Services.AddSingleton<NttTransfers>();
 builder.Services.AddSingleton<ITwilioUpdates, DemoTwilio>();
 builder.Services.AddSingleton<ILiveConnection, DemoAzureLive>();
 builder.Services.AddTransient<CallRelay>();

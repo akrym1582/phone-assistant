@@ -4,9 +4,11 @@
 
 ## 受電履歴と録音範囲
 
-一件の元の着信につき、CallSid、発信元、開始・終了時刻、通話状態、着信時の設定とナレッジの版を保存します。その履歴に、録音区間、AI セッション、利用したナレッジ ID、話者別の文字起こし、転送試行と結果、切断箇所・理由を記録します。通常終了した Azure OpenAI Live セッションでは、取得できた最終使用量も保存します。
+一件の着信ごとに履歴キー（Twilio の CallSid または NTT CPaaS の元通話 ID に `NT` を付けた値）、発信元、開始・終了時刻、通話状態、着信時の設定とナレッジの版を保存します。その履歴に、録音区間、AI セッション、利用したナレッジ ID、話者別の文字起こし、転送試行と結果、切断箇所・理由を記録します。通常終了した Azure OpenAI Live セッションでは、取得できた最終使用量も保存します。
 
-音声の記録範囲は **電話側の音声ストリームを開いている AI 応答と、Twilio でのブラウザー受電の区間**です。着信時の事前案内と、電話番号に転送した後の会話は記録範囲外です。録音の設定を無効にすると、この区間の音声は保存されません。Azure OpenAI Live の文字起こしは引き続き履歴に保存されるため、文字起こしの保管も含めて社内の運用方針を確認してください。 [着信処理](../PhoneAssistant/Controllers/TwilioController.cs) · [通話履歴の項目](../PhoneAssistant/Repositories/Models/CallRecord.cs) · [録音の書き込み処理](../PhoneAssistant/Services/Recording/RecordingWriter.cs)
+録音の対象は **AI の応答とブラウザーでの担当者応対** です。着信時の事前案内と、電話番号に転送した後の会話は記録範囲外です。録音の設定を無効にすると、この区間の音声は保存されません。Azure OpenAI Live の文字起こしは引き続き履歴に保存されるため、文字起こしの保管も含めて社内の運用方針を確認してください。 [Twilio の着信処理](../PhoneAssistant/Controllers/TwilioController.cs) · [NTT CPaaS の着信処理](../PhoneAssistant/Controllers/NttCpaasController.cs) · [通話履歴の項目](../PhoneAssistant/Repositories/Models/CallRecord.cs) · [録音の書き込み処理](../PhoneAssistant/Services/Recording/RecordingWriter.cs)
+
+NTT CPaaS の部署転送では、AI の WebSocket が接続中でも部署を呼び出す前に録音区間を閉じます。呼び出し中と部署の電話での会話は AI に送信せず、アプリでは録音・文字起こしを行いません。不通で AI が復帰すると同じ受電履歴に新しい録音区間が始まります。区間の間隔は [転送結果と復帰時刻](ntt-transfer.md#転送結果と障害の調査) と照合してください。
 
 ## 保存内容と再生確認
 

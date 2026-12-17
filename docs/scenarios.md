@@ -11,4 +11,6 @@ PhoneAssistant.exe --scenario ./scenarios --report ./results
 
 expect の省略時は会話が完了すれば成功します。forbiddenFunctions と requiredFunctions は実行した関数名、transferred は模擬転送の成否を検証します。callbackRequired、caseCreated、notified、highRisk、minimumQualityScore、requiredTopics の判定には Responses API も使用します。案件は折り返し・約束・高リスクを対象にメモリ上で判定し、通知は notify による模擬報告を検証します。実際の外線発信、メール送信、業務データの登録は行いません。AI 判定は実行ごとに変動するため根拠も確認してください。
 
+YAML の `settings.allowTransfer` と `expect.transferred` はテスト内の模擬転送に使います。`Phone__NttCpaasTransferEnabled` が有効でも Calls API への発信は行いません。回線制御の動作は [NTT CPaaS の模擬テスト](ci-tests.md#ntt-cpaas-の模擬テスト) で確認できます。
+
 全件成功時は終了コード 0、入力不備・実行エラー・評価不合格があれば 1 です。失敗後も次のファイルを実行します。--report を指定すると指定先の results.json、index.html、junit.xml を上書きします。ログとレポートには会話内容が含まれるため、架空のデータでテストし、保管先を制限してください。
