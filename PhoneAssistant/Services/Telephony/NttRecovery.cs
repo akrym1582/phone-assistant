@@ -98,7 +98,7 @@ public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas 
                     return null;
                 }
 
-                if (lease.Generation > 1 && (!await Active(id[2..], ct) || !await Active(link.Media, ct) || !await SafeRoom(call, link, true, ct)))
+                if (lease.Generation > 1 && (!await api.Active(id[2..], ct) || !await api.Active(link.Media, ct) || !await SafeRoom(call, link, true, ct)))
                 {
                     return null;
                 }

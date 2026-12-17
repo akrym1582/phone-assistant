@@ -78,18 +78,14 @@ public sealed class TwilioRecovery(Calls calls, IRecords records, Telephony phon
                 var detected = last?.Ended ?? now;
                 var lost = stable ? detected : ticket.Lost ?? (ticket.Transfer == null ? detected : now);
                 var retries = stable ? 0 : ticket.Retries;
-                var exhausted = !options.TwilioRecoveryEnabled || retries >= 2 || now >= lost.AddSeconds(30);
-                var until = lost.AddSeconds(30) < now.AddSeconds(15) ? lost.AddSeconds(30) : now.AddSeconds(15);
-                return old with
+                var exhausted = !options.TwilioRecoveryEnabled || MediaRecovery.Exhausted(now, lost.AddSeconds(30), retries);
+                var until = MediaRecovery.TicketUntil(now, lost.AddSeconds(30));
+                return MediaRecovery.MarkLost(old, now, "twilio") with
                 {
                     Twilio = new(ticket.Generation + 1, next, until, ticket.Transfer, lost, retries + 1),
                     Status = exhausted ? "interrupted" : "twilio_recovering",
                     Ended = exhausted ? now : null,
-                    Partial = true,
                     RecordingReady = false,
-                    Segments = [.. old.Segments.Select(s => s.Ended == null ? s with { Ended = now } : s)],
-                    AiSessions = [.. old.AiSessions.Select(s => s.Ended == null ? s with { Ended = now } : s)],
-                    Disconnects = [.. old.Disconnects, new(last?.Id ?? string.Empty, "twilio", now, "media_lost")],
                 };
             },
             ct);
@@ -219,8 +215,8 @@ public sealed class TwilioRecovery(Calls calls, IRecords records, Telephony phon
                     Ended = now,
                     Status = old.Status is "human_connected" or "transferring" ? "transfer_ended" : "interrupted",
                     Partial = true,
-                    Segments = [.. old.Segments.Select(s => s.Ended == null ? s with { Ended = now } : s)],
-                    AiSessions = [.. old.AiSessions.Select(s => s.Ended == null ? s with { Ended = now } : s)],
+                    Segments = MediaRecovery.CloseOpen(old.Segments, now),
+                    AiSessions = MediaRecovery.CloseOpen(old.AiSessions, now),
                 },
                 ct);
         }

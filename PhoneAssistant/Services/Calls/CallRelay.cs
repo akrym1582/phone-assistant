@@ -535,7 +535,7 @@ public sealed class CallRelay(
                 }
                 else if (continuation != null && previous != null)
                 {
-                    sessionPrompts = prompts with { Continuation = NttTransfers.Guidance(previous) };
+                    sessionPrompts = prompts with { Continuation = MediaRecovery.Guidance(previous) };
                 }
                 else if (reconnect && previous?.Ntt?.Resumed != null)
                 {
@@ -785,7 +785,7 @@ public sealed class CallRelay(
             }
 
             await stream.Clear(ct);
-            var output = JsonSerializer.Serialize(new { status = item.Result, instructions = NttTransfers.Guidance(item) }, DataJson.Options);
+            var output = JsonSerializer.Serialize(new { status = item.Result, instructions = MediaRecovery.Guidance(item) }, DataJson.Options);
             await live.Socket.Send(
                 new
                 {

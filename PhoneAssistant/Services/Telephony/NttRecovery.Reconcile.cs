@@ -53,7 +53,7 @@ public sealed partial class NttRecovery
         var id = call.Id;
         var parent = id[2..];
         var last = call.Transfers.LastOrDefault();
-        if (call.Ended != null || !await Active(parent, ct))
+        if (call.Ended != null || !await api.Active(parent, ct))
         {
             await Finish(call, lease, ct);
             return;
@@ -155,7 +155,7 @@ public sealed partial class NttRecovery
             return;
         }
 
-        if (await Active(link.Media, ct))
+        if (await api.Active(link.Media, ct))
         {
             if (!options.NttCpaasRecoveryEnabled)
             {
@@ -165,20 +165,20 @@ public sealed partial class NttRecovery
 
             await api.Silence(link, true, ct);
             await api.End(link.Media, ct);
-            if (await Active(link.Media, ct))
+            if (await api.Active(link.Media, ct))
             {
                 await Delay(lease, ct);
                 return;
             }
         }
 
-        if (!await SafeRoom(frozen, link, false, ct) || !await Active(parent, ct))
+        if (!await SafeRoom(frozen, link, false, ct) || !await api.Active(parent, ct))
         {
             await Delay(lease, ct);
             return;
         }
 
-        if (lease.Deadline <= Now || lease.Retries >= 2 || !options.NttCpaasRecoveryEnabled)
+        if (MediaRecovery.Exhausted(Now, lease.Deadline, lease.Retries) || !options.NttCpaasRecoveryEnabled)
         {
             if (!options.NttCpaasRecoveryEnabled && lease.Deadline > Now)
             {
@@ -203,7 +203,7 @@ public sealed partial class NttRecovery
             Owner = null,
             Worker = null,
             Retries = lease.Retries + 1,
-            TicketUntil = Math.Min(lease.Deadline.ToUnixTimeMilliseconds(), Tick + 15000),
+            TicketUntil = MediaRecovery.TicketUntil(Now, lease.Deadline).ToUnixTimeMilliseconds(),
             Due = Tick + 5500,
         };
         if (await Change(lease, posting, ct) == null)
@@ -238,16 +238,7 @@ public sealed partial class NttRecovery
             return call;
         }
 
-        var at = Now;
-        var segment = call.Segments.LastOrDefault();
-        return call with
-        {
-            Status = "ntt_recovering",
-            Partial = true,
-            Segments = [.. call.Segments.Select(s => s.Ended == null ? s with { Ended = at } : s)],
-            AiSessions = [.. call.AiSessions.Select(s => s.Ended == null ? s with { Ended = at } : s)],
-            Disconnects = [.. call.Disconnects, new(segment?.Id ?? string.Empty, "ntt", at, "media_lost")],
-        };
+        return MediaRecovery.MarkLost(call, Now, "ntt") with { Status = "ntt_recovering" };
     }
 
     private async Task ResolvePost(MediaLease lease, CallRecord call, NttLink link, CancellationToken ct)
@@ -285,24 +276,6 @@ public sealed partial class NttRecovery
             (media == null || members.Contains(link.Media) == media);
     }
 
-    private async Task<bool> Active(string raw, CancellationToken ct)
-    {
-        try
-        {
-            var call = await api.Inspect(raw, ct);
-            return call.Text("state") switch
-            {
-                "ESTABLISHED" => true,
-                "FINISHED" or "FAILED" or "CANCELLED" or "BUSY" or "NO_ANSWER" => false,
-                _ => throw new InvalidDataException(),
-            };
-        }
-        catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.NotFound)
-        {
-            return false;
-        }
-    }
-
     private async Task Finish(CallRecord call, MediaLease lease, CancellationToken ct)
     {
         await calls.Update(
@@ -312,7 +285,7 @@ public sealed partial class NttRecovery
                 Ended = Now,
                 Status = old.Transfers.LastOrDefault()?.Answered != null ? "transferred" : "interrupted",
                 Partial = true,
-                Segments = [.. old.Segments.Select(s => s.Ended == null ? s with { Ended = Now } : s)],
+                Segments = MediaRecovery.CloseOpen(old.Segments, Now),
             },
             ct);
         if (call.Ntt != null && call.Transfers.LastOrDefault() is not { Ntt.Phase: not "done" })
