@@ -55,7 +55,7 @@ Release 発行後は Vite を起動せず、ASP.NET Core がサインイン画�
 | `GET /api/live/events`                     | ライブ監視の更新を SSE で配信します。                                                                                                                                                    |
 | `GET /api/calls`                           | `q`、`number`、`status`、`department`、`person`、`risk`、`from`、`to` で履歴を絞り込みます。結果は開始日時の降順で最大50件ずつ、`offset` で取得位置を指定します。`from` は境界を含み、`to` は境界を含みません。 |
 | `GET /api/calls/{id}`                      | 一件の受電履歴を返します。                                                                                                                                                               |
-| `GET /api/calls/{id}/recordings/{segment}` | 保存期間内の復元済み WAV を返します。ブラウザーの範囲指定を扱います。                                                                                                                    |
+| `GET /api/calls/{id}/recordings/{segment}` | 保存期間内の録音を WAV で返します。Opus は要求時に復号します。ブラウザーの範囲指定を扱います。                                                                                                                    |
 
 未認証の管理 API リクエストは `401`、必要なロールを持たない場合は `403` です。公開時の入力不備は `400`、版の競合は `409`、設定の保存に失敗した場合は `502` を返します。存在しない履歴や取得条件を満たさない録音は `404` です。元の着信に属する復元済みの録音区間だけが再生できます。
 

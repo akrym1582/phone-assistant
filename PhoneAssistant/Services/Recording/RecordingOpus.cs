@@ -1,11 +1,13 @@
 using System.Buffers.Binary;
 using Concentus;
+using Concentus.Enums;
 using Concentus.Structs;
+using PhoneAssistant.Repositories;
 
 namespace PhoneAssistant.Services;
 
-/// <summary>ブラウザー録音の独立した左右の Opus パケットを 16 kHz ステレオ PCM に復元します。</summary>
-internal static class BrowserOpus
+/// <summary>AI と担当者の録音を左右独立の Opus で管理します。</summary>
+internal static class RecordingOpus
 {
     /// <summary>旧 PCM のバイト数（最大 320000）と区別するため、サンプル数に加える値。</summary>
     internal const int Marker = 1 << 20;
@@ -17,6 +19,54 @@ internal static class BrowserOpus
     private const int FrameSamples = 320;
     private const int Skip = 104;
     private const int Rate = 16000;
+
+    /// <summary>左右の 8 kHz μ-law を各 16 kbps の独立パケットに変換します。</summary>
+    /// <param name="left">発信者の音声。</param>
+    /// <param name="right">AI の送信音声。</param>
+    /// <returns>16 kHz 換算の有効長と左右の固定長パケット。</returns>
+    internal static byte[] Encode(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
+    {
+        const int samples = FrameSamples / 2;
+        var count = Math.Max(left.Length, right.Length);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(count, 40000);
+        var frames = ((count + samples - 1) / samples) + 1;
+        var result = new byte[4 + (frames * PacketBytes * 2)];
+        BinaryPrimitives.WriteInt32LittleEndian(result, count * 2);
+        Span<short> frame = stackalloc short[samples];
+        for (var channel = 0; channel < 2; channel++)
+        {
+            var source = channel == 0 ? left : right;
+            using var encoder = OpusCodecFactory.CreateEncoder(8000, 1, OpusApplication.OPUS_APPLICATION_AUDIO);
+            encoder.Bitrate = 16000;
+            encoder.UseVBR = false;
+            for (var i = 0; i < frames; i++)
+            {
+                frame.Clear();
+                var start = i * samples;
+                for (var j = 0; j < samples && start + j < source.Length; j++)
+                {
+                    frame[j] = AudioCodec.Decode(source.Slice(start + j, 1), Codec.Pcmu);
+                }
+
+                var offset = 4 + (((channel * frames) + i) * PacketBytes);
+                if (encoder.Encode(frame, samples, result.AsSpan(offset, PacketBytes), PacketBytes) != PacketBytes)
+                {
+                    throw new InvalidDataException("Opus の固定長圧縮に失敗しました。");
+                }
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>両回線の録音断片を同じ拡張子で保存します。</summary>
+    /// <param name="audio">非公開ストア。</param>
+    /// <param name="key">拡張子を除く断片キー。</param>
+    /// <param name="data">左右の圧縮データ。</param>
+    /// <param name="ct">保存中止の通知。</param>
+    /// <returns>書き込み完了。</returns>
+    internal static Task Save(IAudioStore audio, string key, byte[] data, CancellationToken ct) =>
+        audio.Put(key + ".opusbin", data, ct);
 
     /// <summary>長さとパケットの時間を照合してから、保存マーカー用のサンプル数を取得します。</summary>
     /// <param name="data">有効長と発信者・担当者の順で並ぶ固定長パケット。</param>

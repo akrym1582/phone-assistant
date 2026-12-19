@@ -1,11 +1,12 @@
 using System.Globalization;
+using System.Text.Json;
 using PhoneAssistant.Models;
 using PhoneAssistant.Repositories;
 
 namespace PhoneAssistant.Services;
 
-/// <summary>ブラウザー録音の要求位置に対応する断片だけを読み、WAV として配信します。</summary>
-internal sealed class BrowserWave : Stream
+/// <summary>AI と担当者録音の要求位置に対応する断片だけを読み、WAV として配信します。</summary>
+internal sealed class RecordingWave : Stream
 {
     /// <summary>保存済み WAV の版と区別する接頭辞。</summary>
     internal const string Prefix = "opus-";
@@ -14,15 +15,17 @@ internal sealed class BrowserWave : Stream
     private readonly string folder;
     private readonly Dictionary<int, int> chunks;
     private readonly byte[] header;
+    private readonly AiRecording.SliceInfo[]? map;
     private int cached = -1;
     private byte[]? pcm;
 
-    private BrowserWave(IAudioStore audio, CallRecord call, AudioSegment segment)
+    private RecordingWave(IAudioStore audio, CallRecord call, AudioSegment segment, AiRecording.SliceInfo[]? map = null)
     {
         this.audio = audio;
         folder = $"{call.Id}/{segment.Id}";
         chunks = Chunks(call, segment);
-        var length = Size(chunks);
+        this.map = map;
+        var length = map == null ? Size(chunks) : checked(map.Max(s => s.Target + s.Count) * 4);
         header = RecordingRecovery.Header(length, 16000);
         Length = header.Length + length;
     }
@@ -86,13 +89,17 @@ internal sealed class BrowserWave : Stream
         {
             var marker = chunks.GetValueOrDefault(index);
             byte[]? decoded = null;
-            if (marker > 0)
+            if (map != null)
             {
-                var opus = marker > BrowserOpus.Marker;
+                decoded = await ReadAiBlock(index, map, cancellationToken);
+            }
+            else if (marker > 0)
+            {
+                var opus = marker > RecordingOpus.Marker;
                 var extension = opus ? "opusbin" : "pcm";
                 var bytes = await audio.Get($"{folder}/{index}.{extension}", cancellationToken)
                     ?? throw new InvalidDataException("録音断片が見つかりません。");
-                decoded = opus ? BrowserOpus.Decode(bytes, marker - BrowserOpus.Marker) : bytes;
+                decoded = opus ? RecordingOpus.Decode(bytes, marker - RecordingOpus.Marker) : bytes;
                 if (decoded?.Length != Bytes(marker))
                 {
                     throw new InvalidDataException("録音断片を復号できません。");
@@ -136,9 +143,15 @@ internal sealed class BrowserWave : Stream
     /// <returns>配信用の読み取りストリーム。旧 WAV がなければ空。</returns>
     internal static async Task<Stream?> Open(IAudioStore audio, CallRecord call, AudioSegment segment, CancellationToken ct)
     {
+        if (segment.PlaybackRevision?.StartsWith(AiRecording.Prefix, StringComparison.Ordinal) == true)
+        {
+            var json = await audio.Get($"{call.Id}/{segment.Id}/map-{segment.PlaybackRevision}.json", ct);
+            return json == null ? null : new RecordingWave(audio, call, segment, JsonSerializer.Deserialize<AiRecording.SliceInfo[]>(json, DataJson.Options)!);
+        }
+
         if (segment.PlaybackRevision?.StartsWith(Prefix, StringComparison.Ordinal) == true)
         {
-            return new BrowserWave(audio, call, segment);
+            return new RecordingWave(audio, call, segment);
         }
 
         return await audio.Get(segment.PlaybackKey(call.Id), ct) is { } bytes ? new MemoryStream(bytes, writable: false) : null;
@@ -200,5 +213,33 @@ internal sealed class BrowserWave : Stream
         return (last * Block) + (tail == 0 ? Block : tail);
     }
 
-    private static int Bytes(int marker) => marker > BrowserOpus.Marker ? (marker - BrowserOpus.Marker) * 4 : Math.Max(0, marker);
+    private static int Bytes(int marker) => marker > RecordingOpus.Marker ? (marker - RecordingOpus.Marker) * 4 : Math.Max(0, marker);
+
+    private async Task<byte[]> ReadAiBlock(int index, AiRecording.SliceInfo[] slices, CancellationToken ct)
+    {
+        const int samples = Block / 4;
+        var start = index * samples;
+        var result = new byte[Block];
+        foreach (var group in slices.Where(s => s.Target < start + samples && s.Target + s.Count > start).GroupBy(s => s.Key))
+        {
+            var data = await audio.Get($"{folder}/{group.Key}.opusbin", ct)
+                ?? throw new InvalidDataException("AI 録音断片が見つかりません。");
+            var decoded = RecordingOpus.Decode(data, RecordingOpus.Samples(data))
+                ?? throw new InvalidDataException("AI 録音断片を復号できません。");
+            foreach (var part in group)
+            {
+                var from = Math.Max(start, part.Target);
+                var to = Math.Min(start + samples, part.Target + part.Count);
+                for (var i = from; i < to; i++)
+                {
+                    var source = ((part.Source + i - part.Target) * 4) + (part.Channel * 2);
+                    var target = ((i - start) * 4) + (part.Channel * 2);
+                    result[target] = decoded[source];
+                    result[target + 1] = decoded[source + 1];
+                }
+            }
+        }
+
+        return result;
+    }
 }

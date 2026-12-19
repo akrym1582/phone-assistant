@@ -133,7 +133,7 @@ internal static class OperatorMedia
 
         var format = request.Headers["X-Phone-Recording"].ToString();
         var opus = format == "opus-v1";
-        if ((format.Length > 0 && !opus) || (opus && size is 0 or > BrowserOpus.MaxBytes))
+        if ((format.Length > 0 && !opus) || (opus && size is 0 or > RecordingOpus.MaxBytes))
         {
             return Results.BadRequest();
         }
@@ -144,13 +144,13 @@ internal static class OperatorMedia
         await request.Body.ReadExactlyAsync(bytes, ct);
         if (opus)
         {
-            var samples = BrowserOpus.Samples(bytes);
+            var samples = RecordingOpus.Samples(bytes);
             if (samples == 0)
             {
                 return Results.BadRequest();
             }
 
-            marker = BrowserOpus.Marker + samples;
+            marker = RecordingOpus.Marker + samples;
         }
 
         if (record.DurableBatches.TryGetValue(key, out var previous))
@@ -160,8 +160,14 @@ internal static class OperatorMedia
 
         if (size > 0)
         {
-            var extension = opus ? "opusbin" : "pcm";
-            await audio.Put($"{call}/{id}/{index}.{extension}", bytes, ct);
+            if (opus)
+            {
+                await RecordingOpus.Save(audio, $"{call}/{id}/{index}", bytes, ct);
+            }
+            else
+            {
+                await audio.Put($"{call}/{id}/{index}.pcm", bytes, ct);
+            }
         }
 
         await calls.Update(

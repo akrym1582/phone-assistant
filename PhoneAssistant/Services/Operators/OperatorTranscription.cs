@@ -84,7 +84,7 @@ internal sealed class OperatorTranscription(
             {
                 try
                 {
-                    await using var wav = await BrowserWave.Open(audio, record, segment, deadline.Token);
+                    await using var wav = await RecordingWave.Open(audio, record, segment, deadline.Token);
                     if (wav is null)
                     {
                         return;

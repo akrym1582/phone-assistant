@@ -219,10 +219,13 @@ public sealed class StorageIntegrationTests
         Assert.Equal(recovered.Transcripts, System.Text.Json.JsonSerializer.Deserialize<Transcript[]>(json, DataJson.Options));
         var interval = Assert.Single(recovered.Segments);
         Assert.True(interval.Available);
-        var wav = await audio.Get(interval.PlaybackKey(callId), ct);
-        Assert.NotNull(wav);
+        Assert.Null(await audio.Get(interval.PlaybackKey(callId), ct));
+        await using var playback = await RecordingWave.Open(audio, recovered, interval, ct);
+        Assert.NotNull(playback);
+        var wav = new byte[playback.Length];
+        await playback.ReadExactlyAsync(wav, ct);
         Assert.Equal("RIFF"u8.ToArray(), wav[..4]);
-        Assert.Equal(44 + (160 * 4), wav.Length);
+        Assert.Equal(44 + (320 * 4), wav.Length);
 
         await calls.Start("NTdomestic", "050-0000-0101", published, ct);
         await calls.Start("NTinternational", "815000000101", published, ct);

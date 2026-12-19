@@ -136,7 +136,8 @@ public sealed class RecordingWriter(
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try
             {
-                foreach (var track in events.Where(e => e.Frame is not null).GroupBy(e => e.Track))
+                await AiRecording.Save(audio, $"{call}/{segment}", batch, events, timeout.Token);
+                foreach (var track in events.Where(e => e.Frame is not null && e.Track == "playback").GroupBy(e => e.Track))
                 {
                     var chunk = new AudioChunk(segment, track.Key, batch, track.Select(e => e.Frame!).ToArray());
                     await audio.Put($"{call}/{segment}/{batch:D8}-{track.Key}.json", JsonSerializer.SerializeToUtf8Bytes(chunk, DataJson.Options), timeout.Token);

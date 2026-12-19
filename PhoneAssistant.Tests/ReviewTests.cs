@@ -333,7 +333,7 @@ public sealed class ReviewTests
         await calls.Update(id, c => c with { Record = true, RecordingReady = true, Segments = [segment] }, ct);
         if (opus)
         {
-            segment = segment with { PlaybackRevision = BrowserWave.Prefix + "test" };
+            segment = segment with { PlaybackRevision = RecordingWave.Prefix + "test" };
             var bytes = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "stereo-tones.opusbin"), ct);
             await files.Repository.Put($"{id}/web/0.opusbin", bytes, ct);
             await calls.Update(
@@ -341,7 +341,7 @@ public sealed class ReviewTests
                 c => c with
                 {
                     Segments = [segment],
-                    DurableBatches = new() { ["web-web-0"] = BrowserOpus.Marker + 3200, ["web-web-1"] = -1 },
+                    DurableBatches = new() { ["web-web-0"] = RecordingOpus.Marker + 3200, ["web-web-1"] = -1 },
                 },
                 ct);
         }
