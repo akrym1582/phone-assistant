@@ -243,11 +243,11 @@ export function OperatorPage() {
   }
 
   return (
-    <section className="panel message stack">
+    <section className="panel operator-panel stack">
       <p>この画面を開いたまま待機すると、担当部署への着信が届きます。</p>
       {profile && (
-        <p>
-          登録用 ID <code>{profile.id}</code>{" "}
+        <p className="flex flex-wrap items-center gap-3">
+          登録用 ID <code>{profile.id}</code>
           <Button
             type="button"
             variant="ghost"
@@ -297,7 +297,10 @@ export function OperatorPage() {
         </div>
       ) : (
         invites.map((invite) => (
-          <div key={invite.id} className="space-y-2">
+          <div
+            key={invite.id}
+            className="space-y-3 border-t border-slate-200 pt-5"
+          >
             <p>{invite.department}への着信</p>
             <p>{invite.purpose}</p>
             <Button
