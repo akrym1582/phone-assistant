@@ -580,21 +580,18 @@ tr:last-child td {
 }
 
 .operator-call-header,
-.operator-call-actions,
-.operator-caption-header {
+.operator-call-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
 }
 
-.operator-call-header,
-.operator-caption-header {
+.operator-call-header {
   justify-content: space-between;
 }
 
-.operator-call-header h2,
-.operator-caption-header h3 {
+.operator-call-header h2 {
   margin: 0;
 }
 
@@ -633,25 +630,6 @@ tr:last-child td {
   background: #eff6ff;
   border: 1px solid var(--border);
   border-radius: 0.4rem;
-}
-
-.operator-captions {
-  max-height: 17rem;
-  min-height: 6rem;
-  overflow: auto;
-  overflow-wrap: anywhere;
-  margin-top: 0.5rem;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 0.4rem;
-}
-
-.operator-captions p {
-  margin-block: 0.35rem;
-}
-
-.operator-partial {
-  color: var(--muted);
 }
 
 .sidebar nav {

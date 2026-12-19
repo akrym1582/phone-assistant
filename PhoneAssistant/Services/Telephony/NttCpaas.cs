@@ -23,6 +23,9 @@ public sealed partial class NttCpaas(PhoneOptions options, Telephony twilio, IHt
         !string.IsNullOrWhiteSpace(options.NttCpaasWebsocketEndpointConfigId) &&
         From.Length > 0;
 
+    /// <summary>Gets a value indicating whether WebRTC 受電を有効にします。</summary>
+    internal bool Browser => options.NttCpaasWebRtcEnabled;
+
     /// <summary>履歴のキーに使える識別子だけを許可します。</summary>
     /// <param name="id">NT を付けた元通話の識別子。</param>
     /// <returns>NTT の履歴に使える場合は true。</returns>

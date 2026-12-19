@@ -19,7 +19,9 @@ NTT CPaaS の部署転送では、AI の WebSocket が接続中でも部署を�
 | AI の再生確認 | Twilio の `mark` で再生を確認した区間と、割り込みの `clear` により再生未確認となった区間を区別します。                      |
 | 文字起こし    | Azure OpenAI Live の発信者・AI の文字起こしの差分を時刻付きで保存します。同じセッション・話者の近接する断片を画面表示用に結合します。 |
 
-音声中継と保存は別の処理で実行します。音声は時刻・連番を持つチャンクに分け、既定では1秒ごとに保存します。復元ファイルは録音区間ごとに生成し、8 kHz ステレオ WAV の左が発信者、右が AI または担当者です。WAV には送信済みの AI 音声が含まれます。Twilio での再生確認は管理画面の「保存範囲と再生確認」で照合できます。NTT CPaaS の録音で確認できるのは送信音声までです。一つのマーク内で発信者が聞いた長さまでは確定できません。 [録音の復元](../PhoneAssistant/Services/Recording/RecordingRecovery.cs) · [Twilio の再生確認仕様](https://www.twilio.com/docs/voice/media-streams/websocket-messages)
+[ブラウザー直接受電](webrtc.md)では、発信者を左、担当者を右に配置し、5 秒単位で送信して 16 kHz ステレオ WAV に復元します。両者の音声を取得できなければ欠落として記録します。
+
+AI 区間では音声中継と保存を別の処理で実行します。音声は時刻・連番を持つチャンクに分け、既定では1秒ごとに保存します。復元ファイルは録音区間ごとに生成し、8 kHz ステレオ WAV の左が発信者、右が AI です。旧版の担当者区間も 8 kHz のまま再生できます。WAV には送信済みの AI 音声が含まれます。Twilio での再生確認は管理画面の「保存範囲と再生確認」で照合できます。NTT CPaaS の録音で確認できるのは送信音声までです。一つのマーク内で発信者が聞いた長さまでは確定できません。 [録音の復元](../PhoneAssistant/Services/Recording/RecordingRecovery.cs) · [Twilio の再生確認仕様](https://www.twilio.com/docs/voice/media-streams/websocket-messages)
 
 ## 切断・再起動・期限切れ
 
@@ -88,7 +90,8 @@ Twilio と NTT CPaaS は同じ保存先を使います。[初期インフラ定�
 | Blob 名 | 内容 |
 | --- | --- |
 | `<通話ID>/<区間ID>/<連番>-caller.json` | 発信者の音声フレーム |
-| `<通話ID>/<区間ID>/<連番>-assistant.json` | AI またはブラウザー担当者から電話へ送った音声フレーム |
+| `<通話ID>/<区間ID>/<連番>-assistant.json` | AI または旧版の担当者から電話へ送った音声フレーム |
+| `<通話ID>/<転送試行ID>/<番号>.pcm` | WebRTC 受電のステレオ音声。番号は 0 からの整数でゼロ埋めなし |
 | `<通話ID>/<区間ID>/<連番>-playback.json` | Twilio の再生確認や取り消しの記録 |
 | `<通話ID>/<区間ID>/<連番>-transcripts.json` | 録音復元用の文字起こし断片 |
 | `<通話ID>/<区間ID>/playback-<版>.wav` | 復元済みの再生ファイル。版の指定がない区間は `playback.wav` |

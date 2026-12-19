@@ -22,8 +22,13 @@ export async function openAudio() {
   try {
     await context.resume();
     initial = await capture();
-    await context.audioWorklet.addModule(workletUrl);
-    const node = new AudioWorkletNode(context, "telephone-audio");
+    let controls:
+      | {
+          mute(value: boolean): void;
+          microphone(id: string): Promise<void>;
+          speaker?(id: string): Promise<void>;
+        }
+      | undefined;
     const gain = context.createGain();
     const input = context.createAnalyser();
     const output = context.createAnalyser();
@@ -31,8 +36,7 @@ export async function openAudio() {
     let stream = initial;
     let source = context.createMediaStreamSource(stream);
     source.connect(gain);
-    gain.connect(input).connect(node);
-    node.connect(output).connect(context.destination);
+    gain.connect(input);
     let closed = false;
     let onMicrophoneEnded: (() => void) | undefined;
     function watchMicrophone() {
@@ -44,7 +48,35 @@ export async function openAudio() {
     }
     watchMicrophone();
     return {
-      node,
+      bind(value?: typeof controls) {
+        controls = value;
+      },
+      listen(remote: MediaStream, play: boolean) {
+        const incoming = context.createMediaStreamSource(remote);
+        incoming.connect(output);
+        if (play) incoming.connect(context.destination);
+        return () => incoming.disconnect();
+      },
+      async record(onData: (chunk: ArrayBuffer | null) => void) {
+        await context.audioWorklet.addModule(workletUrl);
+        const node = new AudioWorkletNode(context, "stereo-recorder", {
+          numberOfInputs: 2,
+          channelCount: 1,
+          channelCountMode: "explicit",
+        });
+        output.connect(node, 0, 0);
+        input.connect(node, 0, 1);
+        node.connect(context.destination);
+        node.port.onmessage = ({ data }: MessageEvent<ArrayBuffer | null>) => {
+          if (data === null) {
+            input.disconnect(node);
+            output.disconnect(node);
+            node.disconnect();
+          }
+          onData(data);
+        };
+        return () => node.port.postMessage(null);
+      },
       input,
       output,
       microphone: "",
@@ -61,6 +93,7 @@ export async function openAudio() {
           .some((track) => track.readyState === "live");
       },
       setMuted(muted: boolean) {
+        controls?.mute(muted);
         gain.gain.value = muted ? 0 : 1;
       },
       async selectMicrophone(id: string) {
@@ -70,6 +103,7 @@ export async function openAudio() {
           return;
         }
         try {
+          await controls?.microphone(id);
           const next = context.createMediaStreamSource(replacement);
           next.connect(gain);
           source.disconnect();
@@ -85,6 +119,7 @@ export async function openAudio() {
       },
       selectSpeaker: context.setSinkId
         ? async function (this: { speaker: string }, id: string) {
+            await controls?.speaker?.(id);
             await context.setSinkId!(id);
             if (!closed) this.speaker = id;
           }
@@ -93,8 +128,7 @@ export async function openAudio() {
         closed = true;
         stop(stream);
         source.disconnect();
-        node.disconnect();
-        void context.close();
+        setTimeout(() => void context.close(), 500);
       },
     };
   } catch (error) {

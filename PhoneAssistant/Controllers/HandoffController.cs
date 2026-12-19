@@ -32,7 +32,7 @@ public sealed class HandoffController(Calls calls, SettingsService settings, IRe
 
         var published = await settings.Current(ct);
         var allowed = published.Settings.Departments.Where(d =>
-            d.WebReception == (attempt != null) && desk.Members(d).Contains(user, StringComparer.OrdinalIgnoreCase)).ToArray();
+            (attempt == null || d.WebReception) && desk.Members(d).Contains(user, StringComparer.OrdinalIgnoreCase)).ToArray();
         if (allowed.Length == 0)
         {
             return Array.Empty<HandoffBrief>();
@@ -51,7 +51,7 @@ public sealed class HandoffController(Calls calls, SettingsService settings, IRe
 
             if (attempt != null
                 ? call.Status != "web_connected" || current.Id != attempt || current.OperatorId != user || !await desk.AllowsHandoff(call, current, ct)
-                : call.Status != "human_connected" || current.OperatorId != null || current.Number != department.Number)
+                : call.Status != "human_connected" || current.OperatorId != null || SettingsService.NormalizeNumber(current.Number) != SettingsService.NormalizeNumber(department.Number))
             {
                 continue;
             }

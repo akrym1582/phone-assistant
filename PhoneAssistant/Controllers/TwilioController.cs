@@ -69,13 +69,7 @@ public sealed class TwilioController(Telephony telephony, SettingsService settin
             return Xml(new VoiceResponse());
         }
 
-        var notice = pinned.Settings.Record ? pinned.Settings.Notice : "AIが応答します。";
-        if (pinned.Settings.Record && pinned.Settings.Departments.Any(d => d.Enabled && d.WebReception))
-        {
-            notice += "担当者におつなぎした場合、その会話も録音します。";
-        }
-
-        return Xml(await recovery.Open(id, notice, null, ct));
+        return Xml(await recovery.Open(id, Reception.Notice(pinned.Settings, telephony.Browser), null, ct));
     }
 
     /// <summary>直前の Stream の後に Twilio が実行した署名付き通知だけを受け付けます。</summary>
@@ -143,9 +137,11 @@ public sealed class TwilioController(Telephony telephony, SettingsService settin
         TransferMetrics.Mark("webhook", "twilio");
         var updated = await tools.Complete(id, attempt, result, ct);
         TransferMetrics.Mark("result.saved", "twilio");
-        if (updated.Ended is null && updated.Status == "starting" && updated.Transfers.LastOrDefault()?.Answered == null && result is "busy" or "no-answer" or "failed" or "canceled")
+        if (updated.Ended is null && updated.Status == "starting" && (updated.Transfers.LastOrDefault()?.Result == "operator-disconnected" ||
+            (updated.Transfers.LastOrDefault()?.Answered == null && result is "busy" or "no-answer" or "failed" or "canceled")))
         {
-            return Xml(await recovery.Open(id, "転送先につながらなかったため、AI応答に戻ります。", attempt, ct));
+            var notice = updated.Transfers.Last().Result == "operator-disconnected" ? "担当者との通話が切れたため、AI応答に戻ります。" : "転送先につながらなかったため、AI応答に戻ります。";
+            return Xml(await recovery.Open(id, notice, attempt, ct));
         }
 
         var response = new VoiceResponse();
@@ -201,7 +197,8 @@ public sealed class TwilioController(Telephony telephony, SettingsService settin
                 old => old.Ended is null ? old with
                 {
                     Ended = DateTimeOffset.UtcNow,
-                    Status = old.Status is "transferring" or "human_connected" ? "transfer_ended" : "completed",
+                    Segments = MediaRecovery.CloseOpen(old.Segments, DateTimeOffset.UtcNow),
+                    Status = old.Status is "transferring" or "web_connected" or "human_connected" ? "transfer_ended" : "completed",
                 } : old,
                 ct);
             await recovery.Close(ended, ct);

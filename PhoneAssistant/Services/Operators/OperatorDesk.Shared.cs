@@ -9,7 +9,6 @@ public sealed partial class OperatorDesk
 {
     private readonly string instance = Guid.NewGuid().ToString("N");
     private readonly Dictionary<string, string?> generations = [];
-    private readonly Dictionary<string, Offer> browsers = [];
 
     // 待機世代は gate で保護し、配送履歴は照合ループだけが読み書きする。
     private readonly Dictionary<string, long> waitingEpochs = [];
@@ -27,37 +26,23 @@ public sealed partial class OperatorDesk
     /// <returns>通知と受電権の照合が完了するタスク。</returns>
     internal async Task Sync(CancellationToken ct)
     {
+        if (!Enabled)
+        {
+            return;
+        }
+
         bool hasListeners;
-        Offer[] endpoints;
         lock (gate)
         {
-            if (waiting.Count + offers.Count + relays.Count + browsers.Count + notified.Count == 0)
+            if (waiting.Count + offers.Count + relays.Count + notified.Count == 0)
             {
                 return;
             }
 
             hasListeners = waiting.Count > 0;
-            endpoints = [.. offers.Values.Concat(browsers.Values).Distinct()];
         }
 
         var seats = await records.List<OperatorLease>(LeaseKind, ct).Where(Active).ToArrayAsync(ct);
-        foreach (var endpoint in endpoints)
-        {
-            var active = Array.Find(seats, s => s.Attempt == endpoint.Id);
-            if (active == null || (active.Owner != instance && active.Client != instance))
-            {
-                // 保存中の招待を失効扱いにしないよう、確保前の試行は呼出期限で解放します。
-                if (endpoint.Generation != 0 || endpoint.Expires <= Now)
-                {
-                    EndSession(endpoint);
-                }
-
-                continue;
-            }
-
-            endpoint.Arm(active.Expires);
-        }
-
         foreach (var entry in notified.ToArray())
         {
             if (!seats.Any(s => s.Attempt == entry.Key && s.User == null))
@@ -79,97 +64,38 @@ public sealed partial class OperatorDesk
             {
                 await Serve(seat, ct);
             }
-
-            if (seat.Client == instance && seat.Owner != instance)
-            {
-                Offer? client;
-                lock (gate)
-                {
-                    client = browsers.GetValueOrDefault(seat.Attempt);
-                }
-
-                if (client != null && !client.Closed.IsCancellationRequested)
-                {
-                    await Pair(client, seat, false, ct);
-                    if (seat.Heartbeat <= Now.AddSeconds(-2))
-                    {
-                        await Change(seat, seat with { Heartbeat = Now }, ct, notify: false);
-                    }
-                }
-            }
         }
     }
 
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!options.DistributedReceptionEnabled)
+        while (!stoppingToken.IsCancellationRequested)
         {
-            return;
-        }
-
-        if (signals == null || relay == null || options.OperatorRelayUrls.Length == 0)
-        {
-            throw new InvalidOperationException("分散受電には専用の音声中継と制御通知が必要です。");
-        }
-
-        _ = RelayProtocol.Key(options.OperatorRelayKey);
-        signals.Wake += OnSignal;
-        try
-        {
-            while (!stoppingToken.IsCancellationRequested)
+            using var cycle = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            cycle.CancelAfter(TimeSpan.FromSeconds(3));
+            try
             {
-                using var cycle = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                cycle.CancelAfter(TimeSpan.FromSeconds(3));
-                try
+                var dirty = wake.Reader.TryRead(out _);
+                if (Enabled && (dirty || Now >= advertiseAt))
                 {
-                    var triggered = wake.Reader.TryRead(out var dirty);
-                    if ((triggered && dirty) || Now >= advertiseAt)
-                    {
-                        await Advertise(cycle.Token);
-                    }
-
-                    await Sync(cycle.Token);
-                }
-                catch (Exception error) when (!stoppingToken.IsCancellationRequested)
-                {
-                    log.LogWarning("Operator reconciliation deferred {Error}", error.GetType().Name);
+                    await Advertise(cycle.Token);
                 }
 
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                timeout.CancelAfter(TimeSpan.FromMilliseconds(500));
-                await ((Task)wake.Reader.WaitToReadAsync(timeout.Token).AsTask()).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                await Sync(cycle.Token);
             }
-        }
-        finally
-        {
-            signals.Wake -= OnSignal;
+            catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+            {
+                log.LogWarning("Operator reconciliation deferred {Error}", error.GetType().Name);
+            }
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(500));
+            await ((Task)wake.Reader.WaitToReadAsync(timeout.Token).AsTask()).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 
-    private static void EndSession(Offer offer)
-    {
-        offer.End.TrySetResult("operator-disconnected");
-        offer.Closed.Cancel();
-        offer.Bridge?.Cancel();
-    }
-
-    private void OnSignal(string id)
-    {
-        if (id == "desk")
-        {
-            wake.Writer.TryWrite(false);
-        }
-    }
-
-    private void Changed()
-    {
-        if (options.DistributedReceptionEnabled)
-        {
-            wake.Writer.TryWrite(true);
-            signals?.Publish("desk");
-        }
-    }
+    private void Changed() => wake.Writer.TryWrite(true);
 
     private async Task Advertise(CancellationToken ct)
     {
@@ -293,48 +219,14 @@ public sealed partial class OperatorDesk
             stale = generations.TryGetValue(seat.Call, out var media) && media != seat.Media;
         }
 
-        if (stale && offer != null)
+        if (stale || offer == null)
         {
-            EndSession(offer);
-        }
-
-        if (offer == null || offer.Closed.IsCancellationRequested)
-        {
+            offer?.Ready.TrySetCanceled();
             await Release(seat.Call, seat.Attempt, ct);
-            return;
         }
-
-        if (seat.Client == null)
+        else if (seat.Client != null && seat.Hash == null && Active(seat))
         {
-            offer.Bridge?.Cancel();
-            return;
-        }
-
-        if (seat.Client != instance)
-        {
-            await Pair(offer, seat, true, ct);
-        }
-
-        if (offer.PairedGeneration != seat.Generation || !offer.Ready.Task.IsCompletedSuccessfully || (seat.Client != instance && seat.Heartbeat < Now.AddSeconds(-5)))
-        {
-            return;
-        }
-
-        if (seat.Connected != seat.Generation || seat.Expires <= Now.AddSeconds(8))
-        {
-            var expires = Now.AddSeconds(12);
-            var slot = await records.Update<OperatorSlot>(
-                SlotKind,
-                Hash(seat.User!),
-                old => old?.Attempt == seat.Attempt ? old with { Expires = expires.AddSeconds(12) } : old ?? new(string.Empty, Now),
-                ct);
-            if (slot.Attempt != seat.Attempt || !(await Departments(seat.User!, ct)).Contains(seat.Department))
-            {
-                EndSession(offer);
-                return;
-            }
-
-            await Change(seat, seat with { Connected = seat.Generation, Expires = expires, Heartbeat = seat.Client == instance ? Now : seat.Heartbeat }, ct, notify: false);
+            offer.Ready.TrySetResult(seat.Client);
         }
     }
 }

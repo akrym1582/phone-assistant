@@ -1,130 +1,213 @@
 import axios from "axios";
 import type { AudioSession } from "./operator-audio";
+import { pending, recorder } from "./operator-recording";
 
 type Events = {
   connected(): void;
-  retrying(): void;
   finished(): void;
-  muted?(): boolean;
-  caption?(text: string): void;
+  notice(text: string): void;
+};
+type Access = {
+  token: string;
+  provider: "twilio" | "ntt";
+  call: string;
+  record: boolean;
+  user: string;
 };
 
-// 受電と手動介入で同じ単発チケットの規則を使用する。再接続時に古い音声は再送しない。
 export function connectOperator(
   attempt: string,
   ticket: string,
   session: AudioSession,
   events: Events,
 ) {
-  const url = new URL(
-    "/operator/audio/" + encodeURIComponent(attempt),
-    location.origin,
-  );
-  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const lifetime = new AbortController();
-  let wire: WebSocket | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const abort = new AbortController();
+  const config = {
+    signal: abort.signal,
+    timeout: 10000,
+    headers: { "X-Phone-Admin": "1" },
+  };
+  let dispose: (() => void) | undefined;
+  let release: (() => void) | undefined;
+  let stop: (() => void) | undefined;
+  let access: Access | undefined;
+  let active = false;
   let ending = false;
-  let retry = 0;
-
-  function pause() {
-    clearTimeout(timer);
-    session.node.port.onmessage = null;
-    session.node.port.postMessage(null);
-  }
+  const timer = setTimeout(finish, 45000);
   function close() {
-    if (lifetime.signal.aborted) return;
-    lifetime.abort();
-    pause();
-    const old = wire;
-    wire = undefined;
-    old?.close();
+    if (abort.signal.aborted) return;
+    abort.abort();
+    clearTimeout(timer);
+    stop?.();
+    release?.();
+    session.bind();
+    dispose?.();
   }
   function finish() {
-    if (lifetime.signal.aborted) return;
+    if (abort.signal.aborted) return;
     close();
     events.finished();
   }
-  function reconnect() {
-    const delay = [300, 1000, 4000][retry++];
-    if (delay == null || ending) return finish();
-    events.retrying();
-    timer = setTimeout(async () => {
-      try {
-        const response = await axios.post<{ ticket: string }>(
-          "/operator/reconnect/" + encodeURIComponent(attempt),
-          {},
-          {
-            headers: { "X-Phone-Admin": "1" },
-            signal: lifetime.signal,
-            timeout: 2500,
+  async function connected(remote: MediaStream | undefined, play: boolean) {
+    if (abort.signal.aborted || !access || active) return;
+    active = true;
+    clearTimeout(timer);
+    events.connected();
+    const save = recorder(access.user, access.call, attempt, events.notice);
+    const missing = () => {
+      events.notice(
+        "録音不可。通話は続けられます。履歴には欠落として記録します。",
+      );
+      save(null, true);
+    };
+    const track = remote?.getAudioTracks().find((t) => t.readyState === "live");
+    if (!remote || !track) {
+      if (access.record) missing();
+      return;
+    }
+    try {
+      release = session.listen(remote, play);
+    } catch {
+      if (access.record) missing();
+      if (play) {
+        const audio = new Audio();
+        audio.srcObject = remote;
+        release = () => {
+          audio.pause();
+          audio.srcObject = null;
+        };
+        await audio.play();
+      }
+      return;
+    }
+    if (!access.record) return;
+    let lost = false;
+    track.addEventListener("ended", () => {
+      if (!abort.signal.aborted) {
+        lost = true;
+        events.notice("受信音声が途切れました。録音に欠落があります。");
+      }
+    });
+    try {
+      if (!session.microphoneAvailable) return missing();
+      stop = await session.record((chunk) => {
+        if (!session.microphoneAvailable && !abort.signal.aborted) lost = true;
+        save(chunk, lost && !chunk);
+      });
+      if (abort.signal.aborted) stop();
+    } catch {
+      missing();
+    }
+  }
+  async function start() {
+    const { data } = await axios.post<Access>(
+      "/operator/token/" + attempt,
+      { ticket },
+      config,
+    );
+    access = data;
+    void pending(data.user);
+    const ready = () =>
+      axios
+        .post("/operator/ready/" + attempt, { ticket }, config)
+        .catch(finish);
+    if (data.provider === "twilio") {
+      const { Device } = await import("@twilio/voice-sdk");
+      if (abort.signal.aborted) return;
+      const device = new Device(data.token);
+      dispose = () => device.destroy();
+      device.on("error", finish);
+      device.once("registered", ready);
+      device.once("incoming", (call: import("@twilio/voice-sdk").Call) => {
+        session.bind({
+          mute: (value) => call.mute(value),
+          microphone: async (id) => {
+            await device.audio?.setInputDevice(id || "default");
           },
+          speaker: async (id) => {
+            await device.audio?.speakerDevices.set(id || "default");
+          },
+        });
+        call.on(
+          "accept",
+          () => void connected(call.getRemoteStream(), false).catch(finish),
         );
-        if (lifetime.signal.aborted) return;
-        if (!response.data.ticket) return finish();
-        open(response.data.ticket);
-      } catch (error) {
-        if (lifetime.signal.aborted) return;
-        if (
-          axios.isAxiosError(error) &&
-          (!error.response || error.response.status === 409)
-        )
-          reconnect();
-        else finish();
-      }
-    }, delay);
-  }
-  function open(token: string) {
-    const socket = new WebSocket(url);
-    wire = socket;
-    socket.binaryType = "arraybuffer";
-    let connected = false;
-    timer = setTimeout(finish, retry === 0 ? 20000 : 8000);
-    socket.onopen = () => {
-      if (socket === wire) socket.send(token);
-    };
-    socket.onmessage = (event: MessageEvent<ArrayBuffer | string>) => {
-      if (socket !== wire) return;
-      if (typeof event.data === "string") {
-        events.caption?.(event.data);
-      } else if (
-        event.data instanceof ArrayBuffer &&
-        event.data.byteLength === 320
+        call.on("disconnect", finish);
+        call.on("cancel", finish);
+        call.on("error", finish);
+        call.accept();
+      });
+      if (session.microphone)
+        await device.audio?.setInputDevice(session.microphone);
+      if (session.speaker)
+        await device.audio?.speakerDevices.set(session.speaker);
+      await device.register();
+    } else {
+      const { createInfobipRtc, InfobipRTCEvent, CallsApiEvent } =
+        await import("infobip-rtc");
+      if (abort.signal.aborted) return;
+      const rtc = createInfobipRtc(data.token, {});
+      dispose = () => rtc.disconnect();
+      let assigned = false;
+      function receive(
+        call:
+          | import("infobip-rtc").IncomingApplicationCall
+          | import("infobip-rtc").IncomingWebrtcCall,
       ) {
-        if (!connected) {
-          connected = true;
-          clearTimeout(timer);
-          retry = 0;
-          events.connected();
+        if (assigned || abort.signal.aborted) {
+          call.decline();
+          return;
         }
-        session.node.port.postMessage(event.data, [event.data]);
+        assigned = true;
+        dispose = () => {
+          try {
+            call.hangup();
+          } finally {
+            rtc.disconnect();
+          }
+        };
+        session.bind({
+          mute: (value) => void call.mute(value).catch(finish),
+          microphone: (id) => call.setAudioInputDevice(id || "default"),
+        });
+        call.on(CallsApiEvent.ESTABLISHED, ({ stream }) => {
+          if (session.microphone)
+            void call.setAudioInputDevice(session.microphone).catch(finish);
+          void connected(stream, true).catch(finish);
+        });
+        call.on(CallsApiEvent.HANGUP, finish);
+        call.on(CallsApiEvent.ERROR, finish);
+        call.accept();
       }
-    };
-    session.node.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
-      if (
-        socket === wire &&
-        socket.readyState === WebSocket.OPEN &&
-        socket.bufferedAmount < 1600
-      )
-        socket.send(events.muted?.() ? new ArrayBuffer(320) : data);
-    };
-    socket.onclose = (event) => {
-      if (socket !== wire) return;
-      wire = undefined;
-      pause();
-      if (!ending && [1006, 1011, 1012, 1013].includes(event?.code))
-        reconnect();
-      else finish();
-    };
+      rtc.on(InfobipRTCEvent.CONNECTED, () => void ready());
+      rtc.on(InfobipRTCEvent.DISCONNECTED, finish);
+      rtc.on(InfobipRTCEvent.INCOMING_APPLICATION_CALL, (e) =>
+        receive(e.incomingCall),
+      );
+      rtc.on(InfobipRTCEvent.INCOMING_WEBRTC_CALL, (e) =>
+        receive(e.incomingCall),
+      );
+      rtc.connect();
+    }
   }
-
-  open(ticket);
+  void start().catch(finish);
   return {
     close,
-    end() {
+    async end() {
+      if (!access || ending) return;
       ending = true;
-      if (wire?.readyState === WebSocket.OPEN) wire.send("end");
-      else finish();
+      try {
+        await axios.post(
+          "/operator/hangup/" + access.call + "/" + attempt,
+          {},
+          config,
+        );
+        finish();
+      } catch {
+        ending = false;
+        if (!abort.signal.aborted)
+          events.notice("終話を確認できません。もう一度操作してください。");
+      }
     },
   };
 }

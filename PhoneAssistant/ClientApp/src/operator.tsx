@@ -1,4 +1,5 @@
 import { Handoffs } from "./handoffs";
+import { pending } from "./operator-recording";
 import { connectOperator } from "./operator-wire";
 import { LiveInsights } from "./insights";
 import { CallerInfo } from "./cases";
@@ -23,11 +24,7 @@ import { useEffect, useRef, useState } from "react";
 import type { HubConnection } from "@microsoft/signalr";
 import { openAudio } from "./operator-audio";
 import type { AudioSession } from "./operator-audio";
-import {
-  emptyCaptions,
-  OperatorMonitor,
-  updateCaptions,
-} from "./operator-monitor";
+import { OperatorMonitor } from "./operator-monitor";
 import { Button } from "./components/ui/button";
 
 type Invitation = {
@@ -37,7 +34,7 @@ type Invitation = {
   expires: string;
 };
 
-type Profile = { id: string; departments: string[] };
+type Profile = { enabled: boolean; id: string; departments: string[] };
 
 export function OperatorPage() {
   const { data: center } = useCenter();
@@ -47,7 +44,6 @@ export function OperatorPage() {
   const [working, setWorking] = useState(false);
   const [active, setActive] = useState<AudioSession | null>(null);
   const [muted, setMuted] = useState(false);
-  const [captions, setCaptions] = useState(emptyCaptions);
   const mutedRef = useRef(false);
   const [invites, setInvites] = useState<Invitation[]>([]);
   const [message, setMessage] = useState("");
@@ -70,7 +66,10 @@ export function OperatorPage() {
     async function readProfile() {
       try {
         const data = await connection.invoke<Profile>("Profile");
-        if (mounted) setProfile(data);
+        if (mounted) {
+          setProfile(data);
+          void pending(data.id);
+        }
       } catch {
         if (mounted) setMessage("受電画面に接続できませんでした。");
       }
@@ -205,33 +204,18 @@ export function OperatorPage() {
       }
       if (hubRef.current !== connection || audioRef.current !== session) return;
 
-      setCaptions(emptyCaptions);
+      setMessage("担当者の WebRTC 接続を準備しています。");
       socketRef.current = connectOperator(invite.id, ticket, session, {
         connected() {
           setMessage("");
           setAttempt(invite.id);
           setActive(session);
         },
-        muted: () => mutedRef.current,
-        caption(text) {
-          try {
-            const payload: unknown = JSON.parse(text);
-            setCaptions((previous) => updateCaptions(previous, payload));
-          } catch {
-            // 読めない字幕は音声再生に影響させない。
-          }
-        },
-        retrying() {
-          setMessage("音声接続を復旧しています。");
-          setCaptions(emptyCaptions);
-          setActive(null);
-          setAttempt("");
-        },
+        notice: setMessage,
         finished() {
           socketRef.current = null;
           setAttempt("");
           setActive(null);
-          setCaptions(emptyCaptions);
           session.setMuted(false);
           mutedRef.current = false;
           setMuted(false);
@@ -285,10 +269,12 @@ export function OperatorPage() {
         <input
           type="checkbox"
           checked={waiting}
-          disabled={working || !profile}
+          disabled={working || !profile?.enabled}
           onChange={(event) => void changeWaiting(event.target.checked)}
         />
-        受電待機中
+        {profile && !profile.enabled
+          ? "WebRTC が無効または未設定のため受電できません"
+          : "受電待機中"}
       </label>
       {message && <p role="status">{message}</p>}
       {!active && profile && <Handoffs />}
@@ -307,7 +293,7 @@ export function OperatorPage() {
           </div>
           <Handoffs key={attempt} attempt={attempt} />
           {center?.features.includes("assist") && <Support attempt={attempt} />}
-          <OperatorMonitor session={active} captions={captions} />
+          <OperatorMonitor session={active} />
         </div>
       ) : (
         invites.map((invite) => (

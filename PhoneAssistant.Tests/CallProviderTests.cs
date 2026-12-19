@@ -19,12 +19,19 @@ public sealed partial class CallTests
         var twilio = Assert.IsAssignableFrom<ITransferProvider>(providers.For(Id));
         var ntt = Assert.IsAssignableFrom<ITransferProvider>(providers.For("NTabc"));
         var target = DepartmentSettings().Departments[0];
-        Assert.True(ntt.CanDial(target));
-        Assert.True(ntt.CanDial(target with { WebReception = true }));
-        Assert.False(ntt.CanDial(target with { WebReception = true, Enabled = false }));
-        Assert.True(twilio.CanDial(target with { WebReception = true }));
-        Assert.False(twilio.CanDial(target with { Enabled = false }));
-        Assert.False(ntt.CanDial(target with { Enabled = false }));
+        Assert.NotNull(ntt.Resolve(target));
+        var web = target with { WebReception = true };
+        foreach (var route in new[] { ntt, twilio })
+        {
+            Assert.False(route.Resolve(web)!.WebReception);
+            Assert.Null(route.Resolve(web with { Number = string.Empty }));
+            Assert.Null(route.Resolve(web with { Enabled = false }));
+            Assert.Null(route.Resolve(target with { Enabled = false }));
+        }
+
+        options.NttCpaasWebRtcEnabled = options.TwilioWebRtcEnabled = true;
+        Assert.True(ntt.Resolve(web)!.WebReception);
+        Assert.True(twilio.Resolve(web)!.WebReception);
         Assert.Null(providers.For("console-test"));
         Assert.Null(new CallProviders(phone, new FakeUpdates()).For("NTabc"));
         var prompts = new Prompts(string.Empty, string.Empty, string.Empty, string.Empty);

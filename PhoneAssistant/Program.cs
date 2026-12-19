@@ -25,10 +25,6 @@ catch (Exception error)
 var builder = WebApplication.CreateBuilder(args);
 var options = builder.Configuration.GetSection("Phone").Get<PhoneOptions>() ?? new();
 TransferMetrics.IncludeIds = options.TransferTraceIds;
-if (scenario is null && options.DistributedReceptionEnabled && string.IsNullOrWhiteSpace(options.CosmosEndpoint))
-{
-    throw new InvalidOperationException("分散受電には共有する Cosmos DB が必要です。");
-}
 
 var entraConfigured = options.EntraTenantId.Length > 0 && options.EntraClientId.Length > 0 && options.EntraClientSecret.Length > 0;
 if (!string.IsNullOrWhiteSpace(options.AzureOpenAIEndpoint))
@@ -82,18 +78,14 @@ builder.Services.AddSingleton<ITwilioUpdates>(sp => sp.GetRequiredService<Teleph
 builder.Services.AddSingleton<Calls>();
 builder.Services.AddSingleton<CaseService>();
 builder.Services.AddSignalR();
-builder.Services.AddSingleton<OperatorRelay>();
-builder.Services.AddSingleton<OperatorSignals>();
 builder.Services.AddSingleton<KnowledgeProposals>();
 builder.Services.AddSingleton<OperatorDesk>();
-builder.Services.AddSingleton<OperatorLiveCaptions>();
 builder.Services.AddSingleton<RecordingWriter>();
 builder.Services.AddSingleton<RecordingRecovery>();
 if (scenario is null)
 {
     builder.Services.AddHostedService(sp => sp.GetRequiredService<RecordingRecovery>());
     builder.Services.AddHostedService<OperatorTranscription>();
-    builder.Services.AddHostedService(sp => sp.GetRequiredService<OperatorSignals>());
     builder.Services.AddHostedService(sp => sp.GetRequiredService<OperatorDesk>());
     builder.Services.AddHostedService(sp => sp.GetRequiredService<KnowledgeProposals>());
     builder.Services.AddHostedService<NttTransferWorker>();

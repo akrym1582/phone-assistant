@@ -1,17 +1,30 @@
-using System.Net.WebSockets;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using PhoneAssistant.Models;
+using PhoneAssistant.Repositories;
+using Twilio.Jwt.AccessToken;
 
 namespace PhoneAssistant.Services;
 
-/// <summary>担当者との音声接続を認証し、WebSocket で 20 ミリ秒のフレームを受け渡します。</summary>
+/// <summary>担当者の認証、SDK 登録、終話と録音を扱います。</summary>
 internal static class OperatorMedia
 {
-    /// <summary>待機通知と音声の経路を、既存のサインインで利用できるようにします。</summary>
-    /// <param name="app">既存の管理画面と同じオリジンで経路を公開するアプリ。</param>
+    /// <summary>受電 API を公開します。</summary>
+    /// <param name="app">管理アプリ。</param>
     internal static void Map(WebApplication app)
     {
         app.MapHub<OperatorHub>("/operator/hub");
-        app.MapPost("/operator/reconnect/{id}", Reconnect).RequireAuthorization("View").ExcludeFromDescription();
-        app.MapGet("/operator/audio/{id}", Connect).RequireAuthorization("View").ExcludeFromDescription();
+        var api = app.MapGroup("/operator").RequireAuthorization("View").ExcludeFromDescription();
+        api.MapPost("/token/{id}", TokenFor);
+        api.MapPost("/ready/{id}", Ready);
+        api.MapPost("/hangup/{call}/{id}", Hangup);
+        api.MapPost("/record/{call}/{id}/{index:int}", Upload);
+        api.MapGet("/config", (Telephony phone, NttCpaas ntt, OperatorDesk desk, PhoneOptions options) => new
+        {
+            enabled = desk.Enabled,
+            browser = phone.Configured ? phone.Browser : ntt.Browser,
+            external = phone.Configured || (ntt.Enabled && options.NttCpaasTransferEnabled),
+        });
     }
 
     /// <summary>別サイトがサインイン中のブラウザーを使って受話することを防ぎます。</summary>
@@ -21,136 +34,105 @@ internal static class OperatorMedia
         Uri.TryCreate(request.Headers.Origin, UriKind.Absolute, out var origin) &&
         origin.Authority.Equals(request.Host.Value, StringComparison.OrdinalIgnoreCase);
 
-    private static async Task<IResult> Reconnect(string id, HttpContext context, OperatorDesk desk)
+    private static string? User(HttpContext context) =>
+        context.Request.Headers["X-Phone-Admin"] == "1" ? OperatorDesk.Identity(context.User) : null;
+
+    private static async Task<IResult> TokenFor(string id, Claim claim, HttpContext context, OperatorDesk desk, Calls calls, PhoneOptions options, NttCpaas ntt, IHttpClientFactory clients, CancellationToken ct)
     {
         context.Response.Headers.CacheControl = "no-store";
-        if (context.Request.Headers["X-Phone-Admin"] != "1" || OperatorDesk.Identity(context.User) is not { } user)
+        if (User(context) is not { } user || claim.Ticket is not { Length: 64 } ticket ||
+            await desk.Authorized(id, ticket, user, ct) is not { } seat || !options.WebEnabled(seat.Call) ||
+            await calls.Get(seat.Call, ct) is not { Ended: null } record)
         {
             return Results.Forbid();
         }
 
-        var ticket = await desk.Reconnect(id, user, context.RequestAborted);
-        return ticket == null ? Results.Conflict() : Results.Ok(new { ticket });
+        var identity = OperatorDesk.Address(ticket);
+        var isNtt = NttCpaas.IsHistoryId(seat.Call);
+        string token;
+        if (isNtt && ntt.Enabled)
+        {
+            using var client = clients.CreateClient("NttCpaas");
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("App", options.NttCpaasApiKey);
+            using var response = await client.PostAsJsonAsync(new Uri(new Uri(options.NttCpaasBaseUrl), "/webrtc/1/token"), new { identity, timeToLive = 300 }, ct);
+            response.EnsureSuccessStatusCode();
+            token = (await response.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("token").GetString()!;
+        }
+        else if (!isNtt && options.TwilioWebReady)
+        {
+            token = new Token(options.TwilioAccountSid, options.TwilioApiKeySid, options.TwilioApiKeySecret, identity, expiration: DateTime.UtcNow.AddMinutes(5), grants: [new VoiceGrant { IncomingAllow = true }]).ToJwt();
+        }
+        else
+        {
+            return Results.Conflict();
+        }
+
+        return Results.Ok(new { token, provider = isNtt ? "ntt" : "twilio", call = seat.Call, record = record.Record, user });
     }
 
-    private static async Task Connect(string id, HttpContext context, OperatorDesk desk)
+    private static async Task<IResult> Ready(string id, Claim claim, HttpContext context, OperatorDesk desk, CancellationToken ct) =>
+        User(context) is { } user && claim.Ticket is { Length: 64 } ticket && await desk.Connect(id, ticket, user, ct)
+            ? Results.Ok() : Results.Conflict();
+
+    private static async Task<IResult> Hangup(string call, string id, HttpContext context, Calls calls, CancellationToken ct)
     {
-        var ct = context.RequestAborted;
-        var user = OperatorDesk.Identity(context.User);
-        if (user is null || !context.WebSockets.IsWebSocketRequest || !ValidOrigin(context.Request))
+        if (User(context) is not { } user || !CallProviders.IsCallId(call) || await calls.Get(call, ct) == null)
         {
-            context.Response.StatusCode = StatusCodes.Status403Forbidden;
-            return;
+            return Results.Forbid();
         }
 
-        using var socket = await context.WebSockets.AcceptWebSocketAsync();
-        using var auth = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        auth.CancelAfter(TimeSpan.FromSeconds(5));
-        var buffer = new byte[321];
-        OperatorDesk.Offer? offer = null;
-        try
-        {
-            var request = await socket.ReceiveAsync(buffer.AsMemory(), auth.Token);
-            if (request is not { MessageType: WebSocketMessageType.Text, EndOfMessage: true, Count: 64 } ||
-                (offer = await desk.Connect(id, System.Text.Encoding.ASCII.GetString(buffer, 0, 64), user, auth.Token)) is null)
-            {
-                await socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "invalid ticket", auth.Token);
-                return;
-            }
-
-            TransferMetrics.Mark("web.auth", "browser", "web");
-            var first = true;
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, offer.Closed.Token);
-            var send = Send(socket, offer, linked.Token);
-            offer.Ready.TrySetResult();
-            try
-            {
-                while (!send.IsCompleted)
-                {
-                    var result = await socket.ReceiveAsync(buffer.AsMemory(), linked.Token);
-                    if (result.MessageType == WebSocketMessageType.Close)
-                    {
-                        break;
-                    }
-
-                    if (result is { MessageType: WebSocketMessageType.Text, EndOfMessage: true, Count: 3 } &&
-                        buffer.AsSpan(0, 3).SequenceEqual("end"u8))
-                    {
-                        offer.End.TrySetResult("completed");
-                        break;
-                    }
-
-                    if (result is not { MessageType: WebSocketMessageType.Binary, EndOfMessage: true, Count: 320 })
-                    {
-                        break;
-                    }
-
-                    var frame = new byte[160];
-                    for (var i = 0; i < frame.Length; i++)
-                    {
-                        AudioCodec.Encode(frame.AsSpan(i, 1), Codec.Pcmu, AudioCodec.Decode(buffer.AsSpan(i * 2, 2), Codec.Pcm16));
-                    }
-
-                    if (first)
-                    {
-                        TransferMetrics.Mark("web.operator.audio", "browser", "web");
-                        first = false;
-                    }
-
-                    offer.Microphone.Writer.TryWrite(frame);
-                }
-            }
-            finally
-            {
-                await linked.CancelAsync();
-                await send;
-            }
-        }
-        catch (Exception e) when (e is OperationCanceledException or WebSocketException)
-        {
-            // ブラウザー終了と通信障害は転送側に同じ切断結果として渡します。
-        }
-        finally
-        {
-            if (offer != null)
-            {
-                await desk.BrowserClosed(offer);
-            }
-        }
+        var saved = await calls.Update(
+            call,
+            old => old.Ended == null &&
+                old.Transfers.LastOrDefault() is { Ended: null, WebIdentity: not null } item && item.Id == id && item.OperatorId == user
+                ? old with { Transfers = [.. old.Transfers[..^1], item with { HangupRequested = true }] } : old,
+            ct);
+        return saved.Transfers.LastOrDefault() is { HangupRequested: true } last && last.Id == id && last.OperatorId == user
+            ? Results.Ok() : Results.Conflict();
     }
 
-    private static async Task Send(WebSocket socket, OperatorDesk.Offer offer, CancellationToken ct)
+    private static async Task<IResult> Upload(string call, string id, int index, HttpContext context, Calls calls, IAudioStore audio, CancellationToken ct)
     {
-        var first = true;
-        await foreach (var source in offer.Caller.Reader.ReadAllAsync(ct))
+        var request = context.Request;
+        if (!CallProviders.IsCallId(call) || !Guid.TryParseExact(id, "N", out _) || User(context) is not { } user ||
+            await calls.Get(call, ct) is not { Record: true } record || record.Started.AddDays(record.RetentionDays) <= DateTimeOffset.UtcNow ||
+            record.Ended < DateTimeOffset.UtcNow.AddMinutes(-10) ||
+            record.Transfers.SingleOrDefault(t => t.Id == id && t.OperatorId == user && t.WebIdentity != null) is not { } item)
         {
-            var pcm = new byte[320];
-            for (var i = 0; i < source.Length; i++)
-            {
-                AudioCodec.Encode(pcm.AsSpan(i * 2, 2), Codec.Pcm16, AudioCodec.Decode(source.AsSpan(i, 1), Codec.Pcmu));
-            }
-
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            deadline.CancelAfter(TimeSpan.FromMilliseconds(300));
-            try
-            {
-                await socket.SendAsync(pcm.AsMemory(), WebSocketMessageType.Binary, true, deadline.Token);
-                if (first)
-                {
-                    TransferMetrics.Mark("web.caller.audio", "browser", "web");
-                    first = false;
-                }
-
-                if (offer.Captions.Reader.TryRead(out var caption))
-                {
-                    await socket.SendAsync(caption.AsMemory(), WebSocketMessageType.Text, true, deadline.Token);
-                }
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                socket.Abort();
-                return;
-            }
+            return Results.Forbid();
         }
+
+        if (index < 0 || index > 1440 || index > 2 + (((item.Ended ?? record.Ended ?? DateTimeOffset.UtcNow) - item.Started).TotalSeconds / 5) ||
+            request.ContentLength is not long size || size is < 0 or > 320000 || size % 4 != 0)
+        {
+            return Results.BadRequest();
+        }
+
+        var key = $"web-{id}-{index}";
+        var marker = size == 0 ? request.Query["missing"] == "1" ? -2 : -1 : (int)size;
+        if (record.DurableBatches.TryGetValue(key, out var previous))
+        {
+            return previous == marker ? Results.Ok() : Results.Conflict();
+        }
+
+        if (size > 0)
+        {
+            var bytes = new byte[size];
+            await request.Body.ReadExactlyAsync(bytes, ct);
+            await audio.Put($"{call}/{id}/{index}.pcm", bytes, ct);
+        }
+
+        await calls.Update(
+            call,
+            old => old.DurableBatches.ContainsKey(key) ? old : old with
+            {
+                DurableBatches = new(old.DurableBatches) { [key] = marker },
+                RecordingReady = false,
+                Segments = [.. old.Segments.Select(s => s.Id == id ? s with { TranscriptionStatus = null } : s)],
+            },
+            ct);
+        return Results.Ok();
     }
+
+    private sealed record Claim(string Ticket);
 }

@@ -728,21 +728,18 @@ public sealed partial class CallTests
     /// 同じ着信に二人が応答した場合に一人だけが音声を受け、切断後に AI と録音を続けられることを検証します。
     /// </summary>
     /// <param name="record">その着信で録音するかどうか。</param>
-    /// <param name="liveCaptions">認証に失敗する模擬 Speech リソースを設定するかどうか。</param>
-    /// <param name="captionStatus">音声と併せて担当者に通知する字幕の状態。</param>
     /// <param name="ntt">NTT の電話発信を無効にしてブラウザーだけで転送する場合は真。</param>
     /// <returns>模擬電話とブラウザーを同じ着信に接続して検証するタスク。</returns>
     [Theory]
-    [InlineData(true, false, "unconfigured", false)]
-    [InlineData(true, false, "unconfigured", true)]
-    [InlineData(true, true, "error", false)]
-    [InlineData(false, true, "unrecorded", false)]
-    public async Task BrowserTransferAcceptsOneOperatorAndReturnsToAiOnDisconnect(bool record, bool liveCaptions, string captionStatus, bool ntt)
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task BrowserTransferAcceptsOneOperatorAndReturnsToAiOnDisconnect(bool record, bool ntt)
     {
         const string tenant = "00000000-0000-0000-0000-000000000001";
         const string first = "00000000-0000-0000-0000-000000000002";
         const string second = "00000000-0000-0000-0000-000000000003";
-        using var app = new PhoneFactory { ConfigureLiveCaptions = liveCaptions };
+        using var app = new PhoneFactory();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var ct = timeout.Token;
         var settings = app.Services.GetRequiredService<SettingsService>();
@@ -781,96 +778,62 @@ public sealed partial class CallTests
         var ticket = (answerA.ValueKind == JsonValueKind.String ? answerA : answerB).GetString();
         Assert.NotNull(ticket);
 
-        using var browser = await OpenBrowser(winner, "/operator/audio/" + invite);
-        await SendText(browser, ticket, ct);
-        var frame = new byte[320];
-        var audio = await browser.ReceiveAsync(frame.AsMemory(), ct);
-        Assert.Equal(WebSocketMessageType.Binary, audio.MessageType);
-        Assert.Equal(320, audio.Count);
-        ValueWebSocketReceiveResult captions;
-        do
+        using var client = app.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Viewer");
+        client.DefaultRequestHeaders.Add("X-Phone-Admin", "1");
+        client.DefaultRequestHeaders.Add("X-Test-User", winner);
+        var response = await client.PostAsJsonAsync("/operator/token/" + invite, new { ticket }, ct);
+        response.EnsureSuccessStatusCode();
+        var access = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
+        Assert.Equal(record, access.GetProperty("record").GetBoolean());
+        Assert.Equal(ntt ? "ntt" : "twilio", access.Text("provider"));
+        Assert.NotEmpty(access.Text("token"));
+        (await client.PostAsJsonAsync("/operator/ready/" + invite, new { ticket }, ct)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync("/operator/ready/" + invite, new { ticket }, ct)).StatusCode);
+        while ((await calls.Get(call, ct))!.Transfers.Last().WebIdentity == null)
         {
-            captions = await browser.ReceiveAsync(frame.AsMemory(), ct);
-            Assert.NotEqual(WebSocketMessageType.Close, captions.MessageType);
-        }
-        while (captions.MessageType != WebSocketMessageType.Text);
-        using (var message = JsonDocument.Parse(frame.AsMemory(0, captions.Count)))
-        {
-            Assert.Equal("captionStatus", message.RootElement.Text("type"));
-            Assert.Equal(captionStatus, message.RootElement.Text("status"));
+            await Task.Delay(20, ct);
         }
 
-        Assert.Equal(record && liveCaptions, app.SpeechCredential.Requested);
-
-        using (var replay = await OpenBrowser(winner, "/operator/audio/" + invite))
+        var identity = OperatorDesk.Address(ticket);
+        Assert.Equal(identity, (await calls.Get(call, ct))!.Transfers.Last().WebIdentity);
+        if (!ntt)
         {
-            await SendText(replay, ticket, ct);
-            var denied = await replay.ReceiveAsync(new ArraySegment<byte>(frame), ct);
-            Assert.Equal(WebSocketCloseStatus.PolicyViolation, denied.CloseStatus);
-        }
-
-        Array.Fill(frame, (byte)0x24);
-        await browser.SendAsync(frame.AsMemory(), WebSocketMessageType.Binary, true, ct);
-        if (media != null)
-        {
-            // 呼び出し音の後に担当者の一定音が L16 で届くまで読みます。
-            do
+            while (string.IsNullOrEmpty(app.Updates.Twiml))
             {
-                Assert.Equal(320, (await media.ReceiveAsync(frame.AsMemory(), ct)).Count);
-            }
-            while (frame[0] == 0 || !frame.AsSpan(2).SequenceEqual(frame.AsSpan(0, 318)));
-        }
-        else
-        {
-            string? output = null;
-            while (output?.Length != 216)
-            {
-                var message = (await twilio!.Receive(ct))!.Value;
-                if (message.Text("event") == "media")
-                {
-                    output = message.GetProperty("media").Text("payload");
-                }
+                await Task.Delay(20, ct);
             }
 
-            Assert.Equal(160, Convert.FromBase64String(output).Length);
-        }
+            Assert.Contains("<Client", app.Updates.Twiml);
+            Assert.Contains(identity, app.Updates.Twiml);
+            Assert.DoesNotContain("<Number", app.Updates.Twiml);
+            var tools = app.Services.GetRequiredService<CallTools>();
+            await tools.Answered(call, invite, ct);
+            var path = $"/operator/record/{call}/{invite}/";
+            using var bytes = new ByteArrayContent([1, 2, 3, 4]);
+            var sent = await client.PostAsync(path + "0", bytes, ct);
+            Assert.Equal(record ? HttpStatusCode.OK : HttpStatusCode.Forbidden, sent.StatusCode);
+            if (record)
+            {
+                using var final = new ByteArrayContent([]);
+                (await client.PostAsync(path + "1", final, ct)).EnsureSuccessStatusCode();
+                (await client.PostAsync($"/operator/hangup/{call}/{invite}", null, ct)).EnsureSuccessStatusCode();
+            }
 
-        await browser.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "disconnect", ct);
-        Assert.Contains("operator-disconnected", (await liveConnection.Receive("session.instructions.append", ct)).Text("instructions"));
-        var saved = (await calls.Get(call, ct))!;
-        Assert.Equal("answering", saved.Status);
-        var transfer = Assert.Single(saved.Transfers);
-        Assert.Equal($"{tenant}/{winner}", transfer.OperatorId);
-        Assert.Equal("operator-disconnected", transfer.Result);
-        var segment = Assert.Single(saved.Segments, segment => segment.OperatorAudio && segment.Ended is not null);
-        Assert.Null(transfer.Ntt);
-        if (media != null)
-        {
-            await EndNttMedia(media, liveConnection, ct);
-            return;
+            var updated = await tools.Complete(call, invite, "completed", ct);
+            Assert.Equal(record ? "transferred" : "starting", updated.Status);
+            if (record)
+            {
+                await app.Services.GetRequiredService<RecordingRecovery>().Recover(call, ct);
+                var segment = (await calls.Get(call, ct))!.Segments.Single(s => s.Id == invite);
+                Assert.Equal("missing", segment.TranscriptionStatus);
+                Assert.True(segment.Available);
+                var wav = await app.Services.GetRequiredService<IAudioStore>().Get(segment.PlaybackKey(call), ct);
+                Assert.NotNull(wav);
+                Assert.Equal(16000, BitConverter.ToInt32(wav, 24));
+                Assert.Equal(new byte[] { 1, 2, 3, 4 }, wav[44..]);
+            }
         }
-
-        await twilio!.Send(new { @event = "stop" }, ct);
-        _ = await liveConnection.Receive("session.close", ct);
-        await liveConnection.Send(new { type = "session.closed" }, ct);
-        while (await twilio.Receive(ct) is not null)
-        {
-            // 人の音声フレームの後続マークとクリアを読み切ってから終了を確認します。
-        }
-
-        if (!record)
-        {
-            Assert.False(segment.Available);
-            return;
-        }
-
-        await EndTwilio(app);
-        await app.Services.GetRequiredService<RecordingRecovery>().Recover(Id, ct);
-        var restored = Assert.Single((await calls.Get(call, ct))!.Segments, item => item.Id == segment.Id);
-        Assert.True(restored.Available);
-        var wav = await app.Services.GetRequiredService<IAudioStore>().Get(restored.PlaybackKey(Id), ct);
-        Assert.NotNull(wav);
-        Assert.True(wav.Length > 44);
 
         async Task<WebSocket> OpenHub(string user)
         {
@@ -1468,6 +1431,11 @@ public sealed partial class CallTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Equal("App key", request.Headers.Authorization?.ToString());
+            if (request.RequestUri?.AbsolutePath == "/webrtc/1/token")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { token = "test" }) };
+            }
+
             if (Conference != null)
             {
                 return await Conference.Handle(request, cancellationToken);
@@ -1512,9 +1480,7 @@ public sealed partial class CallTests
 
         public FakeAzureLive AzureLive { get; } = new();
 
-        public bool ConfigureLiveCaptions { get; init; }
-
-        public UnavailableSpeechCredential SpeechCredential { get; } = new();
+        public FakeUpdates Updates { get; } = new();
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
@@ -1537,15 +1503,12 @@ public sealed partial class CallTests
                     TwilioAccountSid = Account,
                     TwilioAuthToken = Token,
                     TwilioNumber = Number,
-                    OperatorSpeechEndpoint = ConfigureLiveCaptions ? "https://speech-example.cognitiveservices.azure.com/" : string.Empty,
-                    OperatorSpeechResourceId = ConfigureLiveCaptions ? "/subscriptions/test/resourceGroups/test/providers/Microsoft.CognitiveServices/accounts/speech-example" : string.Empty,
+                    TwilioWebRtcEnabled = true,
+                    NttCpaasWebRtcEnabled = true,
+                    TwilioApiKeySid = "SK" + new string('1', 32),
+                    TwilioApiKeySecret = new string('a', 32),
                 });
-                if (ConfigureLiveCaptions)
-                {
-                    services.RemoveAll<TokenCredential>();
-                    services.AddSingleton<TokenCredential>(SpeechCredential);
-                }
-
+                services.AddSingleton<ITwilioUpdates>(Updates);
                 var repository = files.Repository;
                 services.RemoveAll<IRecords>();
                 services.RemoveAll<IAudioStore>();

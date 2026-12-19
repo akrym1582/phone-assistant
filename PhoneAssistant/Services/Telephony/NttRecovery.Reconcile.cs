@@ -65,7 +65,13 @@ public sealed partial class NttRecovery
             return;
         }
 
-        if (last is { Answered: not null, Ended: null } || call.Status is "human_connected" or "web_connected")
+        if (last is { WebIdentity: not null, Answered: not null, Ended: null, Result: not "operator-disconnected" })
+        {
+            await leases.Change(lease, lease with { Due = Tick + 3000, Deadline = Now.AddSeconds(30), Worker = null }, ct);
+            return;
+        }
+
+        if (last is { Answered: not null, Ended: null, Result: not "operator-disconnected" } || call.Status is "human_connected" or "web_connected")
         {
             // 接続した部署の終話監視は転送処理が引き継ぎます。
             await Retire(lease, ct);

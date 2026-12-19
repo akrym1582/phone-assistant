@@ -9,12 +9,27 @@ internal sealed class NttTransferProvider(NttCpaas api) : ITransferProvider
     /// <inheritdoc/>
     public Prompts Configure(Prompts prompts, Department[] departments) => !prompts.AllowTransfer ? prompts : prompts with
     {
-        AllowTransfer = departments.Any(CanDial),
+        AllowTransfer = departments.Any(d => Resolve(d) != null),
         Routing = prompts.Routing + "\n転送の了承後は「おつなぎします。最大20秒お待ちください」と短く案内してから転送を要求してください。",
     };
 
     /// <inheritdoc/>
-    public bool CanDial(Department target) => target.WebReception ? api.Enabled && target.Enabled : api.CanDial(target);
+    public Department? Resolve(Department target)
+    {
+        if (!target.Enabled)
+        {
+            return null;
+        }
+
+        if (target.WebReception && api.Browser)
+        {
+            return target;
+        }
+
+        var number = SettingsService.NormalizeNumber(target.Number);
+        return number != null && api.CanDial(target with { WebReception = false })
+            ? target with { WebReception = false, Number = number } : null;
+    }
 
     /// <inheritdoc/>
     public Transfer Prepare(Transfer attempt) => attempt with { Ntt = new("reserved", attempt.Started.AddSeconds(20)) };
