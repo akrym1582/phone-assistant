@@ -265,7 +265,7 @@ export function App() {
           />
         )}
         {route === "dashboard" && (
-          <div className="stack">
+          <div className="dashboard stack">
             {center?.features.includes("cases") && <CaseSummary />}
             {center?.features.some((f) =>
               ["repeat", "fallback"].includes(f),

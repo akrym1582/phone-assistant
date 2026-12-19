@@ -567,6 +567,58 @@ tr:last-child td {
   overflow-wrap: anywhere;
 }
 
+.dashboard,
+.operator-panel {
+  --panel-padding: clamp(20px, 2.5vw, 28px);
+  gap: 20px;
+}
+.dashboard {
+  container-type: inline-size;
+}
+.dashboard .stack {
+  gap: 20px;
+}
+.dashboard .cc-actions,
+.dashboard .metrics {
+  margin-block: 0;
+}
+.dashboard .message,
+.dashboard .section-head,
+.dashboard .metric,
+.operator-panel {
+  padding: var(--panel-padding);
+}
+.dashboard .section-head {
+  gap: 16px;
+}
+.dashboard .metrics {
+  gap: 20px;
+}
+.dashboard .metric {
+  font-size: 0.875rem;
+}
+.dashboard .metric strong {
+  margin-block: 0.5rem;
+  font-size: 1.55rem;
+}
+@container (width < 720px) {
+  .dashboard .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (width < 420px) {
+  .dashboard .metrics {
+    grid-template-columns: 1fr;
+  }
+}
+
+.operator-panel {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.operator-panel .check {
+  gap: 0.75rem;
+}
 .operator-call,
 .operator-monitor {
   display: grid;
@@ -574,9 +626,8 @@ tr:last-child td {
 }
 
 .operator-call {
-  margin-top: 1rem;
   border-top: 1px solid var(--border);
-  padding-top: 1rem;
+  padding-top: 20px;
 }
 
 .operator-call-header,
@@ -641,7 +692,7 @@ tr:last-child td {
   overflow: auto;
   overflow-wrap: anywhere;
   margin-top: 0.5rem;
-  padding: 0.5rem 0.75rem;
+  padding: 1rem 1.25rem;
   border: 1px solid var(--border);
   border-radius: 0.4rem;
 }
