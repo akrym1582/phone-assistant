@@ -521,6 +521,11 @@ function Risk({
     </span>
   );
 }
+// 終話後10分間は別の端末から担当者の録音が届くことがある。
+function canReceiveRecording(ended?: string | null) {
+  return !!ended && Date.now() < Date.parse(ended) + 10 * 60_000;
+}
+
 function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
   const { data: center } = useCenter();
   const [id, setId] = useState<string | undefined>(
@@ -560,6 +565,7 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
       refreshInterval: (current) =>
         current?.items.some(
           (item) =>
+            canReceiveRecording(item.ended) ||
             item.analysisState === "pending" ||
             item.mailState === "pending" ||
             item.mailState === "checking",
@@ -574,6 +580,15 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
     {
       refreshInterval: (current) =>
         current?.recordingReady &&
+        !(
+          current.record &&
+          current.segments?.some(
+            (s) =>
+              s.operatorAudio &&
+              (canReceiveRecording(current.ended) ||
+                (s.available && !s.transcriptionStatus)),
+          )
+        ) &&
         current.analysisState !== "pending" &&
         !["pending", "checking"].includes(current.mailState ?? "")
           ? 0
@@ -674,7 +689,7 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                   call.segments
                     ?.filter((segment) => segment.available)
                     .map((segment, index) => (
-                      <div key={segment.id}>
+                      <div key={segment.id + (segment.playbackRevision ?? "")}>
                         <p>
                           {segment.operatorAudio ? "担当者区間" : "AI 応答区間"}{" "}
                           {index + 1} {localDate(segment.started)}
@@ -696,7 +711,11 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                             "/api/calls/" +
                             encodeURIComponent(call.id) +
                             "/recordings/" +
-                            encodeURIComponent(segment.id)
+                            encodeURIComponent(segment.id) +
+                            (segment.playbackRevision
+                              ? "?revision=" +
+                                encodeURIComponent(segment.playbackRevision)
+                              : "")
                           }
                         />
                       </div>

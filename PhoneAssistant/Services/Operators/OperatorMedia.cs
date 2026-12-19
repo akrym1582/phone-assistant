@@ -120,7 +120,8 @@ internal static class OperatorMedia
         }
 
         // 別タブが進行中の 5 秒分を途中データで確定しないよう、終話後に限り回収する。
-        if (request.Query["checkpoint"] == "1" && (item.Ended ?? record.Ended) is null)
+        var checkpoint = request.Query["checkpoint"] == "1";
+        if (checkpoint && (item.Ended ?? record.Ended) is null)
         {
             return Results.StatusCode(425);
         }
@@ -133,28 +134,46 @@ internal static class OperatorMedia
 
         var key = $"web-{id}-{index}";
         var marker = size == 0 ? request.Query["missing"] == "1" ? -2 : -1 : (int)size;
-        if (record.DurableBatches.TryGetValue(key, out var previous))
+        var draft = $"checkpoint-{id}-{index}";
+        if (checkpoint && size == 0)
         {
-            return previous == marker ? Results.Ok() : Results.Conflict();
+            return Results.BadRequest();
         }
 
-        if (size > 0)
+        // 確定版と途中データは別ファイル。別プロセスで遅れて完了する書き込みも確定版を壊さない。
+        bool CanSave(CallRecord current) => !current.DurableBatches.ContainsKey(key) &&
+            (!checkpoint || current.DurableBatches.GetValueOrDefault(draft) < marker);
+
+        if (size > 0 && CanSave(record))
         {
             var bytes = new byte[size];
             await request.Body.ReadExactlyAsync(bytes, ct);
-            await audio.Put($"{call}/{id}/{index}.pcm", bytes, ct);
+            var name = checkpoint ? $"{index}-checkpoint-{marker}" : $"{index}";
+            await audio.Put($"{call}/{id}/{name}.pcm", bytes, ct);
         }
 
-        await calls.Update(
+        var saved = await calls.Update(
             call,
-            old => old.DurableBatches.ContainsKey(key) ? old : old with
+            old =>
             {
-                DurableBatches = new(old.DurableBatches) { [key] = marker },
-                RecordingReady = false,
-                Segments = [.. old.Segments.Select(s => s.Id == id ? s with { TranscriptionStatus = null } : s)],
+                if (!CanSave(old))
+                {
+                    return old;
+                }
+
+                var batches = new Dictionary<string, int>(old.DurableBatches);
+                batches.Remove(draft);
+                batches[checkpoint ? draft : key] = marker;
+                return old.RefreshAnalysis() with
+                {
+                    DurableBatches = batches,
+                    RecordingReady = false,
+                    Segments = [.. old.Segments.Select(s => s.Id == id ? s with { Available = false, PlaybackRevision = null, TranscriptionStatus = null } : s)],
+                    Transcripts = [.. old.Transcripts.Where(t => t.Segment != id)],
+                };
             },
             ct);
-        return Results.Ok();
+        return saved.DurableBatches.GetValueOrDefault(checkpoint ? draft : key) == marker ? Results.Ok() : Results.Conflict();
     }
 
     private sealed record Claim(string Ticket);

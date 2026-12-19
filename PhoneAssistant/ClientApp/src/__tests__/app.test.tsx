@@ -431,6 +431,54 @@ describe("ライブ監視", () => {
 });
 
 describe("受電履歴", () => {
+  it("終話後の確定録音と再分析を開いたままの詳細に反映する", async () => {
+    vi.useFakeTimers();
+    try {
+      let revision = "draft";
+      const recent = new Date().toISOString();
+      mockApi({
+        "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
+        "GET /api/calls": { data: { total: 0, items: [] } },
+        ["GET /api/calls/" + call.id]: () => ({
+          data: {
+            ...call,
+            ended: recent,
+            record: true,
+            recordingReady: true,
+            analysisState: "done",
+            assessment: { summary: revision === "draft" ? "更新前" : "更新後" },
+            segments: [
+              {
+                id: "web",
+                started,
+                operatorAudio: true,
+                available: true,
+                transcriptionStatus: "completed",
+                playbackRevision: revision,
+              },
+            ],
+          },
+        }),
+      });
+      const { container } = openPage("#history/" + call.id);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(screen.getByText("更新前")).toBeVisible();
+      revision = "full";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5100);
+      });
+      expect(screen.getByText("更新後")).toBeVisible();
+      expect(container.querySelector("audio")).toHaveAttribute(
+        "src",
+        "/api/calls/" + call.id + "/recordings/web?revision=full",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("電話番号と結果で絞り込み、詳細で部分録音と文字起こしを確認できる", async () => {
     const result: CallPage = {
       total: 1,

@@ -54,6 +54,41 @@ public sealed class RecordingTests
         Assert.Equal(expected, restored.TranscriptionStatus);
     }
 
+    /// <summary>未着の録音が揃えば部分録音の表示を解消し、通話中の欠落があれば残します。</summary>
+    /// <param name="dropped">通話中に復元できない欠落が発生したかどうか。</param>
+    /// <returns>遅延した音声の復元前後を照合するタスク。</returns>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateAudioOnlyClearsRecoverableGaps(bool dropped)
+    {
+        using var files = new TestFiles();
+        var store = files.Repository;
+        var calls = new Calls(store, new PhoneOptions { BlobEndpoint = "https://blob.test" });
+        var ct = TestContext.Token;
+        var start = (await calls.Start(Id, "anonymous", Publication.Initial, ct)).Started;
+        var end = start.AddMilliseconds(20);
+        await calls.Update(
+            Id,
+            old => old with
+            {
+                Record = true,
+                Ended = end,
+                Partial = dropped,
+                Segments = [new("web", start, end, OperatorAudio: true)],
+                Transfers = [new("web", "d", "t", "sales", "営業", string.Empty, "相談", start, "completed", end, start) { WebIdentity = "optest" }],
+                DurableBatches = new() { ["web-web-1"] = -1 },
+            },
+            ct);
+        using var worker = new RecordingRecovery(calls, store, store, NullLogger<RecordingRecovery>.Instance);
+        await worker.Recover(Id, ct);
+        Assert.True((await calls.Get(Id, ct))!.Partial);
+        await store.Put($"{Id}/web/0.pcm", new byte[1280], ct);
+        await calls.Update(Id, old => old with { RecordingReady = false, DurableBatches = new(old.DurableBatches) { ["web-web-0"] = 1280 } }, ct);
+        await worker.Recover(Id, ct);
+        Assert.Equal(dropped, (await calls.Get(Id, ct))!.Partial);
+    }
+
     /// <summary>
     /// 発信者側の欠落と AI 側の再生確認が区別され、復元を再度実行しても WAV の長さや内容が変わらないことを確認します。
     /// </summary>

@@ -114,15 +114,29 @@ public sealed class CallReview(
 
         await calls.Update(
             item.Id,
-            old => old.ReviewId != key ? old : old with
+            old =>
             {
-                Assessment = result,
-                AnalysisState = analysis,
-                MailState = mail,
-                MailOperation = operation,
-                Attempts = attempts,
-                ReviewAfter = DateTimeOffset.UtcNow.AddSeconds(attempts == 0 ? 0 : 30),
-                ReviewId = null,
+                if (old.ReviewId != key)
+                {
+                    return old;
+                }
+
+                // メール送信中に録音が更新されたら、送信結果だけを保存して新しい分析に引き継ぐ。
+                if (item.AnalysisState != "pending" && old.AnalysisState == "pending")
+                {
+                    return old with { MailState = mail, MailOperation = operation, ReviewAfter = null, ReviewId = null };
+                }
+
+                return old with
+                {
+                    Assessment = result,
+                    AnalysisState = analysis,
+                    MailState = mail,
+                    MailOperation = operation,
+                    Attempts = attempts,
+                    ReviewAfter = DateTimeOffset.UtcNow.AddSeconds(attempts == 0 ? 0 : 30),
+                    ReviewId = null,
+                };
             },
             ct);
     }

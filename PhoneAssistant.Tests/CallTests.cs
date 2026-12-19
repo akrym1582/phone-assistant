@@ -865,6 +865,42 @@ public sealed partial class CallTests
                 Assert.NotNull(wav);
                 Assert.Equal(16000, BitConverter.ToInt32(wav, 24));
                 Assert.Equal(new byte[] { 1, 2, 3, 4 }, wav[44..]);
+                if (interrupted)
+                {
+                    await calls.Update(
+                        call,
+                        old => old with
+                        {
+                            AnalysisState = "done",
+                            ReviewId = "stale",
+                            MailState = "accepted",
+                            MailOperation = "sent",
+                        },
+                        ct);
+                    using var full = new ByteArrayContent([1, 2, 3, 4, 5, 6, 7, 8]);
+                    (await client.PostAsync(path + "0", full, ct)).EnsureSuccessStatusCode();
+                    var pending = (await calls.Get(call, ct))!;
+                    Assert.False(pending.RecordingReady);
+                    Assert.Equal("pending", pending.AnalysisState);
+                    Assert.Null(pending.ReviewId);
+                    Assert.Equal("accepted", pending.MailState);
+                    Assert.Equal("sent", pending.MailOperation);
+                    Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsync(path + "0?checkpoint=1", bytes, ct)).StatusCode);
+                    await app.Services.GetRequiredService<RecordingRecovery>().Recover(call, ct);
+                    var finalSegment = (await calls.Get(call, ct))!.Segments.Single(s => s.Id == invite);
+                    Assert.NotEqual(segment.PlaybackRevision, finalSegment.PlaybackRevision);
+                    var complete = await app.Services.GetRequiredService<IAudioStore>().Get(finalSegment.PlaybackKey(call), ct);
+                    Assert.Equal(await full.ReadAsByteArrayAsync(ct), complete![44..]);
+
+                    // 同一連番の書き込みが重なった場合も、復元元は常に確定版。
+                    var race = await Task.WhenAll(client.PostAsync(path + "1?checkpoint=1", bytes, ct), client.PostAsync(path + "1", full, ct));
+                    Assert.True(race[0].StatusCode is HttpStatusCode.OK or HttpStatusCode.Conflict);
+                    race[1].EnsureSuccessStatusCode();
+                    await app.Services.GetRequiredService<RecordingRecovery>().Recover(call, ct);
+                    var latest = (await calls.Get(call, ct))!.Segments.Single(s => s.Id == invite);
+                    var audio = await app.Services.GetRequiredService<IAudioStore>().Get(latest.PlaybackKey(call), ct);
+                    Assert.Equal(await full.ReadAsByteArrayAsync(ct), audio![(44 + 320000)..]);
+                }
             }
         }
 

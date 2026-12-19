@@ -162,6 +162,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                 available.Add(segment.Id);
             }
 
+            var gaps = ranges.Any(r => r.Kind is "missing" or "sent" or "cleared");
             await calls.Update(
                 id,
                 old => old.RecordingReady || old.Ended != call.Ended || !old.Segments.SequenceEqual(call.Segments) ||
@@ -171,7 +172,8 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                     : old with
                 {
                     Ranges = [.. ranges.OrderBy(range => range.From)],
-                    Partial = old.Partial || ranges.Any(r => r.Kind is "missing" or "sent" or "cleared"),
+                    Partial = (old.Partial && !old.PartialFromRecovery) || gaps,
+                    PartialFromRecovery = gaps && (!old.Partial || old.PartialFromRecovery),
                     Segments = [.. old.Segments.Select(segment => available.Contains(segment.Id)
                         ? segment with
                         {
@@ -295,6 +297,14 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
         var prefix = $"web-{segment.Id}-";
         var chunks = call.DurableBatches.Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal))
             .ToDictionary(pair => int.Parse(pair.Key[prefix.Length..], System.Globalization.CultureInfo.InvariantCulture), pair => pair.Value);
+        var draftPrefix = $"checkpoint-{segment.Id}-";
+        var drafts = call.DurableBatches.Where(pair => pair.Key.StartsWith(draftPrefix, StringComparison.Ordinal))
+            .ToDictionary(pair => int.Parse(pair.Key[draftPrefix.Length..], System.Globalization.CultureInfo.InvariantCulture), pair => pair.Value);
+        foreach (var draft in drafts)
+        {
+            chunks.TryAdd(draft.Key, draft.Value);
+        }
+
         var count = chunks.Keys.DefaultIfEmpty(-1).Max() + 1;
         var complete = chunks.GetValueOrDefault(count - 1) == -1;
         if (chunks.GetValueOrDefault(count - 1) < 0)
@@ -308,7 +318,8 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
         for (var i = 0; i < count; i++)
         {
             var start = segment.Started.AddSeconds(i * 5);
-            var bytes = chunks.GetValueOrDefault(i) > 0 ? await audio.Get($"{call.Id}/{segment.Id}/{i}.pcm", ct) : null;
+            var name = drafts.TryGetValue(i, out var size) ? $"{i}-checkpoint-{size}" : $"{i}";
+            var bytes = chunks.GetValueOrDefault(i) > 0 ? await audio.Get($"{call.Id}/{segment.Id}/{name}.pcm", ct) : null;
             if (bytes == null)
             {
                 ranges.Add(new(start, start.AddSeconds(5), "missing", "operator"));
