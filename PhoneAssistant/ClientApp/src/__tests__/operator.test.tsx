@@ -130,6 +130,42 @@ test("only shows incoming transfers while the operator is waiting", async () => 
   expect(screen.queryByText("営業への着信")).toBeNull();
 });
 
+test("redisplays the same pending invitation after waiting is resumed", async () => {
+  mockAudio();
+  const user = userEvent.setup();
+  render(<OperatorPage />);
+  await screen.findByText("tenant/user");
+  const checkbox = screen.getByRole("checkbox", { name: "受電待機中" });
+  const call = {
+    id: "pending-attempt",
+    department: "営業",
+    purpose: "見積もり",
+    expires: new Date(Date.now() + 20_000).toISOString(),
+  };
+
+  await user.click(checkbox);
+  expect(checkbox).toBeChecked();
+  act(() => connection.events.Incoming(call));
+  expect(screen.getByText("営業への着信")).toBeInTheDocument();
+
+  await user.click(checkbox);
+  expect(checkbox).not.toBeChecked();
+  expect(screen.queryByText("営業への着信")).toBeNull();
+  act(() => connection.events.Incoming(call));
+  expect(screen.queryByText("営業への着信")).toBeNull();
+
+  await user.click(checkbox);
+  expect(checkbox).toBeChecked();
+  act(() => {
+    connection.events.Incoming(call);
+    connection.events.Incoming(call);
+  });
+  expect(screen.getAllByText("営業への着信")).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "応答" })).toHaveLength(1);
+  act(() => connection.events.Dismiss(call.id));
+  expect(screen.queryByText("営業への着信")).toBeNull();
+});
+
 test("monitors a connected call while devices change and captions stream", async () => {
   const { stopMicrophone, media, gain, setSinkId, port } = mockAudio();
   connection.invoke.mockImplementationOnce(async () => ({

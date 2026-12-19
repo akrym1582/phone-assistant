@@ -52,10 +52,17 @@ public sealed partial class OperatorDesk(
             if (!enabled || departments.Length == 0)
             {
                 waiting.Remove(connection);
+                waitingEpochs.Remove(connection);
                 return [];
             }
 
             waiting[connection] = user;
+            if (options.DistributedReceptionEnabled)
+            {
+                // 同じ通知接続でも待機を再登録した画面は一覧を失っている可能性がある。
+                waitingEpochs[connection] = ++nextWaitingEpoch;
+            }
+
             return departments;
         }
     }
@@ -69,6 +76,7 @@ public sealed partial class OperatorDesk(
         lock (gate)
         {
             waiting.Remove(connection);
+            waitingEpochs.Remove(connection);
         }
 
         Changed();
