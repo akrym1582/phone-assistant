@@ -98,7 +98,7 @@ function CallControls({ id }: { id: string }) {
   }
   if (state === "idle" && !notice && data !== true) return null;
   return (
-    <section aria-label="有人介入" className="panel">
+    <section aria-label="有人介入" className="panel message">
       {state === "idle" && data === true && (
         <Button onClick={() => void take()}>担当者として引き取る</Button>
       )}
