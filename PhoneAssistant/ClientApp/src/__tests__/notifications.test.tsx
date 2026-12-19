@@ -9,7 +9,7 @@ const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("axios", () => ({ default: { create: () => http } }));
 afterEach(cleanup);
 
-it("既読操作で通知一覧とベルが更新され、関連する案件と通話を参照できる", async () => {
+it("既読操作に失敗しても再試行で通知一覧とベルが更新され、関連する案件と通話を参照できる", async () => {
   let read = false;
   http.get.mockImplementation(async () => ({
     data: {
@@ -28,6 +28,7 @@ it("既読操作で通知一覧とベルが更新され、関連する案件と�
       ],
     },
   }));
+  http.post.mockRejectedValueOnce(new Error("offline"));
   http.post.mockImplementation(async () => {
     read = true;
   });
@@ -47,6 +48,10 @@ it("既読操作で通知一覧とベルが更新され、関連する案件と�
     "#history/call1",
   );
   await userEvent.click(screen.getByRole("button", { name: "既読にする" }));
+  expect(await screen.findByRole("alert")).toHaveClass("p-4");
+  expect(screen.getByLabelText("通知一覧 未読1件")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "既読にする" }));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(await screen.findByLabelText("通知一覧 未読0件")).toBeInTheDocument();
   expect(http.post).toHaveBeenCalledWith("/api/notifications/receipt/read");
 });
