@@ -167,6 +167,10 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
         {
             value = "+81" + value[1..];
         }
+        else if (Regex.IsMatch(value, @"^81[1-9][0-9]{8,9}\z"))
+        {
+            value = "+" + value;
+        }
 
         return Regex.IsMatch(value, @"^\+[1-9][0-9]{7,14}\z") ? value : null;
     }
@@ -235,7 +239,7 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
         settings = Reception.Validate(settings);
         var prompts = ParsePrompts(settings.PromptsYaml);
         var knowledge = ParseKnowledge(settings.KnowledgeCsv);
-        Validate(settings);
+        settings = Validate(settings);
         var proposals = options?.KnowledgeProposalsEnabled == true && prior.Settings.KnowledgeCsv != settings.KnowledgeCsv
             ? await KnowledgeProposals.ValidatePublication(records, prior, knowledge, ct) : prior.ProposalVersions;
         if (settings.UnknownForwarder is { } fallback)
@@ -318,7 +322,7 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
     private static string Normalize(string text) => string.Concat(text.Normalize(NormalizationForm.FormKC).ToLowerInvariant()
         .Where(char.IsLetterOrDigit).Select(c => c is >= 'ァ' and <= 'ヶ' ? (char)(c - 0x60) : c));
 
-    private static void Validate(SettingsInput settings)
+    private static SettingsInput Validate(SettingsInput settings)
     {
         if (settings.Hours is null || settings.Hours.Days is null || settings.Hours.Days.Any(d => d is < 0 or > 6) ||
             settings.SegmentSeconds is < 1 or > 5 || settings.RetentionDays is < 1 or > 30 ||
@@ -330,12 +334,28 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
         _ = TimeZoneInfo.FindSystemTimeZoneById(settings.Hours.TimeZone);
         if (settings.Departments is null || settings.Departments.Any(d => d is null || string.IsNullOrWhiteSpace(d.Id) ||
             d.Id.Length > 80 || string.IsNullOrWhiteSpace(d.Name) || string.IsNullOrWhiteSpace(d.Description) || d.Examples is null ||
-            (d.Enabled && !d.WebReception && (d.Number is null || !Regex.IsMatch(d.Number, @"^\+[1-9][0-9]{7,14}$"))) ||
             (d.Operators?.Any(id => id is null || !Regex.IsMatch(id, @"^[0-9a-fA-F-]{36}/[0-9a-fA-F-]{36}$") ||
                 !Guid.TryParse(id[..36], out _) || !Guid.TryParse(id[37..], out _)) ?? false)) ||
             settings.Departments.Select(d => d.Id).Distinct().Count() != settings.Departments.Length)
         {
-            throw new FormatException("部署 ID、名称、業務説明、電話転送先の E.164 番号、受電担当者の登録用 ID を確認してください。");
+            throw new FormatException("部署 ID、名称、業務説明、受電担当者の登録用 ID を確認してください。");
+        }
+
+        return settings with { Departments = [.. settings.Departments.Select(NormalizeDepartment)] };
+
+        static Department NormalizeDepartment(Department department)
+        {
+            if (NormalizeNumber(department.Number) is { } number)
+            {
+                return department with { Number = number };
+            }
+
+            if (department.Enabled && !department.WebReception)
+            {
+                throw new FormatException("転送先番号は国内形式（03-1234-5678 など）または + で始まる国際形式で入力してください。");
+            }
+
+            return department;
         }
     }
 }

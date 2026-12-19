@@ -9,6 +9,37 @@ namespace PhoneAssistant.Tests;
 /// </summary>
 public sealed class SettingsTests
 {
+    /// <summary>電話転送先を公開時に統一し、再取得後も発信に使える形式を保ちます。</summary>
+    /// <returns>公開と再取得を確認するタスク。</returns>
+    [Fact]
+    public async Task DepartmentNumbersAreNormalizedBeforePublication()
+    {
+        using var files = new TestFiles();
+        var service = new SettingsService(files.Repository, new TestPublisher());
+        var ct = TestContext.Token;
+        var input = Publication.Initial.Settings with
+        {
+            Departments =
+            [
+                new("a", "営業", "営業", [], "03-1234-5678", true),
+                new("b", "受付", "受付", [], "090 (1234) 5678", true),
+                new("c", "海外", "海外", [], "+1 202-555-0123", true),
+                new("d", "国内", "国内", [], "815012345678", true),
+                new("e", "受電", "受電", [], string.Empty, true, true),
+            ],
+        };
+        var invalid = input with { Departments = [input.Departments[0] with { Number = "03-123" }] };
+        await Assert.ThrowsAsync<FormatException>(() => service.Publish(invalid, "initial", ct));
+        var published = await service.Publish(input, "initial", ct);
+        Assert.Equal("+81312345678", published.Settings.Departments[0].Number);
+        var saved = await service.Current(ct);
+        Assert.Equal(["+81312345678", "+819012345678", "+12025550123", "+815012345678", string.Empty], saved.Settings.Departments.Select(d => d.Number));
+        var phone = new Telephony(new PhoneOptions { TwilioNumber = "03-1234-5678", TwilioAccountSid = "account" });
+        Assert.True(phone.Accepts("account", "+81312345678"));
+        Assert.False(phone.Accepts("account", "+81312345679"));
+        Assert.False(phone.Accepts("other", "+81312345678"));
+    }
+
     /// <summary>
     /// 項目不足、重複、形式違いを含むプロンプトを公開できないことを確認します。
     /// </summary>

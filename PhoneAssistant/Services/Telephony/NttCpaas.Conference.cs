@@ -7,7 +7,8 @@ namespace PhoneAssistant.Services;
 /// <summary>会議参加者を個別に制御し、転送中も発信者の回線を維持します。</summary>
 public sealed partial class NttCpaas
 {
-    private string From => options.NttCpaasNumber.TrimStart('+');
+    private string From => (SettingsService.NormalizeNumber(options.NttCpaasNumber)
+        ?? SettingsService.NormalizeNumber("+" + options.NttCpaasNumber))?[1..] ?? string.Empty;
 
     /// <summary>転送と復旧で共通の終話状態を判定します。</summary>
     /// <param name="state">回線の状態。</param>
@@ -18,7 +19,7 @@ public sealed partial class NttCpaas
     /// <param name="target">公開版の部署。</param>
     /// <returns>転送可能なら真。</returns>
     internal bool CanDial(Department target) => Enabled && options.NttCpaasTransferEnabled &&
-        target.Enabled && !target.WebReception && SettingsService.NormalizeNumber("+" + From) != null &&
+        target.Enabled && !target.WebReception &&
         SettingsService.NormalizeNumber(target.Number) is { } number && !Accepts(number);
 
     /// <summary>初回と復旧の両方で保存した試行に署名を結び付けます。</summary>

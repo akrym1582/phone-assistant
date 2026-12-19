@@ -906,6 +906,8 @@ public sealed partial class CallTests
         http.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Viewer");
         var found = await http.GetFromJsonAsync<JsonElement>("/api/calls?customerNumber=%2B81312345678", ct);
         Assert.Equal(4, found.GetProperty("total").GetInt32());
+        var domestic = await http.GetFromJsonAsync<JsonElement>("/api/calls?number=03-1234-5678", ct);
+        Assert.Equal(4, domestic.GetProperty("total").GetInt32());
         var partial = await http.GetFromJsonAsync<JsonElement>("/api/calls?number=%2B81312345678", ct);
         Assert.Equal(2, partial.GetProperty("total").GetInt32());
         Assert.Equal(HttpStatusCode.BadRequest, (await http.GetAsync("/api/calls?customerNumber=anonymous", ct)).StatusCode);
@@ -1331,7 +1333,7 @@ public sealed partial class CallTests
         options.NttCpaasApiKey = "key";
         options.NttCpaasWebhookSecret = "secret";
         options.NttCpaasWebsocketEndpointConfigId = "endpoint";
-        options.NttCpaasNumber = PhoneFactory.Number;
+        options.NttCpaasNumber = "03-1111-2222";
     }
 
     private static async Task<JsonSocket> OpenMedia(PhoneFactory app, string token, CancellationToken ct)

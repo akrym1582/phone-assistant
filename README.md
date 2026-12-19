@@ -133,7 +133,7 @@ hours-01,受付,電話受付は何時までですか,平日の17時までです�
 1. Azure OpenAI で Live と Responses の対応モデルをそれぞれデプロイし、デプロイ名を控えます。
 2. Entra で単一テナントの Web アプリを登録します。`Phone.Viewer` と `Phone.Editor` のアプリロールを作って利用者またはグループに割り当てます。App Service のホスト名が決まったら、`https://<ホスト名>/signin-oidc` を Web のリダイレクト URI に登録します。
 3. Bicep を使って Azure リソースを作成します。必要な入力値は Azure OpenAI のアカウント名とモデルのデプロイ名と Entra のアプリ ID です。作業者には対象リソースグループでのデプロイ権限とロール割り当て権限が必要です。
-4. 作成した Key Vault に `entra-client-secret`、`twilio-account-sid`、`twilio-auth-token`、`twilio-number` を登録します。番号は E.164 形式です。App Service がシークレット参照を解決できたことを確認します。Azure への実行時アクセスには App Service のマネージド ID を使います。
+4. 作成した Key Vault に `entra-client-secret`、`twilio-account-sid`、`twilio-auth-token`、`twilio-number` を登録します。番号には日本の国内形式または E.164 形式を使えます。App Service がシークレット参照を解決できたことを確認します。Azure への実行時アクセスには App Service のマネージド ID を使います。
 5. 下記の「配信用にビルドする」で生成した出力を App Service に配置し、管理画面にサインインして初期設定を公開します。
 6. Twilio の着信通知を `https://<ホスト名>/twilio/incoming` に、ステータス通知を `https://<ホスト名>/twilio/status` に設定します。どちらも POST を選びます。Twilio の署名は公開 URL を含むので、アプリ設定の `Phone__PublicOrigin` と同じオリジンを指定します。
 
@@ -153,7 +153,7 @@ Twilio の導入時は実番号から、初回案内、質問への回答、発�
 | --- | --- |
 | `Phone__NttCpaasApiKey` | Calls API キー本体（`App ` を除く） |
 | `Phone__NttCpaasBaseUrl` | 通話操作用の契約先 HTTPS オリジン（パスなし） |
-| `Phone__NttCpaasNumber` | 国番号付き受電番号（先頭の + は任意）。部署転送時の発信元にも使用 |
+| `Phone__NttCpaasNumber` | 国内形式または国番号付きの受電番号（先頭の + は任意）。部署転送時の発信元にも使用 |
 | `Phone__NttCpaasTransferEnabled` | 部署の電話番号への転送。省略時は `true`。新規の電話転送を停止する場合は `false` |
 | `Phone__NttCpaasRecoveryEnabled` | [既存会議への音声の再追加](docs/ntt-recovery.md)。既定は `true`。共有 Cosmos DB・Blob と契約回線での事前検証が必要 |
 | `Phone__NttCpaasWebhookSecret` | 手順 2 のパスワード |
@@ -170,7 +170,7 @@ NTT の音声接続の自動復旧も既定で有効です。共有ストレー�
 ### NTT CPaaS で部署の電話を呼び出す
 
 1. 契約番号からの外線発信、発信者番号、三者分の同時通話枠、会議と発信の課金を確認します。部署側と WebSocket 側の `CALL_ESTABLISHED`、`CALL_FAILED`、`CALL_FINISHED` も同じ通知先に届けます。
-2. **部署**で「転送を有効にする」をオン、「Web 受電」をオフにします。「転送先番号」には自局以外の番号を国番号付き、先頭に `+` を付けて入力します。担当業務や問い合わせ例も登録して公開します。
+2. **部署**で「転送を有効にする」をオン、「Web 受電」をオフにします。「転送先番号」には自局以外の番号を国内形式（`03-1234-5678` など）または国際形式で入力します。公開時に `+81312345678` のように正規化されます。担当業務や問い合わせ例も登録して公開します。
 3. **個人別設定**を使う場合は、対象者の「部署転送」をオンにして公開します。新規の個人設定ではオフです。登録者を特定できない着信では転送できません。個人設定が一件もない共通窓口では、この照合を省略します。
 4. 検証用の番号で、AI が転送先を伝え、発信者の了承後にだけ呼び出すことを確かめます。20秒は呼び出しの目安です。応答がなければ部署側の終話を確認してから、同じ着信で AI が用件を引き継ぎます。
 
