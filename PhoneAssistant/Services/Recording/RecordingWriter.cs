@@ -96,6 +96,7 @@ public sealed class RecordingWriter(
                             old => old with
                             {
                                 Partial = true,
+                                PartialFromRecovery = false,
                                 RecordingReady = false,
                                 Disconnects = [.. old.Disconnects, new(segment, "storage", DateTimeOffset.UtcNow, "保存に失敗した区間があります。")],
                             },
@@ -160,6 +161,7 @@ public sealed class RecordingWriter(
                         DurableBatches = new(old.DurableBatches) { [segment] = batch },
                         RecordingReady = false,
                         Partial = old.Partial || events.Any(e => e.Frame?.State == "missing"),
+                        PartialFromRecovery = old.PartialFromRecovery && !events.Any(e => e.Frame?.State == "missing"),
                     },
                     timeout.Token);
                 return;

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text.Json;
 using PhoneAssistant.Models;
@@ -14,6 +15,7 @@ internal sealed class RecordingWave : Stream
     private readonly IAudioStore audio;
     private readonly string folder;
     private readonly Dictionary<int, int> chunks;
+    private readonly Dictionary<int, string> names;
     private readonly byte[] header;
     private readonly AiRecording.SliceInfo[]? map;
     private int cached = -1;
@@ -24,6 +26,7 @@ internal sealed class RecordingWave : Stream
         this.audio = audio;
         folder = $"{call.Id}/{segment.Id}";
         chunks = Chunks(call, segment);
+        names = chunks.Keys.ToDictionary(i => i, i => ChunkName(call, segment, i));
         this.map = map;
         var length = map == null ? Size(chunks) : checked(map.Max(s => s.Target + s.Count) * 4);
         header = RecordingRecovery.Header(length, 16000);
@@ -97,7 +100,7 @@ internal sealed class RecordingWave : Stream
             {
                 var opus = marker > RecordingOpus.Marker;
                 var extension = opus ? "opusbin" : "pcm";
-                var bytes = await audio.Get($"{folder}/{index}.{extension}", cancellationToken)
+                var bytes = await audio.Get($"{folder}/{names[index]}.{extension}", cancellationToken)
                     ?? throw new InvalidDataException("録音断片が見つかりません。");
                 decoded = opus ? RecordingOpus.Decode(bytes, marker - RecordingOpus.Marker) : bytes;
                 if (decoded?.Length != Bytes(marker))
@@ -164,9 +167,26 @@ internal sealed class RecordingWave : Stream
     internal static Dictionary<int, int> Chunks(CallRecord call, AudioSegment segment)
     {
         var prefix = $"web-{segment.Id}-";
-        return call.DurableBatches.Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal))
+        var chunks = call.DurableBatches.Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal))
             .ToDictionary(pair => int.Parse(pair.Key[prefix.Length..], CultureInfo.InvariantCulture), pair => pair.Value);
+        var draftPrefix = $"checkpoint-{segment.Id}-";
+        foreach (var pair in call.DurableBatches.Where(p => p.Key.StartsWith(draftPrefix, StringComparison.Ordinal)))
+        {
+            chunks.TryAdd(int.Parse(pair.Key[draftPrefix.Length..], CultureInfo.InvariantCulture), pair.Value);
+        }
+
+        return chunks;
     }
+
+    /// <summary>復元時の履歴が指す確定音声または途中データの名前を選びます。</summary>
+    /// <param name="call">読み取り時点の履歴。</param>
+    /// <param name="segment">担当者の録音区間。</param>
+    /// <param name="index">5 秒単位の連番。</param>
+    /// <returns>拡張子を含まないファイル名。</returns>
+    internal static string ChunkName(CallRecord call, AudioSegment segment, int index) =>
+        !call.DurableBatches.ContainsKey($"web-{segment.Id}-{index}") &&
+        call.DurableBatches.TryGetValue($"checkpoint-{segment.Id}-{index}", out var marker)
+            ? $"{index}-checkpoint-{marker}" : index.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>音声を復号せず、確定済みのサンプル数から保存範囲と欠落を記録します。</summary>
     /// <param name="call">終了時刻を含む通話。</param>
@@ -222,6 +242,26 @@ internal sealed class RecordingWave : Stream
         var result = new byte[Block];
         foreach (var group in slices.Where(s => s.Target < start + samples && s.Target + s.Count > start).GroupBy(s => s.Key))
         {
+            if (group.First().LegacyFrame != null)
+            {
+                var json = await audio.Get($"{folder}/{group.Key}", ct)
+                    ?? throw new InvalidDataException("旧形式の録音断片が見つかりません。");
+                var frames = JsonSerializer.Deserialize<AudioChunk>(json, DataJson.Options)!.Frames;
+                foreach (var part in group)
+                {
+                    var bytes = frames[part.LegacyFrame!.Value].Bytes;
+                    var from = Math.Max(start, part.Target);
+                    var to = Math.Min(start + samples, part.Target + part.Count);
+                    for (var i = from; i < to; i++)
+                    {
+                        var sample = AudioCodec.Decode(bytes.AsSpan((i - part.Target) / 2, 1), Codec.Pcmu);
+                        BinaryPrimitives.WriteInt16LittleEndian(result.AsSpan(((i - start) * 4) + (part.Channel * 2)), sample);
+                    }
+                }
+
+                continue;
+            }
+
             var data = await audio.Get($"{folder}/{group.Key}.opusbin", ct)
                 ?? throw new InvalidDataException("AI 録音断片が見つかりません。");
             var decoded = RecordingOpus.Decode(data, RecordingOpus.Samples(data))

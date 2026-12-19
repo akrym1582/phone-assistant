@@ -91,6 +91,6 @@ internal static class AiRecording
     /// <summary>録音の元フレームを照合するための位置と状態。長さと位置は 8 kHz 単位です。</summary>
     internal sealed record Part(int Batch, int Channel, int Offset, long Index, DateTimeOffset At, int Count, string State);
 
-    /// <summary>16 kHz 換算の断片内位置と再生先。左右の時刻が異なる場合も無音を維持します。</summary>
-    internal sealed record SliceInfo(string Key, int Channel, int Source, int Target, int Count);
+    /// <summary>16 kHz 換算の断片内位置と再生先。旧 JSON の場合だけ配列内のフレーム位置も保持します。</summary>
+    internal sealed record SliceInfo(string Key, int Channel, int Source, int Target, int Count, int? LegacyFrame = null);
 }

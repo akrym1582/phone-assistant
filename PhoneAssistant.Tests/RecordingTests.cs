@@ -78,6 +78,36 @@ public sealed class RecordingTests
         int Peak(int side) => Enumerable.Range(0, 1600).Max(i => Math.Abs((int)BitConverter.ToInt16(buffer, (i * 4) + (side * 2))));
     }
 
+    /// <summary>更新をまたぐ録音で旧 JSON の発信者と新しい AI 音声を同じ時間軸に残します。</summary>
+    /// <returns>左右の配置と再生時間を確かめるタスク。</returns>
+    [Fact]
+    public async Task MixedAiBatchesPreserveLegacyFrames()
+    {
+        using var files = new TestFiles();
+        var store = files.Repository;
+        var ct = TestContext.Token;
+        var calls = new Calls(store, new PhoneOptions { BlobEndpoint = "https://blob.test" });
+        var call = await calls.Start(Id, "anonymous", Publication.Initial, ct);
+        var start = call.Started;
+        var end = start.AddMilliseconds(40);
+        await Write(store, "caller", 0, [new(0, start, new byte[160], "received")]);
+        await AiRecording.Save(store, $"{Id}/segment", 1, [new("assistant", new(1, start.AddMilliseconds(20), new byte[160], "sent"), null)], ct);
+        await calls.Update(Id, c => c with { Ended = end, Segments = [new("segment", start, end)] }, ct);
+        using var worker = new RecordingRecovery(calls, store, store, NullLogger<RecordingRecovery>.Instance);
+        await worker.Recover(Id, ct);
+        var saved = (await calls.Get(Id, ct))!;
+        await using var stream = await RecordingWave.Open(store, saved, Assert.Single(saved.Segments), ct);
+        Assert.NotNull(stream);
+        Assert.Equal(44 + (640 * 4), stream.Length);
+        stream.Position = 44;
+        var samples = new byte[640 * 4];
+        await stream.ReadExactlyAsync(samples, ct);
+        Assert.Equal(AudioCodec.Decode([0], Codec.Pcmu), BitConverter.ToInt16(samples));
+        Assert.Equal(0, BitConverter.ToInt16(samples, 2));
+        Assert.Equal(0, BitConverter.ToInt16(samples, 320 * 4));
+        Assert.Contains(Enumerable.Range(320, 320), i => BitConverter.ToInt16(samples, (i * 4) + 2) != 0);
+    }
+
     /// <summary>Speech 未設定時の文字起こしの欠落を、録音の欠落や処理待ちと区別します。</summary>
     /// <param name="endpoint">担当者の文字起こしの接続先。</param>
     /// <param name="expected">復元後の処理状態。</param>
@@ -116,6 +146,41 @@ public sealed class RecordingTests
         var restored = Assert.Single(saved.Segments);
         Assert.True(restored.Available);
         Assert.Equal(expected, restored.TranscriptionStatus);
+    }
+
+    /// <summary>未着の録音が揃えば部分録音の表示を解消し、通話中の欠落があれば残します。</summary>
+    /// <param name="dropped">通話中に復元できない欠落が発生したかどうか。</param>
+    /// <returns>遅延した音声の復元前後を照合するタスク。</returns>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateAudioOnlyClearsRecoverableGaps(bool dropped)
+    {
+        using var files = new TestFiles();
+        var store = files.Repository;
+        var calls = new Calls(store, new PhoneOptions { BlobEndpoint = "https://blob.test" });
+        var ct = TestContext.Token;
+        var start = (await calls.Start(Id, "anonymous", Publication.Initial, ct)).Started;
+        var end = start.AddMilliseconds(20);
+        await calls.Update(
+            Id,
+            old => old with
+            {
+                Record = true,
+                Ended = end,
+                Partial = dropped,
+                Segments = [new("web", start, end, OperatorAudio: true)],
+                Transfers = [new("web", "d", "t", "sales", "営業", string.Empty, "相談", start, "completed", end, start) { WebIdentity = "optest" }],
+                DurableBatches = new() { ["web-web-1"] = -1 },
+            },
+            ct);
+        using var worker = new RecordingRecovery(calls, store, store, NullLogger<RecordingRecovery>.Instance);
+        await worker.Recover(Id, ct);
+        Assert.True((await calls.Get(Id, ct))!.Partial);
+        await store.Put($"{Id}/web/0.pcm", new byte[1280], ct);
+        await calls.Update(Id, old => old with { RecordingReady = false, DurableBatches = new(old.DurableBatches) { ["web-web-0"] = 1280 } }, ct);
+        await worker.Recover(Id, ct);
+        Assert.Equal(dropped, (await calls.Get(Id, ct))!.Partial);
     }
 
     /// <summary>

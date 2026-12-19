@@ -107,9 +107,9 @@ internal sealed class OperatorTranscription(
 
         await calls.Update(
             call,
-            old => old.Segments.Any(item => item.Id == segment.Id && item.TranscriptionStatus is null &&
+            old => old.RecordingReady && old.Segments.Any(item => item.Id == segment.Id && item.Available && item.TranscriptionStatus is null &&
                     item.PlaybackRevision == segment.PlaybackRevision)
-                ? old with
+                ? (phrases.Length > 0 ? old.RefreshAnalysis() : old) with
                 {
                     Segments = [.. old.Segments.Select(item => item.Id == segment.Id ? item with { TranscriptionStatus = status } : item)],
                     Transcripts = phrases.Length == 0 ? old.Transcripts :

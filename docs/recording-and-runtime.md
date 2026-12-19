@@ -42,7 +42,7 @@ NTT CPaaS の部署転送では、AI の WebSocket が接続中でも部署を�
 
 [ブラウザー直接受電](webrtc.md)では、発信者を左、担当者を右に配置し、Opus 合計 32 kbps（各 16 kbps）で 5 秒単位で送信します。音声は Opus 断片だけを保存し、再生と文字起こしの際にサーバーが必要な断片をメモリ上で 16 kHz ステレオ WAV に復号します。既存の WAV は移行・削除せず保存期限まで利用します。両者の音声を取得できなければ欠落として記録します。
 
-AI 区間も有人区間と共通の Opus 形式（左右各 16 kbps 固定、合計 32 kbps）で保存します。Twilio と NTT CPaaS の通話経路は変更せず、録音ワーカーで 8 kHz の内部音声を圧縮します。保存間隔は既定 1 秒です。終話後に時刻・連番から再生位置を確定し、再生要求の範囲だけを 16 kHz ステレオ WAV に復号します。左は発信者、右は AI です。欠落は無音で補い、旧形式の JSON と WAV も引き続き扱います。新規録音の音声データとして保存するのは Opus 断片だけです。パケットの遅延補正分と索引の容量は別途必要です。WAV には送信済みの AI 音声が含まれます。Twilio での再生確認は管理画面の「保存範囲と再生確認」で照合できます。NTT CPaaS の録音で確認できるのは送信音声までです。一つのマーク内で発信者が聞いた長さまでは確定できません。 [録音の復元](../PhoneAssistant/Services/Recording/RecordingRecovery.cs) · [Twilio の再生確認仕様](https://www.twilio.com/docs/voice/media-streams/websocket-messages)
+AI 区間も有人区間と共通の Opus 形式（左右各 16 kbps 固定、合計 32 kbps）で保存します。Twilio と NTT CPaaS の通話経路は変更せず、録音ワーカーで 8 kHz の内部音声を圧縮します。保存間隔は既定 1 秒です。終話後に時刻・連番から再生位置を確定し、再生要求の範囲だけを 16 kHz ステレオ WAV に復号します。左は発信者、右は AI です。欠落は無音で補い、旧形式の JSON と WAV も引き続き扱います。更新をまたいで同じ区間に旧 JSON と Opus が混在する場合も、各フレームの時刻に合わせて再生します。同じ話者と連番では Opus を優先します。新規録音の音声データとして保存するのは Opus 断片だけです。パケットの遅延補正分と索引の容量は別途必要です。WAV には送信済みの AI 音声が含まれます。Twilio での再生確認は管理画面の「保存範囲と再生確認」で照合できます。NTT CPaaS の録音で確認できるのは送信音声までです。一つのマーク内で発信者が聞いた長さまでは確定できません。 [録音の復元](../PhoneAssistant/Services/Recording/RecordingRecovery.cs) · [Twilio の再生確認仕様](https://www.twilio.com/docs/voice/media-streams/websocket-messages)
 
 ## 切断・再起動・期限切れ
 
@@ -115,6 +115,7 @@ Twilio と NTT CPaaS は同じ保存先を使います。[初期インフラ定�
 | `<通話ID>/<区間ID>/map-<版>.json` | AI 区間の再生位置と断片の対応 |
 | `<通話ID>/<区間ID>/<連番>-caller.json` | 旧版の発信者の音声フレーム |
 | `<通話ID>/<区間ID>/<連番>-assistant.json` | 旧版の AI または担当者から電話へ送った音声フレーム |
+| `<通話ID>/<転送試行ID>/<番号>-checkpoint-<保存マーカー>.opusbin` | 終話後に回収した途中データ。確定版を優先し、通話の保存期限でまとめて削除します。 |
 | `<通話ID>/<転送試行ID>/<番号>.opusbin` | WebRTC 受電の [Opus 録音断片](webrtc.md#録音の保存)。5 秒で 20,084 バイト |
 | `<通話ID>/<転送試行ID>/<番号>.pcm` | 旧版の WebRTC 受電のステレオ音声。番号は 0 からの整数でゼロ埋めなし |
 | `<通話ID>/<区間ID>/<連番>-playback.json` | Twilio の再生確認や取り消しの記録 |

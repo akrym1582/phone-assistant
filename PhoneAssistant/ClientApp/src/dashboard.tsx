@@ -114,7 +114,7 @@ export function Dashboard({
         </a>
       </section>
       <div className="panel section-head flex-wrap">
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {[1, 7, 30].map((n) => (
             <Button
               key={n}
@@ -150,7 +150,7 @@ export function Dashboard({
         が応答して終了した {handled} 件です。
       </p>
       <section className="panel section">
-        <div className="section-head">
+        <div className="section-head flex-wrap">
           <h2>日別の着信</h2>
           <span className="subtle">
             {days[0]?.date} 〜 {days.at(-1)?.date}

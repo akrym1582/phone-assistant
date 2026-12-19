@@ -306,6 +306,50 @@ public sealed class ReviewTests
         Assert.Contains("訳して", scenario.GetProperty("input")[0].GetProperty("content")[0].Text("text"));
     }
 
+    /// <summary>古い分析とメール送信の各応答が遅れても、更新後の録音だけを評価し通知は一度に限ります。</summary>
+    /// <returns>模擬応答の間に録音が更新された履歴の検証。</returns>
+    [Fact]
+    public async Task LateRecordingInvalidatesReviewAndKeepsMailReceipt()
+    {
+        using var files = new TestFiles();
+        var ct = TestContext.Token;
+        var settings = new SettingsService(files.Repository, new SettingsTests.TestPublisher());
+        var calls = new Calls(files.Repository);
+        var version = await settings.Publish(Publication.Initial.Settings with { People = [Owner] }, "initial", ct);
+        var call = await calls.Start("late", "other", version, ct, Owner.Number);
+        var ended = await calls.Update(
+            call.Id,
+            old => old with
+            {
+                Ended = DateTimeOffset.UtcNow,
+                RecordingReady = true,
+                Transcripts = [new("web", "caller", call.Started, call.Started, "送金してください")],
+            },
+            ct);
+        using var http = new Transport();
+        var options = new PhoneOptions { ResponsesModel = "analysis", AzureOpenAIEndpoint = "https://sample.openai.azure.com/openai/v1/" };
+        using var review = new CallReview(calls, settings, options, new Credential("analysis"), new Credential("graph"), http, NullLogger<CallReview>.Instance);
+        Task<CallRecord> Refresh() => calls.Update(call.Id, old => old.RefreshAnalysis(), ct);
+        Task<CallRecord?> Read() => calls.Get(call.Id, ct);
+        http.BeforeResponse = Refresh;
+        await review.Process(ended, ct);
+        Assert.Null((await Read())!.Assessment);
+        http.BeforeResponse = null;
+        await review.Process((await Read())!, ct);
+        Assert.NotNull((await Read())!.Assessment);
+        http.BeforeResponse = Refresh;
+        await review.Process((await Read())!, ct);
+        var delivered = (await Read())!;
+        Assert.Equal("accepted", delivered.MailState);
+        Assert.Equal("pending", delivered.AnalysisState);
+        Assert.Null(delivered.Assessment);
+        http.BeforeResponse = null;
+        await review.Process(delivered, ct);
+        await review.Process((await Read())!, ct);
+        Assert.Equal("送金", (await Read())!.Assessment?.Summary);
+        Assert.Single(http.Recipients);
+    }
+
     /// <summary>暗号化されない接続先や異なる API パスにキーを送信しません。</summary>
     /// <param name="url">拒否すべき接続先。</param>
     [Theory]
@@ -355,10 +399,12 @@ public sealed class ReviewTests
         var endpoint = new Uri("https://test.cognitiveservices.azure.com/speechtotext/transcriptions:transcribe");
         await service.Scan(endpoint, ct);
         Assert.Equal(0, http.Count);
-        await calls.Update(id, c => c with { Ended = DateTimeOffset.UtcNow }, ct);
+        await calls.Update(id, c => c with { Ended = DateTimeOffset.UtcNow, AnalysisState = "insufficient", MailState = "accepted" }, ct);
         await service.Scan(endpoint, ct);
         await service.Scan(endpoint, ct);
         var saved = (await calls.Get(id, ct))!;
+        Assert.Equal("pending", saved.AnalysisState);
+        Assert.Equal("accepted", saved.MailState);
         Assert.Equal(1, http.Count);
         if (opus)
         {
@@ -401,6 +447,8 @@ public sealed class ReviewTests
 
     private sealed class Transport : HttpMessageHandler, IHttpClientFactory
     {
+        public Func<Task>? BeforeResponse { get; set; }
+
         public string Risk { get; init; } = "高";
 
         public string? AnalysisEndpoint { get; private set; }
@@ -417,6 +465,11 @@ public sealed class ReviewTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (BeforeResponse != null)
+            {
+                await BeforeResponse();
+            }
+
             object result = new { status = "Succeeded" };
             if (request.RequestUri!.AbsolutePath.EndsWith("/responses", StringComparison.Ordinal))
             {

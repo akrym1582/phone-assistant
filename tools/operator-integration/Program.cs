@@ -126,7 +126,10 @@ try
             await settings.Publish(prior.Settings, revised.Id, ct);
         }
 
-        await Incoming(b);
+        // 所属復帰時の重複通知を、次の待機再開の通知として消費しない。
+        var restored = await Incoming(b);
+        Check(restored.GetProperty("expires").GetDateTimeOffset() == initial[1].GetProperty("expires").GetDateTimeOffset(), "所属復帰で期限が変わった");
+        await NoIncoming(b, id);
         await SetWaiting(b, false, null);
         await Dismissed(b, id);
         await SetWaiting(b, true, "sales");

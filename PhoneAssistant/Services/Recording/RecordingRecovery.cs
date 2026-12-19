@@ -105,6 +105,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                 }
 
                 Dictionary<(int Channel, long Index), AiRecording.Part> parts = [];
+                Dictionary<(int Channel, long Index), AiRecording.SliceInfo> legacy = [];
                 Dictionary<long, AudioFrame> caller = [];
                 Dictionary<long, AudioFrame> assistant = [];
                 Dictionary<long, AudioFrame> states = [];
@@ -139,16 +140,30 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
 
                     var chunk = JsonSerializer.Deserialize<AudioChunk>(bytes, DataJson.Options)!;
                     var track = chunk.Track switch { "caller" => caller, "assistant" => assistant, _ => states };
-                    foreach (var frame in chunk.Frames)
+                    for (var i = 0; i < chunk.Frames.Length; i++)
                     {
-                        track.TryAdd(frame.Index, frame);
+                        var frame = chunk.Frames[i];
+                        if (track.TryAdd(frame.Index, frame) && track != states && frame.Bytes.Length > 0)
+                        {
+                            var channel = track == caller ? 0 : 1;
+                            var target = Math.Max(0, (int)Math.Round((frame.At - segment.Started).TotalMilliseconds * 8));
+                            legacy.Add((channel, frame.Index), new(Path.GetFileName(key), channel, 0, target * 2, frame.Bytes.Length * 2, i));
+                        }
                     }
                 }
 
                 if (parts.Count > 0)
                 {
                     var version = AiRecording.Prefix + revision;
-                    var map = AiRecording.Map(segment.Started, parts.Values);
+
+                    // 旧形式のフレームは元の JSON を参照し、同一連番を二重に再生しない。
+                    foreach (var (channel, index) in parts.Keys)
+                    {
+                        (channel == 0 ? caller : assistant).Remove(index);
+                        legacy.Remove((channel, index));
+                    }
+
+                    var map = AiRecording.Map(segment.Started, parts.Values).Concat(legacy.Values).ToArray();
                     await audio.Put($"{id}/{segment.Id}/map-{version}.json", JsonSerializer.SerializeToUtf8Bytes(map, DataJson.Options), ct);
                     streamed.Add(segment.Id, version);
                     available.Add(segment.Id);
@@ -204,6 +219,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                 available.Add(segment.Id);
             }
 
+            var gaps = ranges.Any(r => r.Kind is "missing" or "sent" or "cleared");
             await calls.Update(
                 id,
                 old => old.RecordingReady || old.Ended != call.Ended || !old.Segments.SequenceEqual(call.Segments) ||
@@ -213,7 +229,8 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                     : old with
                 {
                     Ranges = [.. ranges.OrderBy(range => range.From)],
-                    Partial = old.Partial || ranges.Any(r => r.Kind is "missing" or "sent" or "cleared"),
+                    Partial = (old.Partial && !old.PartialFromRecovery) || gaps,
+                    PartialFromRecovery = gaps && (!old.Partial || old.PartialFromRecovery),
                     Segments = [.. old.Segments.Select(segment => available.Contains(segment.Id)
                         ? segment with
                         {
@@ -359,7 +376,8 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
         {
             var start = segment.Started.AddSeconds(i * 5);
             var marker = chunks.GetValueOrDefault(i);
-            var bytes = marker > 0 ? await audio.Get($"{call.Id}/{segment.Id}/{i}.pcm", ct) : null;
+            var name = RecordingWave.ChunkName(call, segment, i);
+            var bytes = marker > 0 ? await audio.Get($"{call.Id}/{segment.Id}/{name}.pcm", ct) : null;
             if (bytes == null)
             {
                 ranges.Add(new(start, start.AddSeconds(5), "missing", "operator"));
