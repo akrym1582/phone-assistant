@@ -30,10 +30,9 @@ internal interface ITransferProvider
     /// <summary>予約を確保した後に一度だけ転送を開始します。</summary>
     /// <param name="call">着信の履歴キー。</param>
     /// <param name="attempt">保存済みの転送試行。</param>
-    /// <param name="target">番号を解決した部署。</param>
     /// <param name="ct">委任の中止通知。</param>
     /// <returns>通話側が次に実行する処理。</returns>
-    Task<TransferAction> Start(string call, Transfer attempt, Department target, CancellationToken ct);
+    Task<TransferAction> Start(string call, Transfer attempt, CancellationToken ct);
 
     /// <summary>応対を終えた元の着信を切断します。</summary>
     /// <param name="call">着信の履歴キー。</param>

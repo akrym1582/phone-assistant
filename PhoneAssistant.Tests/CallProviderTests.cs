@@ -20,7 +20,8 @@ public sealed partial class CallTests
         var ntt = Assert.IsAssignableFrom<ITransferProvider>(providers.For("NTabc"));
         var target = DepartmentSettings().Departments[0];
         Assert.True(ntt.CanDial(target));
-        Assert.False(ntt.CanDial(target with { WebReception = true }));
+        Assert.True(ntt.CanDial(target with { WebReception = true }));
+        Assert.False(ntt.CanDial(target with { WebReception = true, Enabled = false }));
         Assert.True(twilio.CanDial(target with { WebReception = true }));
         Assert.False(twilio.CanDial(target with { Enabled = false }));
         Assert.False(ntt.CanDial(target with { Enabled = false }));

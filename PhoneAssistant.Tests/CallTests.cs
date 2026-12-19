@@ -593,7 +593,7 @@ public sealed partial class CallTests
     }
 
     /// <summary>
-    /// 電話の音声による割り込みを実際の WebSocket で流し、クリア後のマークが再生済みとして残らないことを確認します。
+    /// 電話の音声による割り込みを実際の WebSocket で流し、クリア直後も新しい音声を送り、古いマークを再生済みにしないことを確認します。
     /// </summary>
     /// <returns>音声イベントと録音の確認状態を検証するタスク。</returns>
     [Fact]
@@ -617,6 +617,10 @@ public sealed partial class CallTests
             await twilio.Send(new { @event = "media", media = new { timestamp = i * 20, payload = speech } }, ct);
         }
 
+        Assert.Equal("clear", (await twilio.Receive(ct))!.Value.Text("event"));
+        await liveConnection.Send(new { type = "session.output_audio.delta", delta = speech }, ct);
+        Assert.Equal(speech, (await twilio.Receive(ct))!.Value.GetProperty("media").Text("payload"));
+        Assert.NotEqual(mark, (await twilio.Receive(ct))!.Value.GetProperty("mark").Text("name"));
         Assert.Equal("clear", (await twilio.Receive(ct))!.Value.Text("event"));
         await twilio.Send(new { @event = "mark", mark = new { name = mark } }, ct);
         await EndMedia(twilio, liveConnection, ct);
@@ -726,12 +730,14 @@ public sealed partial class CallTests
     /// <param name="record">その着信で録音するかどうか。</param>
     /// <param name="liveCaptions">認証に失敗する模擬 Speech リソースを設定するかどうか。</param>
     /// <param name="captionStatus">音声と併せて担当者に通知する字幕の状態。</param>
+    /// <param name="ntt">NTT の電話発信を無効にしてブラウザーだけで転送する場合は真。</param>
     /// <returns>模擬電話とブラウザーを同じ着信に接続して検証するタスク。</returns>
     [Theory]
-    [InlineData(true, false, "unconfigured")]
-    [InlineData(true, true, "error")]
-    [InlineData(false, true, "unrecorded")]
-    public async Task BrowserTransferAcceptsOneOperatorAndReturnsToAiOnDisconnect(bool record, bool liveCaptions, string captionStatus)
+    [InlineData(true, false, "unconfigured", false)]
+    [InlineData(true, false, "unconfigured", true)]
+    [InlineData(true, true, "error", false)]
+    [InlineData(false, true, "unrecorded", false)]
+    public async Task BrowserTransferAcceptsOneOperatorAndReturnsToAiOnDisconnect(bool record, bool liveCaptions, string captionStatus, bool ntt)
     {
         const string tenant = "00000000-0000-0000-0000-000000000001";
         const string first = "00000000-0000-0000-0000-000000000002";
@@ -754,8 +760,11 @@ public sealed partial class CallTests
         Assert.Equal("sales", (await ReadHub(b, "invocationId", "ready")).GetProperty("result")[0].GetString());
 
         var calls = app.Services.GetRequiredService<Calls>();
-        await calls.Start(Id, "+819012345678", publication, ct);
-        using var twilio = await OpenMedia(app, await InitialToken(app, ct), ct);
+        var call = ntt ? "NTabc" : Id;
+        app.Services.GetRequiredService<PhoneOptions>().NttCpaasTransferEnabled = false;
+        await calls.Start(call, "+819012345678", publication, ct);
+        using var media = ntt ? await OpenNttTestMedia(app, call, ct) : null;
+        using var twilio = ntt ? null : await OpenMedia(app, await InitialToken(app, ct), ct);
         var liveConnection = await StartAzureLive(app, ct);
         await Delegate("list", "list_departments", """{"purpose":"見積もり"}""");
         await Delegate("transfer", "request_transfer", """{"departmentId":"sales","confirmed":true,"purpose":"見積もり"}""");
@@ -802,26 +811,46 @@ public sealed partial class CallTests
 
         Array.Fill(frame, (byte)0x24);
         await browser.SendAsync(frame.AsMemory(), WebSocketMessageType.Binary, true, ct);
-        string? output = null;
-        while (output?.Length != 216)
+        if (media != null)
         {
-            var message = (await twilio.Receive(ct))!.Value;
-            if (message.Text("event") == "media")
+            // 呼び出し音の後に担当者の一定音が L16 で届くまで読みます。
+            do
             {
-                output = message.GetProperty("media").Text("payload");
+                Assert.Equal(320, (await media.ReceiveAsync(frame.AsMemory(), ct)).Count);
             }
+            while (frame[0] == 0 || !frame.AsSpan(2).SequenceEqual(frame.AsSpan(0, 318)));
+        }
+        else
+        {
+            string? output = null;
+            while (output?.Length != 216)
+            {
+                var message = (await twilio!.Receive(ct))!.Value;
+                if (message.Text("event") == "media")
+                {
+                    output = message.GetProperty("media").Text("payload");
+                }
+            }
+
+            Assert.Equal(160, Convert.FromBase64String(output).Length);
         }
 
-        Assert.Equal(160, Convert.FromBase64String(output).Length);
         await browser.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "disconnect", ct);
         Assert.Contains("operator-disconnected", (await liveConnection.Receive("session.instructions.append", ct)).Text("instructions"));
-        var saved = (await calls.Get(Id, ct))!;
+        var saved = (await calls.Get(call, ct))!;
         Assert.Equal("answering", saved.Status);
         var transfer = Assert.Single(saved.Transfers);
         Assert.Equal($"{tenant}/{winner}", transfer.OperatorId);
         Assert.Equal("operator-disconnected", transfer.Result);
         var segment = Assert.Single(saved.Segments, segment => segment.OperatorAudio && segment.Ended is not null);
-        await twilio.Send(new { @event = "stop" }, ct);
+        Assert.Null(transfer.Ntt);
+        if (media != null)
+        {
+            await EndNttMedia(media, liveConnection, ct);
+            return;
+        }
+
+        await twilio!.Send(new { @event = "stop" }, ct);
         _ = await liveConnection.Receive("session.close", ct);
         await liveConnection.Send(new { type = "session.closed" }, ct);
         while (await twilio.Receive(ct) is not null)
@@ -837,7 +866,7 @@ public sealed partial class CallTests
 
         await EndTwilio(app);
         await app.Services.GetRequiredService<RecordingRecovery>().Recover(Id, ct);
-        var restored = Assert.Single((await calls.Get(Id, ct))!.Segments, item => item.Id == segment.Id);
+        var restored = Assert.Single((await calls.Get(call, ct))!.Segments, item => item.Id == segment.Id);
         Assert.True(restored.Available);
         var wav = await app.Services.GetRequiredService<IAudioStore>().Get(restored.PlaybackKey(Id), ct);
         Assert.NotNull(wav);
@@ -1301,9 +1330,17 @@ public sealed partial class CallTests
         var frame = await media.ReceiveAsync(buffer.AsMemory(), ct);
         Assert.Equal(WebSocketMessageType.Binary, frame.MessageType);
         Assert.Equal(320, frame.Count);
+
+        // 発話判定に必要な連続フレームを送り、直後の AI 音声が回線に届くことを確認します。
+        await media.SendAsync(buffer.AsMemory(), WebSocketMessageType.Binary, true, ct);
         await media.SendAsync(buffer.AsMemory(), WebSocketMessageType.Binary, true, ct);
         var input = await liveConnection.Receive("session.input_audio.append", ct);
         Assert.Equal(new byte[160], Convert.FromBase64String(input.Text("audio")));
+        await liveConnection.Receive("session.input_audio.append", ct);
+        await liveConnection.Send(new { type = "session.output_audio.delta", delta = input.Text("audio") }, ct);
+        var reply = new byte[320];
+        Assert.Equal(320, (await media.ReceiveAsync(reply.AsMemory(), ct)).Count);
+        Assert.Equal(buffer, reply);
         await EndNttMedia(media, liveConnection, ct);
     }
 

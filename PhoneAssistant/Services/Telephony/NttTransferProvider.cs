@@ -14,7 +14,7 @@ internal sealed class NttTransferProvider(NttCpaas api) : ITransferProvider
     };
 
     /// <inheritdoc/>
-    public bool CanDial(Department target) => api.CanDial(target);
+    public bool CanDial(Department target) => target.WebReception ? api.Enabled && target.Enabled : api.CanDial(target);
 
     /// <inheritdoc/>
     public Transfer Prepare(Transfer attempt) => attempt with { Ntt = new("reserved", attempt.Started.AddSeconds(20)) };
@@ -24,7 +24,7 @@ internal sealed class NttTransferProvider(NttCpaas api) : ITransferProvider
         call.Status == "answering" && call.Ntt != null && call.PublicationId == publication.Id;
 
     /// <inheritdoc/>
-    public Task<TransferAction> Start(string call, Transfer attempt, Department target, CancellationToken ct) => Task.FromResult(TransferAction.Conference);
+    public Task<TransferAction> Start(string call, Transfer attempt, CancellationToken ct) => Task.FromResult(TransferAction.Conference);
 
     /// <inheritdoc/>
     public Task Hangup(string call, CancellationToken ct) => api.Send(call, "hangup", new { }, ct);
