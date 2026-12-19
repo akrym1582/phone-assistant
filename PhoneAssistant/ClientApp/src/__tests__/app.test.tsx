@@ -482,6 +482,8 @@ describe("受電履歴", () => {
               operatorAudio: true,
               transcriptionStatus: "missing",
             },
+            { id: "segment-b", started, available: true, operatorAudio: false },
+            { id: "segment-c", started, available: false },
           ],
           ranges: [
             { from: started, to: ended, kind: "missing", track: "caller" },
@@ -530,6 +532,23 @@ describe("受電履歴", () => {
     expect(container.querySelector("audio")).toHaveAttribute(
       "src",
       "/api/calls/" + call.id + "/recordings/segment-a",
+    );
+    const link = screen.getByRole("link", {
+      name: "区間 1 の Opus をダウンロード",
+    });
+    expect(link).toHaveAttribute("download");
+    expect(link).toHaveAttribute(
+      "href",
+      "/api/calls/" + call.id + "/recordings/segment-a?download=true",
+    );
+    expect(
+      screen.getAllByRole("link", { name: /Opus をダウンロード/ }),
+    ).toHaveLength(2);
+    expect(
+      screen.getByRole("link", { name: "区間 2 の Opus をダウンロード" }),
+    ).toHaveAttribute(
+      "href",
+      "/api/calls/" + call.id + "/recordings/segment-b?download=true",
     );
     await user.click(screen.getByRole("button", { name: "履歴へ戻る" }));
     expect(await screen.findByRole("cell", { name: call.from })).toBeVisible();

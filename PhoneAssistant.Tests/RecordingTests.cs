@@ -65,6 +65,16 @@ public sealed class RecordingTests
         Assert.Equal(0, Peak(0));
         Assert.True(Peak(1) > 1000);
 
+        wav.Position = 0;
+        using var output = new MemoryStream();
+        await RecordingDownload.Write(wav, output, ct);
+        var opus = output.ToArray();
+        Assert.Equal(new byte[] { 1, 2, 0, 0, 1 }, opus[46..51]);
+        var skip = BitConverter.ToUInt16(opus, 38);
+        var last = opus.AsSpan().LastIndexOf("OggS"u8);
+        Assert.Equal(4, opus[last + 5]);
+        Assert.Equal(6 * 48000L, BitConverter.ToInt64(opus, last + 6) - skip);
+
         int Peak(int side) => Enumerable.Range(0, 1600).Max(i => Math.Abs((int)BitConverter.ToInt16(buffer, (i * 4) + (side * 2))));
     }
 

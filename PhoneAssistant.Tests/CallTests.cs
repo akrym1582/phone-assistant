@@ -873,6 +873,15 @@ public sealed partial class CallTests
                 Assert.Equal("missing", segment.TranscriptionStatus);
                 Assert.True(segment.Available);
                 var playback = $"/api/calls/{call}/recordings/{invite}";
+                using var download = await client.GetAsync(playback + "?download=true", ct);
+                download.EnsureSuccessStatusCode();
+                Assert.Equal("audio/ogg", download.Content.Headers.ContentType?.MediaType);
+                Assert.Equal("attachment", download.Content.Headers.ContentDisposition?.DispositionType);
+                Assert.EndsWith($"-operator-{invite}.opus", download.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
+                var opus = await download.Content.ReadAsByteArrayAsync(ct);
+                Assert.True(opus.AsSpan().StartsWith("OggS"u8));
+                Assert.True(opus.AsSpan(28).StartsWith("OpusHead"u8));
+                Assert.Equal(2, opus[37]);
                 var wav = await client.GetByteArrayAsync(playback, ct);
                 Assert.Equal(16000, BitConverter.ToInt32(wav, 24));
                 if (interrupted)
