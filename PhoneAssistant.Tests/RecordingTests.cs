@@ -244,6 +244,30 @@ public sealed class RecordingTests
         Assert.Equal("伝言", Assert.Single((await calls.Get(Id, ct))!.Transcripts).Text);
     }
 
+    /// <summary>途中からの再生では要求外の断片を読まず、欠落部分の無音と後続の位置を維持します。</summary>
+    /// <returns>シーク後に読み取った音声の確認。</returns>
+    [Fact]
+    public async Task OpusSeekSkipsEarlierBlobs()
+    {
+        using var files = new TestFiles();
+        var ct = TestContext.Token;
+        var segment = new AudioSegment("web", DateTimeOffset.UtcNow, PlaybackRevision: BrowserWave.Prefix + "test");
+        var call = new CallRecord(Id, "anonymous", segment.Started, "initial", "initial")
+        {
+            DurableBatches = new() { ["web-web-0"] = BrowserOpus.Marker + 80000, ["web-web-2"] = BrowserOpus.Marker + 3200, ["web-web-3"] = -1 },
+        };
+        var bytes = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "stereo-tones.opusbin"), ct);
+        await files.Repository.Put($"{Id}/web/2.opusbin", bytes, ct);
+        await using var stream = await BrowserWave.Open(files.Repository, call, segment, ct);
+        Assert.NotNull(stream);
+        Assert.Equal(44 + 640000 + 12800, stream.Length);
+        stream.Seek(-12804, SeekOrigin.End);
+        var tail = new byte[12804];
+        await stream.ReadExactlyAsync(tail, ct);
+        Assert.Equal(new byte[4], tail[..4]);
+        Assert.Equal(BrowserOpus.Decode(bytes, 3200), tail[4..]);
+    }
+
     private static Task Write(IAudioStore store, string track, int index, AudioFrame[] frames) =>
         store.Put(
             $"{Id}/segment/{index:D8}-{track}.json",

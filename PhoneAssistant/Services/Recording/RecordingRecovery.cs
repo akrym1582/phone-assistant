@@ -77,12 +77,25 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
             List<TimeRange> ranges = [];
             List<Transcript> transcripts = [];
             HashSet<string> available = [];
+            HashSet<string> streamed = [];
             var revision = Guid.NewGuid().ToString("N");
             foreach (var segment in call.Segments.OrderBy(segment => segment.Started))
             {
                 if (segment.OperatorAudio && call.Transfers.Any(t => t.Id == segment.Id && t.WebIdentity != null))
                 {
-                    if (call.Record && calls.RecordingConfigured && await BrowserWave(call, segment, ranges, ct) is { } wav)
+                    if (!call.Record || !calls.RecordingConfigured)
+                    {
+                        continue;
+                    }
+
+                    var chunks = BrowserWave.Chunks(call, segment);
+                    if (chunks.Values.Any(value => value > BrowserOpus.Marker))
+                    {
+                        BrowserWave.Describe(call, segment, chunks, ranges);
+                        streamed.Add(segment.Id);
+                        available.Add(segment.Id);
+                    }
+                    else if (await LegacyWave(call, segment, chunks, ranges, ct) is { } wav)
                     {
                         await audio.Put((segment with { PlaybackRevision = revision }).PlaybackKey(id), wav, ct);
                         available.Add(segment.Id);
@@ -176,7 +189,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                         ? segment with
                         {
                             Available = true,
-                            PlaybackRevision = revision,
+                            PlaybackRevision = streamed.Contains(segment.Id) ? BrowserWave.Prefix + revision : revision,
                             TranscriptionStatus = segment.OperatorAudio && segment.TranscriptionStatus == null && string.IsNullOrWhiteSpace(options?.OperatorSpeechEndpoint)
                                 ? "missing" : segment.TranscriptionStatus,
                         }
@@ -192,6 +205,29 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
         {
             gate.Release();
         }
+    }
+
+    /// <summary>PCM 本体を読み込まずにステレオ WAV の先頭を生成します。</summary>
+    /// <param name="length">音声のバイト数。</param>
+    /// <param name="rate">サンプリング周波数。</param>
+    /// <returns>44 バイトのヘッダー。</returns>
+    internal static byte[] Header(int length, int rate)
+    {
+        using var output = new MemoryStream(44);
+        using var writer = new BinaryWriter(output, Encoding.ASCII, leaveOpen: true);
+        writer.Write("RIFF"u8);
+        writer.Write(36 + length);
+        writer.Write("WAVEfmt "u8);
+        writer.Write(16);
+        writer.Write((short)1);
+        writer.Write((short)2);
+        writer.Write(rate);
+        writer.Write(rate * 4);
+        writer.Write((short)4);
+        writer.Write((short)16);
+        writer.Write("data"u8);
+        writer.Write(length);
+        return output.ToArray();
     }
 
     /// <summary>
@@ -260,22 +296,10 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
 
     private static byte[] Stereo(byte[] sound, int rate)
     {
-        using var output = new MemoryStream(44 + sound.Length);
-        using var writer = new BinaryWriter(output, Encoding.ASCII, leaveOpen: true);
-        writer.Write("RIFF"u8);
-        writer.Write(36 + sound.Length);
-        writer.Write("WAVEfmt "u8);
-        writer.Write(16);
-        writer.Write((short)1);
-        writer.Write((short)2);
-        writer.Write(rate);
-        writer.Write(rate * 4);
-        writer.Write((short)4);
-        writer.Write((short)16);
-        writer.Write("data"u8);
-        writer.Write(sound.Length);
-        writer.Write(sound);
-        return output.ToArray();
+        var result = new byte[44 + sound.Length];
+        Header(sound.Length, rate).CopyTo(result, 0);
+        sound.CopyTo(result, 44);
+        return result;
     }
 
     private static void AppendRange(List<TimeRange> ranges, DateTimeOffset from, DateTimeOffset to, string kind, string track)
@@ -290,11 +314,8 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
         }
     }
 
-    private async Task<byte[]?> BrowserWave(CallRecord call, AudioSegment segment, List<TimeRange> ranges, CancellationToken ct)
+    private async Task<byte[]?> LegacyWave(CallRecord call, AudioSegment segment, Dictionary<int, int> chunks, List<TimeRange> ranges, CancellationToken ct)
     {
-        var prefix = $"web-{segment.Id}-";
-        var chunks = call.DurableBatches.Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal))
-            .ToDictionary(pair => int.Parse(pair.Key[prefix.Length..], System.Globalization.CultureInfo.InvariantCulture), pair => pair.Value);
         var count = chunks.Keys.DefaultIfEmpty(-1).Max() + 1;
         var complete = chunks.GetValueOrDefault(count - 1) == -1;
         if (chunks.GetValueOrDefault(count - 1) < 0)
@@ -309,14 +330,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
         {
             var start = segment.Started.AddSeconds(i * 5);
             var marker = chunks.GetValueOrDefault(i);
-            var opus = marker > BrowserOpus.Marker;
-            var extension = opus ? "opusbin" : "pcm";
-            var bytes = marker > 0 ? await audio.Get($"{call.Id}/{segment.Id}/{i}.{extension}", ct) : null;
-            if (opus && bytes != null)
-            {
-                bytes = BrowserOpus.Decode(bytes, marker - BrowserOpus.Marker);
-            }
-
+            var bytes = marker > 0 ? await audio.Get($"{call.Id}/{segment.Id}/{i}.pcm", ct) : null;
             if (bytes == null)
             {
                 ranges.Add(new(start, start.AddSeconds(5), "missing", "operator"));

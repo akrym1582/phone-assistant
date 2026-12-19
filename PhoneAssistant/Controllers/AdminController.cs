@@ -277,7 +277,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
             return NotFound();
         }
 
-        return await audio.Get(recording.PlaybackKey(id), ct) is { } wav
+        return await BrowserWave.Open(audio, call, recording, ct) is { } wav
             ? File(wav, "audio/wav", enableRangeProcessing: true) : NotFound();
     }
 

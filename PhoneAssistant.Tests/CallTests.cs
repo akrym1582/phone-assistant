@@ -872,13 +872,20 @@ public sealed partial class CallTests
                 var segment = (await calls.Get(call, ct))!.Segments.Single(s => s.Id == invite);
                 Assert.Equal("missing", segment.TranscriptionStatus);
                 Assert.True(segment.Available);
-                var wav = await app.Services.GetRequiredService<IAudioStore>().Get(segment.PlaybackKey(call), ct);
-                Assert.NotNull(wav);
+                var playback = $"/api/calls/{call}/recordings/{invite}";
+                var wav = await client.GetByteArrayAsync(playback, ct);
                 Assert.Equal(16000, BitConverter.ToInt32(wav, 24));
                 if (interrupted)
                 {
                     Assert.Equal(payload, await app.Services.GetRequiredService<IAudioStore>().Get($"{call}/{invite}/0.opusbin", ct));
                     Assert.Equal(44 + (3200 * 4), wav.Length);
+                    using var seek = new HttpRequestMessage(HttpMethod.Get, playback);
+                    seek.Headers.Range = new(100, 199);
+                    using var range = await client.SendAsync(seek, ct);
+                    Assert.Equal(HttpStatusCode.PartialContent, range.StatusCode);
+                    Assert.Equal(wav[100..200], await range.Content.ReadAsByteArrayAsync(ct));
+                    var keys = await app.Services.GetRequiredService<IAudioStore>().List($"{call}/{invite}/", ct).ToArrayAsync(ct);
+                    Assert.Equal($"{call}/{invite}/0.opusbin", Assert.Single(keys));
                     Assert.Equal(2, BitConverter.ToInt16(wav, 22));
 
                     // 左 440 Hz、右 1000 Hz。圧縮による振幅の変化を許容して主成分を確認する。
