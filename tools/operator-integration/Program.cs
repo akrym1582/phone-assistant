@@ -134,9 +134,13 @@ try
             await settings.Publish(prior.Settings, revised.Id, ct);
         }
 
+        // 所属復帰と待機再開は別の通知。確保前の通知を後続の検証に残さない。
+        await Incoming(b);
         await SetWaiting(b, false, null);
+        await Dismissed(b, id);
         await SetWaiting(b, true, "sales");
         await Incoming(b);
+        await NoIncoming(b, id);
     }
 
     var results = await Task.WhenAll(Accept(a), Accept(b));
