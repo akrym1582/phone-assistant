@@ -293,7 +293,7 @@ export function CaseSummary() {
     refreshInterval: 30000,
   });
   return data && Object.keys(data).length ? (
-    <section className="cc cc-actions">
+    <section className="cc cc-actions panel message">
       {Object.entries(data).map(([k, v]) => (
         <a href={"#cases/" + encodeURIComponent(k)} key={k}>
           {k} <strong>{v}</strong>
