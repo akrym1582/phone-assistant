@@ -291,6 +291,50 @@ public sealed class ReviewTests
     public void RejectInvalidEndpoint(string url) =>
         Assert.Throws<InvalidOperationException>(() => AzureInference.LiveEndpoint(new PhoneOptions { AzureOpenAIEndpoint = url }));
 
+    /// <summary>有人音声は終話後に限り、左右の話者を分離して文字起こしします。</summary>
+    /// <returns>模擬 Speech への送信と履歴の照合。</returns>
+    [Fact]
+    public async Task TranscribeAfterHangup()
+    {
+        using var files = new TestFiles();
+        var ct = TestContext.Token;
+        var calls = new Calls(files.Repository);
+        const string id = "CA00000000000000000000000000000010";
+        var segment = new AudioSegment("web", DateTimeOffset.UtcNow, Available: true, OperatorAudio: true);
+        await calls.Start(id, "anonymous", Publication.Initial, ct);
+        await calls.Update(id, c => c with { Record = true, RecordingReady = true, Segments = [segment] }, ct);
+        await files.Repository.Put(segment.PlaybackKey(id), [1, 2, 3, 4], ct);
+        using var http = new Speech();
+        using var service = new OperatorTranscription(new(), calls, files.Repository, new Credential("test"), http, NullLogger<OperatorTranscription>.Instance, files.Repository);
+        var endpoint = new Uri("https://test.cognitiveservices.azure.com/speechtotext/transcriptions:transcribe");
+        await service.Scan(endpoint, ct);
+        Assert.Equal(0, http.Count);
+        await calls.Update(id, c => c with { Ended = DateTimeOffset.UtcNow }, ct);
+        await service.Scan(endpoint, ct);
+        await service.Scan(endpoint, ct);
+        var saved = (await calls.Get(id, ct))!;
+        Assert.Equal(1, http.Count);
+        Assert.Equal("completed", saved.Segments.Single().TranscriptionStatus);
+        Assert.Equal(new[] { "caller", "operator" }, saved.Transcripts.Select(t => t.Speaker));
+    }
+
+    private sealed class Speech : HttpMessageHandler, IHttpClientFactory
+    {
+        public int Count { get; private set; }
+
+        public HttpClient CreateClient(string name) => new(this, false);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Count++;
+            Assert.Equal("Bearer test", request.Headers.Authorization?.ToString());
+            var body = Assert.IsType<MultipartFormDataContent>(request.Content);
+            Assert.Contains("\"channels\":[0,1]", await body.Last().ReadAsStringAsync(cancellationToken));
+            var phrases = new[] { new { channel = 0, text = "相談です" }, new { channel = 1, text = "承ります" } };
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { phrases }) };
+        }
+    }
+
     private sealed class Credential(string token) : TokenCredential
     {
         public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) => new(token, DateTimeOffset.MaxValue);

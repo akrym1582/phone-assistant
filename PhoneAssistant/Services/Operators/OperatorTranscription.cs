@@ -20,11 +20,32 @@ internal sealed class OperatorTranscription(
     PhoneOptions options, Calls calls, IAudioStore audio, TokenCredential credential,
     IHttpClientFactory http, ILogger<OperatorTranscription> log, IRecords records) : BackgroundService
 {
+    /// <summary>保存済みの担当者音声を終了後にだけ認識します。</summary>
+    /// <param name="endpoint">検証済みの Speech API。</param>
+    /// <param name="stoppingToken">停止通知。</param>
+    /// <returns>認識と履歴保存の完了。</returns>
+    internal async Task Scan(Uri endpoint, CancellationToken stoppingToken)
+    {
+        await foreach (var call in calls.Candidates("c.data.recordingReady AND c.data.record AND EXISTS(SELECT VALUE s FROM s IN c.data.segments WHERE s.operatorAudio AND s.available AND IS_NULL(s.transcriptionStatus))", stoppingToken))
+        {
+            if (!call.Record || !call.RecordingReady || call.Ended is null ||
+                call.Started.AddDays(call.RetentionDays) <= DateTimeOffset.UtcNow)
+            {
+                continue;
+            }
+
+            foreach (var segment in call.Segments.Where(s => s.OperatorAudio && s.Available && s.TranscriptionStatus is null))
+            {
+                await Process(call.Id, segment, endpoint, stoppingToken);
+            }
+        }
+    }
+
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!Uri.TryCreate(options.OperatorSpeechEndpoint, UriKind.Absolute, out var origin) ||
-            origin.Scheme != Uri.UriSchemeHttps ||
+            origin.Scheme != Uri.UriSchemeHttps || !origin.IsDefaultPort || origin.UserInfo.Length != 0 ||
             !origin.Host.EndsWith(".cognitiveservices.azure.com", StringComparison.OrdinalIgnoreCase))
         {
             if (!string.IsNullOrWhiteSpace(options.OperatorSpeechEndpoint))
@@ -35,25 +56,13 @@ internal sealed class OperatorTranscription(
             return;
         }
 
-        var endpoint = new Uri(origin, "/speechtotext/transcriptions:transcribe?api-version=2025-10-15");
+        var endpoint = new Uri(origin, "/speechtotext/transcriptions:transcribe?api-version=" + Uri.EscapeDataString(options.OperatorSpeechApiVersion));
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             try
             {
-                await foreach (var call in calls.Candidates("c.data.recordingReady AND c.data.record AND EXISTS(SELECT VALUE s FROM s IN c.data.segments WHERE s.operatorAudio AND s.available AND IS_NULL(s.transcriptionStatus))", stoppingToken))
-                {
-                    if (!call.Record || !call.RecordingReady || call.Ended is null ||
-                        call.Started.AddDays(call.RetentionDays) <= DateTimeOffset.UtcNow)
-                    {
-                        continue;
-                    }
-
-                    foreach (var segment in call.Segments.Where(s => s.OperatorAudio && s.Available && s.TranscriptionStatus is null))
-                    {
-                        await Process(call.Id, segment, endpoint, stoppingToken);
-                    }
-                }
+                await Scan(endpoint, stoppingToken);
             }
             catch (Exception e) when (!stoppingToken.IsCancellationRequested)
             {
@@ -76,7 +85,18 @@ internal sealed class OperatorTranscription(
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromMinutes(2));
-            phrases = await Transcribe(segment, wav, endpoint, deadline.Token);
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    phrases = await Transcribe(segment, wav, endpoint, deadline.Token);
+                    break;
+                }
+                catch (HttpRequestException e) when (attempt < 2 && e.StatusCode is null or System.Net.HttpStatusCode.TooManyRequests or >= System.Net.HttpStatusCode.InternalServerError)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(2 << attempt), deadline.Token);
+                }
+            }
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {

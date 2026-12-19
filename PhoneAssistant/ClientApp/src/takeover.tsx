@@ -83,10 +83,7 @@ function CallControls({ id }: { id: string }) {
             setState("connected");
             setNotice("");
           },
-          retrying() {
-            setState("connecting");
-            setNotice("音声接続を復旧しています。");
-          },
+          notice: setNotice,
           finished: () => finish("担当者の音声接続が終了しました。"),
         },
       );

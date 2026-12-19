@@ -75,8 +75,8 @@ public sealed partial class NttCpaas
     /// <returns>部署側の通話 ID。</returns>
     internal async Task<string> Dial(NttLink link, Transfer item, CancellationToken ct)
     {
-        var number = SettingsService.NormalizeNumber(item.Number) ?? throw new InvalidDataException();
-        if (Accepts(number))
+        var number = SettingsService.NormalizeNumber(item.Number);
+        if (item.WebIdentity == null ? number == null || Accepts(number) : !Browser)
         {
             throw new InvalidDataException();
         }
@@ -88,7 +88,7 @@ public sealed partial class NttCpaas
             {
                 callRequest = new
                 {
-                    endpoint = new { type = "PHONE", phoneNumber = number[1..] },
+                    endpoint = item.WebIdentity is { } identity ? (object)new { type = "WEBRTC", identity } : new { type = "PHONE", phoneNumber = number![1..] },
                     from = From,
                     connectTimeout = 20,
                     customData = new { transferId = item.Id },

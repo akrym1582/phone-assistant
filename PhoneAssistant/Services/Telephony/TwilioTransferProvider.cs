@@ -12,7 +12,22 @@ internal sealed class TwilioTransferProvider(Telephony phone, ITwilioUpdates upd
     public Prompts Configure(Prompts prompts, Department[] departments) => prompts;
 
     /// <inheritdoc/>
-    public bool CanDial(Department target) => target.Enabled;
+    public Department? Resolve(Department target)
+    {
+        if (!target.Enabled)
+        {
+            return null;
+        }
+
+        if (target.WebReception && phone.Browser)
+        {
+            return target;
+        }
+
+        var number = SettingsService.NormalizeNumber(target.Number);
+        return number != null && !phone.Self(number)
+            ? target with { WebReception = false, Number = number } : null;
+    }
 
     /// <inheritdoc/>
     public Transfer Prepare(Transfer attempt) => attempt;

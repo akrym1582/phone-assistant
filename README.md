@@ -17,7 +17,7 @@
 | 設定 | 有効にしたときの動作 |
 | --- | --- |
 | `Phone__TransferSignalsEnabled` | [NTT CPaaS の転送処理と復帰](docs/transfer-monitoring.md)を保存直後に通知します。定期照合も続けます。 |
-| `Phone__DistributedReceptionEnabled` | [ブラウザー受電](docs/web-operator.md)を複数台で共有します。Cosmos DB と[内部 WSS 中継](docs/operator-relay.md)が必要です。 |
+| `Phone__TwilioWebRtcEnabled` / `Phone__NttCpaasWebRtcEnabled` | [ブラウザー直接受電](docs/web-operator.md)。既定はオフです。Web 受電部署に公開済みの有効な番号があれば、オフの間は発信者の了承後に有料の外線転送を行います。 |
 | `Phone__HandoffEnabled` | [担当者への引き継ぎ](docs/web-operator.md)を表示します。 |
 | `Phone__HandoffSummaryEnabled` | 引き継ぎ有効時に、発話から補足情報を非同期で抽出します。 |
 | `Phone__KnowledgeProposalsEnabled` | 通話から[ナレッジ改善候補](docs/knowledge-proposals.md)を集計します。公開には編集者の操作が必要です。 |

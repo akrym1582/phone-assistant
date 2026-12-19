@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Security.Claims;
 using System.Text;
@@ -15,8 +14,7 @@ const string second = "00000000-0000-0000-0000-000000000003";
 const string outsider = "00000000-0000-0000-0000-000000000004";
 var builder = WebApplication.CreateBuilder();
 var options = builder.Configuration.GetSection("Phone").Get<PhoneOptions>()!;
-if (args.Length != 1 || !options.DistributedReceptionEnabled ||
-    options.OperatorRelayUrls.Length != 1 || !Local(options.OperatorRelayUrls[0]) ||
+if (args.Length != 1 || !options.TwilioWebReady ||
     (args[0] != "browser" && !Local(args[0])))
 {
     throw new InvalidOperationException("run.sh でループバック上の試験環境を起動してください。");
@@ -29,9 +27,10 @@ builder.Services.AddSingleton<IRecords, SharedRecords>();
 builder.Services.AddSingleton<IAgentPublisher, OfflinePublisher>();
 builder.Services.AddSingleton<Calls>();
 builder.Services.AddSingleton<SettingsService>();
-builder.Services.AddSingleton<OperatorRelay>();
-builder.Services.AddSingleton<OperatorSignals>();
-builder.Services.AddHostedService(sp => sp.GetRequiredService<OperatorSignals>());
+builder.Services.AddSingleton<Telephony>();
+builder.Services.AddSingleton<NttCpaas>();
+builder.Services.AddHttpClient();
+builder.Services.AddSingleton<IAudioStore, DiskRepository>();
 builder.Services.AddSingleton<OperatorDesk>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<OperatorDesk>());
 builder.Services.AddSignalR();
@@ -76,21 +75,14 @@ await settings.Publish(Publication.Initial.Settings with
     ],
 }, "initial", ct);
 
-await VerifyGeneration();
-var records = app.Services.GetRequiredService<IRecords>();
 var desk = app.Services.GetRequiredService<OperatorDesk>();
 var call = "CA" + Guid.NewGuid().ToString("N");
 var id = Guid.NewGuid().ToString("N");
 desk.Register(call, _ => false);
 using var a = await WaitForCalls(phone, first);
 using var b = await WaitForCalls(remote, second);
-var probeMode = Environment.GetEnvironmentVariable("OPERATOR_AUDIO_PROBE");
-using var unauthorized = probeMode is null ? await WaitForCalls(remote, outsider, "other") : null;
-if (unauthorized is not null)
-{
-    await VerifyExpired();
-}
-
+using var unauthorized = await WaitForCalls(remote, outsider, "other");
+await VerifyExpired();
 var offer = await desk.Invite(id, "sales", "営業", "見積もり", DateTimeOffset.UtcNow.AddSeconds(20), ct, call: call)
     ?? throw new InvalidOperationException("着信を通知できませんでした。");
 try
@@ -134,8 +126,10 @@ try
             await settings.Publish(prior.Settings, revised.Id, ct);
         }
 
-        // 所属復帰と待機再開は別の通知。確保前の通知を後続の検証に残さない。
-        await Incoming(b);
+        // 所属復帰時の重複通知を、次の待機再開の通知として消費しない。
+        var restored = await Incoming(b);
+        Check(restored.GetProperty("expires").GetDateTimeOffset() == initial[1].GetProperty("expires").GetDateTimeOffset(), "所属復帰で期限が変わった");
+        await NoIncoming(b, id);
         await SetWaiting(b, false, null);
         await Dismissed(b, id);
         await SetWaiting(b, true, "sales");
@@ -157,128 +151,20 @@ try
         await NoIncoming(loserHub, id);
         Check(await Accept(loserHub) == null, "確保済み着信を再受話できた");
     }
-    await Reject(outsider);
-    await Reject(loser);
 
-    // どちらが取得しても音声は B に接続し、A と B の合流を必ず検証する。
-    using var browser = await Open(probeMode == "local" ? phone : remote, winner, "/operator/audio/" + id);
-    await Text(browser, ticket);
-    await offer.Ready.Task.WaitAsync(ct);
-    await Reject(winner);
-    if (probeMode is "local" or "relay")
+    using var client = new HttpClient { BaseAddress = new Uri(remote.Replace("wss://", "https://", StringComparison.Ordinal)) };
+    client.DefaultRequestHeaders.Add("X-Phone-Admin", "1");
+    async Task<bool> Register(string user)
     {
-        await ProbeAudio(browser, probeMode);
-        await Text(browser, "end");
-        Check(await offer.End.Task.WaitAsync(ct) == "completed", "計測後の終話が不一致");
-        return;
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/operator/ready/" + id) { Content = JsonContent.Create(new { ticket }) };
+        request.Headers.Add("X-Test-User", user);
+        using var response = await client.SendAsync(request, ct);
+        return response.IsSuccessStatusCode;
     }
 
-    var caption = """{"type":"caption","text":"試験字幕"}"""u8.ToArray();
-    await offer.Captions.Writer.WriteAsync(caption, ct);
-    var caller = Enumerable.Repeat((byte)0x34, 160).ToArray();
-    var buffer = new byte[4096];
-    var audioSeen = false;
-    var captionSeen = false;
-    using var send = CancellationTokenSource.CreateLinkedTokenSource(ct);
-    var pump = SendCaller(send.Token);
-    try
-    {
-        while (!audioSeen || !captionSeen)
-        {
-            var message = await browser.ReceiveAsync(buffer.AsMemory(), ct);
-            Check(message.EndOfMessage, "フレームが分割された");
-            if (message.MessageType == WebSocketMessageType.Binary)
-            {
-                Check(message.Count == 320, "音声フレーム長が不正");
-                for (var i = 0; i < 160; i++)
-                {
-                    Check(AudioCodec.Decode(buffer.AsSpan(i * 2, 2), Codec.Pcm16) == AudioCodec.Decode(caller.AsSpan(i, 1), Codec.Pcmu), "発信者の音声が不一致");
-                }
-
-                audioSeen = true;
-            }
-            else
-            {
-                Check(message.MessageType == WebSocketMessageType.Text && buffer.AsSpan(0, message.Count).SequenceEqual(caption), "字幕が不一致");
-                captionSeen = true;
-            }
-        }
-
-        var mic = Enumerable.Repeat((byte)0x24, 320).ToArray();
-        await browser.SendAsync(mic.AsMemory(), WebSocketMessageType.Binary, true, ct);
-        var received = await offer.Microphone.Reader.ReadAsync(ct);
-        var expected = new byte[1];
-        AudioCodec.Encode(expected, Codec.Pcmu, AudioCodec.Decode(mic.AsSpan(0, 2), Codec.Pcm16));
-        Check(received.Length == 160 && received.All(b => b == expected[0]), "担当者の音声が不一致");
-        // 旧ソケットを切断し、同じ担当者が新しいチケットだけで再接続できることを確認する。
-        while (await records.Read<OperatorLease>("operatorLease", call, ct) is not { Connected: > 0 })
-        {
-            await Task.Delay(50, ct);
-        }
-
-        browser.Abort();
-        Check(await Reconnect(loser) == null, "別の担当者が再接続できた");
-        string? replacement;
-        while ((replacement = await Reconnect(winner)) == null)
-        {
-            await Task.Delay(100, ct);
-        }
-
-        Check(replacement != ticket, "再接続でチケットが更新されなかった");
-        await Reject(winner);
-        using var resumed = await Open(remote, winner, "/operator/audio/" + id);
-        await Text(resumed, replacement);
-        var next = await resumed.ReceiveAsync(buffer.AsMemory(), ct);
-        Check(next.MessageType == WebSocketMessageType.Binary && next.Count == 320, "再接続で発信者の音声が届かない");
-        await resumed.SendAsync(mic.AsMemory(), WebSocketMessageType.Binary, true, ct);
-        Check((await offer.Microphone.Reader.ReadAsync(ct)).SequenceEqual(received), "再接続で担当者の音声が不一致");
-        await Text(resumed, "end");
-        Check(await offer.End.Task.WaitAsync(ct) == "completed", "終話通知が不一致");
-    }
-    finally
-    {
-        await send.CancelAsync();
-        await pump;
-    }
-
-    async Task SendCaller(CancellationToken stop)
-    {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20));
-        try
-        {
-            while (await timer.WaitForNextTickAsync(stop))
-            {
-                offer.Caller.Writer.TryWrite(caller);
-            }
-        }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
-        {
-        }
-    }
-
-    async Task<string?> Reconnect(string user)
-    {
-        using var http = new HttpClient();
-        http.DefaultRequestHeaders.Add("X-Test-User", user);
-        http.DefaultRequestHeaders.Add("X-Phone-Admin", "1");
-        var origin = remote.Replace("wss://", "https://", StringComparison.Ordinal);
-        using var response = await http.PostAsync(origin + "/operator/reconnect/" + id, null, ct);
-        if (response.StatusCode == System.Net.HttpStatusCode.Conflict)
-        {
-            return null;
-        }
-
-        response.EnsureSuccessStatusCode();
-        return (await response.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("ticket").GetString();
-    }
-
-    async Task Reject(string user)
-    {
-        using var denied = await Open(remote, user, "/operator/audio/" + id);
-        await Text(denied, ticket);
-        var message = await denied.ReceiveAsync(new ArraySegment<byte>(new byte[1024]), ct);
-        Check(message.CloseStatus == WebSocketCloseStatus.PolicyViolation, "担当外または再使用のチケットが受理された");
-    }
+    Check(!await Register(outsider) && !await Register(loser), "他人が登録できた");
+    Check(await Register(winner) && !await Register(winner), "登録の排他に失敗");
+    Check(await offer.Ready.Task.WaitAsync(ct) == OperatorDesk.Address(ticket), "別プロセスで着信先を取得できない");
 }
 finally
 {
@@ -289,110 +175,8 @@ finally
     await app.StopAsync();
 }
 
-Console.WriteLine("分散受電の排他・権限・音声往復・字幕・再接続・終話を確認しました。");
 
-// 送受信の計時を同じ単調時計に揃え、20ms の合成音声の連番を照合する。
-async Task ProbeAudio(ClientWebSocket browser, string mode)
-{
-    const int frames = 100;
-    var sent = new long[frames];
-    var spoken = new long[frames];
-    var toBrowser = new List<double>();
-    var toPhone = new List<double>();
-    using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-    var incoming = ReceiveCaller();
-    var outgoing = ReceiveMic();
-    using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20));
-    for (var index = 0; index < frames; index++)
-    {
-        await timer.WaitForNextTickAsync(ct);
-        var code = (byte)(index + 16);
-        var wave = Enumerable.Repeat(code, 160).ToArray();
-        var mic = new byte[320];
-        var sample = AudioCodec.Decode(wave.AsSpan(0, 1), Codec.Pcmu);
-        for (var i = 0; i < 160; i++)
-        {
-            AudioCodec.Encode(mic.AsSpan(i * 2, 2), Codec.Pcm16, sample);
-        }
-
-        sent[index] = Stopwatch.GetTimestamp();
-        await offer.Caller.Writer.WriteAsync(wave, ct);
-        spoken[index] = Stopwatch.GetTimestamp();
-        await browser.SendAsync(mic.AsMemory(), WebSocketMessageType.Binary, true, ct);
-    }
-
-    stop.CancelAfter(1000);
-    await Task.WhenAll(incoming, outgoing);
-    Report("caller", toBrowser);
-    Report("mic", toPhone);
-
-    async Task ReceiveCaller()
-    {
-        var buffer = new byte[320];
-        var previous = -1;
-        while (previous < frames - 1)
-        {
-            var message = await browser.ReceiveAsync(buffer.AsMemory(), stop.Token);
-            var received = Stopwatch.GetTimestamp();
-            Check(message.MessageType == WebSocketMessageType.Binary && message.Count == 320, "発信者音声の長さが不正");
-            var encoded = new byte[1];
-            AudioCodec.Encode(encoded, Codec.Pcmu, AudioCodec.Decode(buffer.AsSpan(0, 2), Codec.Pcm16));
-            var index = encoded[0] - 16;
-            Check(index > previous && index < frames, "発信者音声の連番が不正");
-            toBrowser.Add(Stopwatch.GetElapsedTime(sent[index], received).TotalMilliseconds);
-            previous = index;
-        }
-    }
-
-    async Task ReceiveMic()
-    {
-        var previous = -1;
-        while (previous < frames - 1)
-        {
-            var bytes = await offer.Microphone.Reader.ReadAsync(stop.Token);
-            var received = Stopwatch.GetTimestamp();
-            var index = bytes[0] - 16;
-            Check(index > previous && index < frames, "担当者音声の連番が不正");
-            toPhone.Add(Stopwatch.GetElapsedTime(spoken[index], received).TotalMilliseconds);
-            previous = index;
-        }
-    }
-
-    void Report(string direction, List<double> samples)
-    {
-        samples.Sort();
-        double Percentile(double p) => samples[(int)Math.Ceiling(samples.Count * p) - 1];
-        Console.WriteLine(FormattableString.Invariant($"Probe {mode} {direction} lost={frames - samples.Count}/{frames} ms p50={Percentile(.5):F2} p95={Percentile(.95):F2} p99={Percentile(.99):F2} max={Percentile(1):F2}"));
-    }
-}
-
-// 同じ通話・試行で世代が進んだ後、遅れて届いた旧世代との合流を拒否する。
-async Task VerifyGeneration()
-{
-    var probe = Guid.NewGuid().ToString("N");
-    using var current = await RelayConnection.Open(options, 0, probe, probe, 2, RelayProtocol.Phone, ct);
-    using var other = await RelayConnection.Open(options, 0, probe, probe, 2, RelayProtocol.Browser, ct);
-    var buffer = new byte[256];
-    foreach (var wire in new[] { current, other })
-    {
-        Check(await RelayProtocol.Read(wire, buffer, ct) == 1 && buffer[0] == RelayProtocol.Ready, "中継合流に失敗");
-    }
-
-    try
-    {
-        using var stale = await RelayConnection.Open(options, 0, probe, probe, 1, RelayProtocol.Browser, ct);
-        await RelayProtocol.Read(stale, buffer, ct);
-        throw new InvalidOperationException("旧世代の接続が受理された");
-    }
-    catch (WebSocketException)
-    {
-        // 中継機は受理できない接続を切断する。
-    }
-
-    await RelayProtocol.Send(other, new byte[] { RelayProtocol.End }, ct);
-    Check(await RelayProtocol.Read(current, buffer, ct) == 1 && buffer[0] == RelayProtocol.End, "旧世代の接続が現行世代を妨げた");
-}
-
+Console.WriteLine("複数プロセスで待機、再通知、受話の排他と SDK 登録を確認しました。");
 
 static bool Local(string url) => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.IsLoopback && uri.Scheme == "wss";
 

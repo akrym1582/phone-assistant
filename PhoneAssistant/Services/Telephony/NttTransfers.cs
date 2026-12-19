@@ -104,7 +104,7 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
             var last = c.Transfers.LastOrDefault();
             claimed = c.Ended == null && (generation == null || c.Ntt?.Generation == generation) &&
                 (segment == null || c.Segments.LastOrDefault()?.Id == segment) &&
-                last?.Id == attempt && last.Answered == null && last.Ntt is { Phase: "returning", Resumed: null };
+                last?.Id == attempt && (last.Answered == null || last.Result == "operator-disconnected") && last.Ntt is { Phase: "returning", Resumed: null };
             return claimed ? Replace(c with { Status = "answering" }, last! with
             {
                 Ended = DateTimeOffset.UtcNow,
@@ -349,7 +349,15 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
 
                 if (result != null)
                 {
-                    await Save(state with { Phase = "closing", Reason = reason }, "completed", answer);
+                    if (item.WebIdentity != null && !item.HangupRequested && await api.Active(parent, ct))
+                    {
+                        await Save(state with { Phase = "recovering", Destination = null, MediaEnded = true }, "operator-disconnected", answer);
+                    }
+                    else
+                    {
+                        await Save(state with { Phase = "closing", Reason = reason }, "completed", answer);
+                    }
+
                     return;
                 }
 
@@ -435,9 +443,11 @@ public sealed class NttTransfers(Calls calls, IRecords records, NttCpaas api, IL
 
                     var ended = old.Ended ?? (finish || parentEnded ? DateTimeOffset.UtcNow : (DateTimeOffset?)null);
                     var status = ended != null ? (last.Answered != null || answered != null ? "transferred" : old.Ended != null ? old.Status : "completed")
-                        : answered != null ? "human_connected" : old.Status;
+                        : result == "operator-disconnected" ? "transferring"
+                        : answered != null ? last.WebIdentity != null ? "web_connected" : "human_connected" : old.Status;
+                    var segments = CallTools.BrowserSegments(old, last, last.Answered ?? answered, result == "operator-disconnected" ? now : ended);
                     var clean = keepLease ? updated : updated with { Next = default, Failures = 0 };
-                    return Replace(old with { Status = status, Ended = ended }, last with
+                    return Replace(old with { Status = status, Ended = ended, Segments = segments }, last with
                     {
                         Ntt = clean with { MediaEnded = clean.MediaEnded || last.Ntt.MediaEnded },
                         Answered = last.Answered ?? answered,

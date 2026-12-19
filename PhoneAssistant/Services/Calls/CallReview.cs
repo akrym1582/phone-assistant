@@ -150,13 +150,13 @@ public sealed class CallReview(
     private static async Task<AuthenticationHeaderValue> Auth(TokenCredential source, string scope, CancellationToken ct) =>
         new("Bearer", (await source.GetTokenAsync(new([scope]), ct)).Token);
 
-    private static bool Ready(CallRecord call)
+    private bool Ready(CallRecord call)
     {
         var now = DateTimeOffset.UtcNow;
         return call.Ended is { } end && call.Started.AddDays(call.RetentionDays) > now &&
             (call.AnalysisState == "pending" || call.MailState is "pending" or "checking") &&
             !(call.ReviewAfter > now) &&
-            ((call.RecordingReady && !call.Segments.Any(s => s.OperatorAudio && s.Available && s.TranscriptionStatus is null))
+            ((call.RecordingReady && (string.IsNullOrWhiteSpace(options.OperatorSpeechEndpoint) || !call.Segments.Any(s => s.OperatorAudio && s.Available && s.TranscriptionStatus is null)))
             || now - end > TimeSpan.FromMinutes(5));
     }
 

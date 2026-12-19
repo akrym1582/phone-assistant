@@ -228,7 +228,7 @@ public sealed class TwilioRecovery(Calls calls, IRecords records, Telephony phon
                 old => old.Ended != null || old.Twilio != ticket ? old : old with
                 {
                     Ended = now,
-                    Status = old.Status is "human_connected" or "transferring" ? "transfer_ended" : "interrupted",
+                    Status = old.Status is "human_connected" or "web_connected" or "transferring" ? "transfer_ended" : "interrupted",
                     Partial = true,
                     Segments = MediaRecovery.CloseOpen(old.Segments, now),
                     AiSessions = MediaRecovery.CloseOpen(old.AiSessions, now),

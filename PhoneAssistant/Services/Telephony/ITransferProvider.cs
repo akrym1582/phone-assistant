@@ -14,7 +14,7 @@ internal interface ITransferProvider
     /// <summary>候補提示と転送直前に同じ条件で宛先を確認します。</summary>
     /// <param name="target">公開済みの部署。</param>
     /// <returns>この回線から接続できる場合は真。</returns>
-    bool CanDial(Department target);
+    Department? Resolve(Department target);
 
     /// <summary>発信前に永続化する回線固有の情報を補います。</summary>
     /// <param name="attempt">同意を確認した転送試行。</param>
