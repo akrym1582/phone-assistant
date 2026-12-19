@@ -22,7 +22,7 @@ function Support({ attempt }: { attempt: string }) {
 import { HubConnectionBuilder, HttpTransportType } from "@microsoft/signalr";
 import { useEffect, useRef, useState } from "react";
 import type { HubConnection } from "@microsoft/signalr";
-import { openAudio } from "./operator-audio";
+import { prepareAudio, diagnose, DiagnosticError } from "./operator-preflight";
 import type { AudioSession } from "./operator-audio";
 import { OperatorMonitor } from "./operator-monitor";
 import { Button } from "./components/ui/button";
@@ -51,8 +51,10 @@ export function OperatorPage() {
   const audioRef = useRef<AudioSession | null>(null);
   const socketRef = useRef<ReturnType<typeof connectOperator> | null>(null);
   const wantedRef = useRef(false);
+  const probeRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    const lifetime = new AbortController();
     const connection = new HubConnectionBuilder()
       .withUrl("/operator/hub", {
         transport: HttpTransportType.WebSockets,
@@ -87,6 +89,7 @@ export function OperatorPage() {
       setInvites((current) => current.filter((item) => item.id !== id));
     });
     connection.onreconnecting(() => {
+      probeRef.current?.abort();
       setWaiting(false);
       setProfile(undefined);
       setInvites([]);
@@ -96,6 +99,9 @@ export function OperatorPage() {
       await readProfile();
       if (!mounted || !wantedRef.current || !audioRef.current) return;
       try {
+        if (!socketRef.current)
+          await diagnose(audioRef.current, lifetime.signal);
+        if (!mounted || !wantedRef.current) return;
         const departments = await connection.invoke<string[]>(
           "SetWaiting",
           true,
@@ -104,7 +110,7 @@ export function OperatorPage() {
         if (departments.length === 0) throw new Error();
         setWaiting(true);
         setMessage("");
-      } catch {
+      } catch (error) {
         if (!mounted) return;
         wantedRef.current = false;
         setInvites([]);
@@ -112,7 +118,11 @@ export function OperatorPage() {
           audioRef.current?.close();
           audioRef.current = null;
         }
-        setMessage("待機を再開できませんでした。部署登録を確認してください。");
+        setMessage(
+          error instanceof DiagnosticError
+            ? error.message
+            : "待機を再開できませんでした。部署登録を確認してください。",
+        );
       }
     });
     connection.onclose(() => {
@@ -134,6 +144,8 @@ export function OperatorPage() {
     });
     return () => {
       mounted = false;
+      lifetime.abort();
+      probeRef.current?.abort();
       wantedRef.current = false;
       hubRef.current = null;
       socketRef.current?.close();
@@ -144,15 +156,54 @@ export function OperatorPage() {
     };
   }, []);
 
-  async function changeWaiting(enabled: boolean) {
+  useEffect(() => {
+    const session = audioRef.current;
+    if (!waiting || active || !session) return;
+    const disconnect = () => {
+      if (
+        socketRef.current ||
+        audioRef.current !== session ||
+        session.microphoneAvailable
+      )
+        return;
+      wantedRef.current = false;
+      setWaiting(false);
+      setInvites([]);
+      audioRef.current = null;
+      session.close();
+      setMessage(
+        "マイクが切断されたため待機を解除しました。再接続して診断してください。",
+      );
+      void hubRef.current
+        ?.invoke("SetWaiting", false)
+        .catch(() => hubRef.current?.stop());
+    };
+    if (!session.microphoneAvailable) {
+      disconnect();
+      return;
+    }
+    return session.onMicrophoneChange(disconnect);
+  }, [waiting, active]);
+
+  async function changeWaiting(enabled: boolean, checkOnly = false) {
     const connection = hubRef.current;
-    if (!connection) return;
-    wantedRef.current = enabled;
+    if (!connection || (checkOnly && socketRef.current)) return;
+    wantedRef.current = enabled && !checkOnly;
     setWorking(true);
     setMessage("");
     try {
       if (enabled && !audioRef.current) {
-        const session = await openAudio();
+        const controller = new AbortController();
+        probeRef.current = controller;
+        const session = await prepareAudio(
+          controller.signal,
+          setMessage,
+          checkOnly,
+        );
+        if (checkOnly) {
+          session.close();
+          return;
+        }
         if (hubRef.current !== connection || !wantedRef.current) {
           session.close();
           return;
@@ -167,13 +218,16 @@ export function OperatorPage() {
       setWaiting(wantedRef.current);
       if (enabled && !wantedRef.current)
         setMessage("受電できる部署に登録されていません。");
-    } catch {
+    } catch (error) {
       wantedRef.current = false;
       setWaiting(false);
       setMessage(
-        "待機できませんでした。マイクの許可と接続を確認してください。",
+        error instanceof DiagnosticError
+          ? error.message
+          : "待機できませんでした。通知接続を確認してください。",
       );
     } finally {
+      probeRef.current = null;
       if (!wantedRef.current) {
         setInvites([]);
         if (!socketRef.current) {
@@ -264,6 +318,21 @@ export function OperatorPage() {
             コピー
           </Button>
         </p>
+      )}
+      {profile?.enabled && !waiting && !active && (
+        <>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={working || !!attempt}
+            onClick={() => void changeWaiting(true, true)}
+          >
+            接続を診断
+          </Button>
+          <p>
+            待機開始時にもマイクと回線への登録を確認します。発信は行わず、通話中の双方向音声は確認できません。
+          </p>
+        </>
       )}
       <label className="check">
         <input

@@ -1,3 +1,5 @@
+import { statuses } from "./call-status";
+import { CallTimeline } from "./call-timeline";
 import { Fragment } from "react";
 import { Center, useCenter, ActivitySummary } from "./center";
 import { Cases, Customers, CallerInfo, CaseSummary } from "./cases";
@@ -21,7 +23,7 @@ import { Dashboard } from "./dashboard";
 import { Reception } from "./reception";
 import { lazy, Suspense } from "react";
 import { People, UnknownForwarder } from "./people";
-import { OperatorPage } from "./operator";
+import { watchUploads } from "./operator-recording";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   ChartColumn,
@@ -58,6 +60,9 @@ import { Button } from "./components/ui/button";
 
 const http = axios.create({ headers: { "X-Phone-Admin": "1" } });
 const api = generated(aspida(http));
+const OperatorPage = lazy(async () => ({
+  default: (await import("./operator")).OperatorPage,
+}));
 const KnowledgePage = lazy(() => import("./knowledge"));
 
 const routes = [
@@ -93,35 +98,6 @@ const localDate = (value?: string | null) =>
         timeStyle: "medium",
       }).format(new Date(value))
     : "—";
-const statuses: Record<string, string> = {
-  starting: "接続中",
-  answering: "AI応答中",
-  transferring: "転送中",
-  web_connected: "担当者と通話中",
-  human_connected: "部署と通話中",
-  answered: "応答あり",
-  ntt_connecting: "AI 接続中",
-  twilio_recovering: "音声接続を復旧中",
-  twilio_alert: "音声接続の確認が必要",
-  ntt_recovering: "音声接続を復旧中",
-  ntt_alert: "音声接続の確認が必要",
-  transferred: "転送完了",
-  transfer_ended: "転送先との通話終了",
-  completed: "完了",
-  interrupted: "途中切断",
-  holiday: "休業日",
-  blocked: "着信拒否",
-  after_hours: "営業時間外",
-  unavailable: "応答不可",
-  dialing: "呼び出し中",
-  uncertain: "接続結果確認中",
-  busy: "話中",
-  rejected: "応答拒否",
-  "no-answer": "無応答",
-  "operator-disconnected": "担当者の接続切れ",
-  failed: "接続失敗",
-  canceled: "キャンセル",
-};
 const ranges: Record<string, string> = {
   received: "保存済み",
   missing: "欠落",
@@ -134,6 +110,11 @@ export function App() {
   const identity = useSWR("identity", () => api.api.identity.$get(), {
     shouldRetryOnError: false,
   });
+  const operatorId = identity.data?.operatorId;
+  useEffect(
+    () => (operatorId ? watchUploads(operatorId) : undefined),
+    [operatorId],
+  );
   const [source, setSource] = useState<DraftSource>();
   const [route, setRoute] = useState<Route>(
     () =>
@@ -303,7 +284,11 @@ export function App() {
           ) : (
             <p role="alert">操作監査ログの閲覧には編集権限が必要です。</p>
           ))}
-        {route === "operator" && <OperatorPage />}
+        {route === "operator" && (
+          <Suspense fallback={<p>受電画面を読み込み中…</p>}>
+            <OperatorPage />
+          </Suspense>
+        )}
         {(route === "settings" ||
           route === "people" ||
           route === "knowledge" ||
@@ -492,6 +477,7 @@ function Live() {
                     features={features}
                   />
                 )}
+                <CallTimeline call={current} live />
                 <h4 className="live-transcript-title">
                   <AudioLines size={16} />
                   文字起こし
@@ -671,6 +657,7 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                 )}
               </div>
             </section>
+            <CallTimeline call={call} />
             <section className="panel section">
               <div className="section-head">
                 <h2>

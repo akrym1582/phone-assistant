@@ -15,6 +15,7 @@ internal static class OperatorMedia
     {
         app.MapHub<OperatorHub>("/operator/hub");
         var api = app.MapGroup("/operator").RequireAuthorization("View").ExcludeFromDescription();
+        api.MapPost("/preflight", Preflight);
         api.MapPost("/token/{id}", TokenFor);
         api.MapPost("/ready/{id}", Ready);
         api.MapPost("/hangup/{call}/{id}", Hangup);
@@ -37,6 +38,18 @@ internal static class OperatorMedia
     private static string? User(HttpContext context) =>
         context.Request.Headers["X-Phone-Admin"] == "1" ? OperatorDesk.Identity(context.User) : null;
 
+    private static async Task<IResult> Preflight(HttpContext context, OperatorDesk desk, PhoneOptions options, NttCpaas ntt, IHttpClientFactory clients, CancellationToken ct)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (!desk.Enabled || User(context) is not { } user || (await desk.Departments(user, ct)).Length == 0)
+        {
+            return Results.Forbid();
+        }
+
+        var token = await Issue("check" + Guid.NewGuid().ToString("N"), ntt.Enabled, 60, options, clients, ct);
+        return Results.Ok(new { token, provider = ntt.Enabled ? "ntt" : "twilio" });
+    }
+
     private static async Task<IResult> TokenFor(string id, Claim claim, HttpContext context, OperatorDesk desk, Calls calls, PhoneOptions options, NttCpaas ntt, IHttpClientFactory clients, CancellationToken ct)
     {
         context.Response.Headers.CacheControl = "no-store";
@@ -49,25 +62,27 @@ internal static class OperatorMedia
 
         var identity = OperatorDesk.Address(ticket);
         var isNtt = NttCpaas.IsHistoryId(seat.Call);
-        string token;
-        if (isNtt && ntt.Enabled)
-        {
-            using var client = clients.CreateClient("NttCpaas");
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("App", options.NttCpaasApiKey);
-            using var response = await client.PostAsJsonAsync(new Uri(new Uri(options.NttCpaasBaseUrl), "/webrtc/1/token"), new { identity, timeToLive = 300 }, ct);
-            response.EnsureSuccessStatusCode();
-            token = (await response.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("token").GetString()!;
-        }
-        else if (!isNtt && options.TwilioWebReady)
-        {
-            token = new Token(options.TwilioAccountSid, options.TwilioApiKeySid, options.TwilioApiKeySecret, identity, expiration: DateTime.UtcNow.AddMinutes(5), grants: [new VoiceGrant { IncomingAllow = true }]).ToJwt();
-        }
-        else
+        if (isNtt != ntt.Enabled || (!isNtt && !options.TwilioWebReady))
         {
             return Results.Conflict();
         }
 
+        var token = await Issue(identity, isNtt, 300, options, clients, ct);
         return Results.Ok(new { token, provider = isNtt ? "ntt" : "twilio", call = seat.Call, record = record.Record, user });
+    }
+
+    private static async Task<string> Issue(string identity, bool isNtt, int seconds, PhoneOptions options, IHttpClientFactory clients, CancellationToken ct)
+    {
+        if (isNtt)
+        {
+            using var client = clients.CreateClient("NttCpaas");
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("App", options.NttCpaasApiKey);
+            using var response = await client.PostAsJsonAsync(new Uri(new Uri(options.NttCpaasBaseUrl), "/webrtc/1/token"), new { identity, timeToLive = seconds }, ct);
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("token").GetString()!;
+        }
+
+        return new Token(options.TwilioAccountSid, options.TwilioApiKeySid, options.TwilioApiKeySecret, identity, expiration: DateTime.UtcNow.AddSeconds(seconds), grants: [new VoiceGrant { IncomingAllow = true }]).ToJwt();
     }
 
     private static async Task<IResult> Ready(string id, Claim claim, HttpContext context, OperatorDesk desk, CancellationToken ct) =>
@@ -100,6 +115,12 @@ internal static class OperatorMedia
             record.Transfers.SingleOrDefault(t => t.Id == id && t.OperatorId == user && t.WebIdentity != null) is not { } item)
         {
             return Results.Forbid();
+        }
+
+        // 別タブが進行中の 5 秒分を途中データで確定しないよう、終話後に限り回収する。
+        if (request.Query["checkpoint"] == "1" && (item.Ended ?? record.Ended) is null)
+        {
+            return Results.StatusCode(425);
         }
 
         if (index < 0 || index > 1440 || index > 2 + (((item.Ended ?? record.Ended ?? DateTimeOffset.UtcNow) - item.Started).TotalSeconds / 5) ||

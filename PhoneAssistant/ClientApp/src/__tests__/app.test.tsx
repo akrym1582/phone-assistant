@@ -374,10 +374,12 @@ describe("ライブ監視", () => {
       await screen.findByRole("button", { name: /AI応答中/ }),
     ).toBeVisible();
     expect(screen.getByText("接続済み")).toBeVisible();
+    await userEvent.click(screen.getByText("通話タイムライン"));
     act(() =>
       stream.update(call.id, {
         ...call,
         status: "transferring",
+        aiSessions: [{ id: "ai-session", started }],
         transcripts: [
           {
             segment: "ai-session",
@@ -390,6 +392,8 @@ describe("ライブ監視", () => {
       }),
     );
     expect(await screen.findByText("請求書について")).toBeVisible();
+    expect(screen.getByText("AI 接続")).toBeVisible();
+    expect(screen.queryByText("終話")).toBeNull();
     act(() => stream.update(call.id, null));
     expect(await screen.findByText("進行中の通話はありません")).toBeVisible();
 
@@ -497,6 +501,10 @@ describe("受電履歴", () => {
     expect(
       await screen.findByRole("heading", { name: "録音・接続状況" }),
     ).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "通話タイムライン" }),
+    ).toBeVisible();
+    expect(screen.getByText("通話時間 03:00")).toBeVisible();
     expect(screen.getByText("部分録音")).toBeVisible();
     expect(screen.getByText(/記録欠落.*Azure Speech/)).toBeVisible();
     expect(screen.queryByText("ナレッジ化支援")).toBeNull();

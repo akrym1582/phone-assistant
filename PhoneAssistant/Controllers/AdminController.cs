@@ -25,7 +25,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     /// </summary>
     /// <returns>画面上のアカウント表示と編集可否。</returns>
     [HttpGet("identity")]
-    public ActionResult<Identity> GetIdentity() => new Identity(User.Identity?.Name ?? string.Empty, User.IsInRole("Phone.Editor"));
+    public ActionResult<Identity> GetIdentity() => new Identity(User.Identity?.Name ?? string.Empty, User.IsInRole("Phone.Editor"), OperatorDesk.Identity(User));
 
     /// <summary>
     /// 現在利用されている設定を管理画面の編集開始点として取得します。
@@ -327,7 +327,8 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     /// </summary>
     /// <param name="Name">管理画面に表示する利用者名。</param>
     /// <param name="CanEdit">設定を公開できるロールを持つかどうか。</param>
-    public sealed record Identity(string Name, bool CanEdit);
+    /// <param name="OperatorId">同じ担当者の端末内録音だけを再送するための識別子。取得できなければ再送しません。</param>
+    public sealed record Identity(string Name, bool CanEdit, string? OperatorId);
 
     /// <summary>
     /// 編集の基準となる公開設定と関連する版を管理画面へ渡します。

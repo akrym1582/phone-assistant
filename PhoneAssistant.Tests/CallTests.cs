@@ -729,12 +729,14 @@ public sealed partial class CallTests
     /// </summary>
     /// <param name="record">その着信で録音するかどうか。</param>
     /// <param name="ntt">NTT の電話発信を無効にしてブラウザーだけで転送する場合は真。</param>
+    /// <param name="interrupted">録音が途中で中断され、終話後に端末から回収する場合は真。</param>
     /// <returns>模擬電話とブラウザーを同じ着信に接続して検証するタスク。</returns>
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    public async Task BrowserTransferAcceptsOneOperatorAndReturnsToAiOnDisconnect(bool record, bool ntt)
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    public async Task BrowserTransferAcceptsOneOperatorAndReturnsToAiOnDisconnect(bool record, bool ntt, bool interrupted)
     {
         const string tenant = "00000000-0000-0000-0000-000000000001";
         const string first = "00000000-0000-0000-0000-000000000002";
@@ -781,7 +783,17 @@ public sealed partial class CallTests
         using var client = app.CreateClient();
         client.DefaultRequestHeaders.Add("X-Test-Role", "Phone.Viewer");
         client.DefaultRequestHeaders.Add("X-Phone-Admin", "1");
+        client.DefaultRequestHeaders.Add("X-Test-User", tenant);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync("/operator/preflight", null, ct)).StatusCode);
+        client.DefaultRequestHeaders.Remove("X-Test-User");
         client.DefaultRequestHeaders.Add("X-Test-User", winner);
+        var check = await client.PostAsync("/operator/preflight", null, ct);
+        check.EnsureSuccessStatusCode();
+        var diagnostic = await check.Content.ReadFromJsonAsync<JsonElement>(ct);
+        Assert.Equal(ntt ? "ntt" : "twilio", diagnostic.Text("provider"));
+        Assert.NotEmpty(diagnostic.Text("token"));
+        Assert.False(diagnostic.TryGetProperty("ticket", out _));
+        Assert.Equal(0, app.Updates.Count);
         var response = await client.PostAsJsonAsync("/operator/token/" + invite, new { ticket }, ct);
         response.EnsureSuccessStatusCode();
         var access = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
@@ -811,17 +823,38 @@ public sealed partial class CallTests
             await tools.Answered(call, invite, ct);
             var path = $"/operator/record/{call}/{invite}/";
             using var bytes = new ByteArrayContent([1, 2, 3, 4]);
-            var sent = await client.PostAsync(path + "0", bytes, ct);
-            Assert.Equal(record ? HttpStatusCode.OK : HttpStatusCode.Forbidden, sent.StatusCode);
             if (record)
             {
-                using var final = new ByteArrayContent([]);
-                (await client.PostAsync(path + "1", final, ct)).EnsureSuccessStatusCode();
+                Assert.Equal(425, (int)(await client.PostAsync(path + "0?checkpoint=1", bytes, ct)).StatusCode);
+            }
+
+            if (!interrupted)
+            {
+                var sent = await client.PostAsync(path + "0", bytes, ct);
+                Assert.Equal(record ? HttpStatusCode.OK : HttpStatusCode.Forbidden, sent.StatusCode);
+            }
+
+            if (record)
+            {
+                if (!interrupted)
+                {
+                    using var final = new ByteArrayContent([]);
+                    (await client.PostAsync(path + "1", final, ct)).EnsureSuccessStatusCode();
+                }
+
                 (await client.PostAsync($"/operator/hangup/{call}/{invite}", null, ct)).EnsureSuccessStatusCode();
             }
 
             var updated = await tools.Complete(call, invite, "completed", ct);
             Assert.Equal(record ? "transferred" : "starting", updated.Status);
+            if (interrupted)
+            {
+                // 終了印が届かなかった場合の 30 秒の待機期間を進める。
+                await calls.Update(call, old => old with { Ended = old.Ended!.Value.AddSeconds(-31) }, ct);
+                (await client.PostAsync(path + "0?checkpoint=1", bytes, ct)).EnsureSuccessStatusCode();
+                (await client.PostAsync(path + "0?checkpoint=1", bytes, ct)).EnsureSuccessStatusCode();
+            }
+
             if (record)
             {
                 await app.Services.GetRequiredService<RecordingRecovery>().Recover(call, ct);

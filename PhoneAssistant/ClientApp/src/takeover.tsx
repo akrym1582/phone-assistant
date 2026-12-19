@@ -3,7 +3,8 @@ import { connectOperator } from "./operator-wire";
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import useSWR from "swr";
-import { openAudio } from "./operator-audio";
+import { prepareAudio, DiagnosticError } from "./operator-preflight";
+import type { AudioSession } from "./operator-audio";
 import { Button } from "./components/ui/button";
 
 export function Takeover({ id }: { id: string }) {
@@ -25,7 +26,7 @@ function CallControls({ id }: { id: string }) {
   const [muted, setMuted] = useState(false);
   type Session = {
     abort: AbortController;
-    audio?: Awaited<ReturnType<typeof openAudio>>;
+    audio?: AudioSession;
     wire?: ReturnType<typeof connectOperator>;
   };
   const sessionRef = useRef<Session | null>(null);
@@ -54,7 +55,7 @@ function CallControls({ id }: { id: string }) {
       void mutate();
     }
     try {
-      const audio = await openAudio();
+      const audio = await prepareAudio(abort.signal, setNotice);
       if (abort.signal.aborted) {
         audio.close();
         return;
@@ -87,9 +88,11 @@ function CallControls({ id }: { id: string }) {
           finished: () => finish("担当者の音声接続が終了しました。"),
         },
       );
-    } catch {
+    } catch (error) {
       finish(
-        "受話できませんでした。マイク、部署登録、通話の状態を確認してください。",
+        error instanceof DiagnosticError
+          ? error.message
+          : "受話できませんでした。マイク、部署登録、通話の状態を確認してください。",
       );
     }
   }

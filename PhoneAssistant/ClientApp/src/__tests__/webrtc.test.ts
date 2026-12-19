@@ -1,5 +1,6 @@
 import axios from "axios";
 import { afterEach, expect, test, vi } from "vitest";
+import { diagnose } from "../operator-preflight";
 import type { AudioSession } from "../operator-audio";
 import { connectOperator } from "../operator-wire";
 
@@ -39,6 +40,7 @@ vi.mock("infobip-rtc", () => ({
 }));
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   sdk.on.clear();
   sdk.destroy.mockClear();
 });
@@ -126,3 +128,22 @@ test("録音オフでは保存せず、回線側の切断を正常終話とし�
   expect(session.record).not.toHaveBeenCalled();
   expect(post).toHaveBeenCalledTimes(2);
 });
+
+test.each(["twilio", "ntt"])(
+  "%s 診断は登録後に切断し受電権を使わない",
+  async (provider) => {
+    vi.stubGlobal("RTCPeerConnection", class {});
+    const post = vi
+      .spyOn(axios, "post")
+      .mockResolvedValue({ data: { provider, token: "probe" } });
+    const result = await diagnose(
+      { microphoneAvailable: true } as AudioSession,
+      new AbortController().signal,
+    );
+    expect(result).toBe(provider === "twilio" ? "Twilio" : "NTT CPaaS");
+    expect(post).toHaveBeenCalledOnce();
+    expect(post.mock.calls[0][0]).toBe("/operator/preflight");
+    expect(sdk.destroy).toHaveBeenCalledOnce();
+    expect(sdk.on.has("incoming")).toBe(false);
+  },
+);

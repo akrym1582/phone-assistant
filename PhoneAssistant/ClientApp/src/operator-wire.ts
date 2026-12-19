@@ -34,7 +34,9 @@ export function connectOperator(
   let active = false;
   let ending = false;
   const timer = setTimeout(finish, 45000);
+  window.addEventListener("pagehide", finish);
   function close() {
+    window.removeEventListener("pagehide", finish);
     if (abort.signal.aborted) return;
     abort.abort();
     clearTimeout(timer);
@@ -90,9 +92,9 @@ export function connectOperator(
     });
     try {
       if (!session.microphoneAvailable) return missing();
-      stop = await session.record((chunk) => {
+      stop = await session.record((chunk, checkpoint) => {
         if (!session.microphoneAvailable && !abort.signal.aborted) lost = true;
-        save(chunk, lost && !chunk);
+        save(chunk, lost && !chunk, checkpoint);
       });
       if (abort.signal.aborted) stop();
     } catch {

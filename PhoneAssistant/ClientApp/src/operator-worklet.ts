@@ -49,9 +49,16 @@ class StereoRecorder extends AudioWorkletProcessor {
       }
       this.left = this.right = this.frames = 0;
       if (this.offset === this.chunk.length) this.flush();
+      else if (this.offset % 32000 === 0) {
+        // 5 秒分の送信前に、現在の断片を 1 秒ごとに端末へ退避する。
+        const checkpoint = this.chunk.slice(0, this.offset).buffer;
+        this.port.postMessage({ checkpoint }, [checkpoint]);
+      }
     }
     return true;
   }
 }
 
 registerProcessor("stereo-recorder", StereoRecorder);
+
+export {};
