@@ -36,7 +36,7 @@ public sealed partial class CallTests
         var published = await settings.Publish(input, "initial", ct);
         var call = await calls.Start(Id, "anonymous", published, ct);
         var now = DateTimeOffset.UtcNow;
-        var transfer = new Transfer("attempt", "manual", "request", "sales", "営業", number, "田中様 09012345678 見積もり", now, "answered", Answered: now, OperatorId: web ? $"{tenant}/{user}" : null);
+        var transfer = new Transfer("attempt", "manual", "request", "sales", "営業", number, "田中様 09012345678 見積もり", now, "answered", Answered: now, OperatorId: web ? $"{tenant}/{user}" : null) { WebIdentity = web ? "optest" : null };
         Assert.Equal("見積もり", HandoffBrief.Headline(transfer.Purpose));
         Assert.Equal("担当者へのご相談", HandoffBrief.Headline("田中様 09012345678"));
         await calls.Update(

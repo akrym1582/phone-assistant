@@ -265,6 +265,51 @@ public sealed partial class CallTests
         Assert.Empty(handler.Muted);
     }
 
+    /// <summary>有人応答で AI を外し、担当者が意図せず切断した場合だけ復旧を予約します。</summary>
+    /// <param name="intentional">終話ボタンで切断する場合は真。</param>
+    /// <returns>模擬会議での転送状態の照合。</returns>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NttBrowserDisconnect(bool intentional)
+    {
+        using var files = new TestFiles();
+        var ct = TestContext.Token;
+        var calls = new Calls(files.Repository);
+        var options = new PhoneOptions { NttCpaasWebRtcEnabled = true, NttCpaasTransferEnabled = false };
+        ConfigureNtt(options);
+        using var handler = new ConferenceHandler { Browser = true };
+        handler.Release.TrySetResult();
+        var api = new NttCpaas(options, new Telephony(options), handler);
+        var service = new NttTransfers(calls, files.Repository, api, NullLogger<NttTransfers>.Instance);
+        const string id = "NTabc";
+        var item = new Transfer(Guid.NewGuid().ToString("N"), "d", "t", "web", "担当者", string.Empty, "相談", DateTimeOffset.UtcNow, "dialing")
+        {
+            WebIdentity = "optest",
+            Ntt = new("reserved", DateTimeOffset.UtcNow.AddSeconds(20)),
+        };
+        await calls.Start(id, "819000000000", Publication.Initial, ct);
+        await calls.Update(id, c => c with { Status = "transferring", Ntt = new("room", "media"), Transfers = [item] }, ct);
+        var job = new NttTransfers.Job(id, item.Id);
+        await service.Activate(id, item.Id, ct);
+        await service.Process(job, ct);
+        await service.Notify("child", "CALL_ESTABLISHED", default, ct);
+        await service.Process(job, ct);
+        var connected = (await calls.Get(id, ct))!;
+        Assert.Equal("web_connected", connected.Status);
+        Assert.True(Assert.Single(connected.Segments).OperatorAudio);
+        Assert.Equal(new[] { "media" }, handler.HungUp.ToArray());
+        await calls.Update(id, c => NttTransfers.Replace(c, c.Transfers.Last() with { HangupRequested = intentional }), ct);
+        await service.Notify("child", "CALL_FINISHED", default, ct);
+        await service.Process(job, ct);
+        await service.Process(job, ct);
+        var final = (await calls.Get(id, ct))!;
+        Assert.Equal(intentional ? "done" : "recovering", final.Transfers.Last().Ntt!.Phase);
+        Assert.Equal(intentional, final.Ended.HasValue);
+        Assert.Equal(intentional, handler.HungUp.Contains("abc"));
+        Assert.NotNull(final.Segments.Single().Ended);
+    }
+
     private static SettingsInput DepartmentSettings() => Publication.Initial.Settings with
     {
         Departments =
@@ -293,6 +338,8 @@ public sealed partial class CallTests
         public int Reconnected { get; private set; }
 
         public string Signature { get; private set; } = string.Empty;
+
+        public bool Browser { get; init; }
 
         public bool Lost { get; init; }
 
@@ -349,8 +396,9 @@ public sealed partial class CallTests
             Assert.False(body.GetProperty("connectOnEarlyMedia").GetBoolean());
             var call = body.GetProperty("callRequest");
             Assert.Equal("81311112222", call.Text("from"));
-            Assert.Equal("PHONE", call.GetProperty("endpoint").Text("type"));
-            Assert.Equal("81312345678", call.GetProperty("endpoint").Text("phoneNumber"));
+            var endpoint = call.GetProperty("endpoint");
+            Assert.Equal(Browser ? "WEBRTC" : "PHONE", endpoint.Text("type"));
+            Assert.Equal(Browser ? "optest" : "81312345678", endpoint.Text(Browser ? "identity" : "phoneNumber"));
             Assert.Equal(20, call.Integer("connectTimeout"));
             attempt = call.GetProperty("customData").Text("transferId");
             Count++;

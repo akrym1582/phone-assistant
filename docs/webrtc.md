@@ -1,0 +1,36 @@
+# WebRTC 直接受電
+
+回線別に明示的に有効化した場合だけ、担当者ブラウザーから回線事業者へ接続します。音声中継機、有人のライブ字幕、CPaaS 録音は使いません。AI 区間の音声接続は従来どおりです。
+
+- Web 受電部署は、対象回線の設定がオフのときだけ公開済みの有効な外線番号を使えます。転送許可、発信者の了承、自局除外、NTT の電話転送設定を適用します。設定不足・無応答・通信障害で外線を自動発信しません。
+- 待機通知と一人だけの受話権を共有し、通常転送・手動介入・障害時の代替応答で同じ接続を使います。担当者による通常終了は先にサーバーで記録します。予期せぬ切断時は顧客側の通話が続いていれば AI 復帰を試みます。
+- 録音を有効にした通話ではブラウザーで発信者と担当者を左右に分けて保存します。音声取得失敗は受話を妨げず、欠落を明示します。終話後の Azure Speech 認識を経て要約します。
+
+## 回線別設定
+
+App Service のアプリ設定名を示します。appsettings.json では Phone 配下の同名項目を使います。設定を全台でそろえ、再起動してください。
+
+| 設定 | 用途 |
+| --- | --- |
+| Phone__TwilioWebRtcEnabled | 既定 false。通常のアカウント SID、Auth Token、番号、公開 HTTPS URL に加えて Voice SDK 受信を有効化 |
+| Phone__TwilioApiKeySid / Phone__TwilioApiKeySecret | Twilio API Key の SID とシークレット。Bicep では twilioWebRtcEnabled を true にして Key Vault に twilio-api-key-sid と twilio-api-key-secret を登録 |
+| Phone__NttCpaasWebRtcEnabled | 既定 false。Bicep は nttWebRtcEnabled。国内 Voice 契約で WebRTC を有効化し、既存の API キーにトークン発行と Calls API の権限を設定 |
+| Phone__OperatorSpeechEndpoint | Azure AI Foundry の Speech 対応リソースの HTTPS オリジン。例は https://example.cognitiveservices.azure.com/ 。未設定なら担当者区間の文字起こしを「記録欠落」として確定し、認識を待たずに要約へ進む。録音は再生可能 |
+| Phone__OperatorSpeechApiVersion | 既定 2025-10-15。Bicep では operatorSpeechEndpoint と operatorSpeechApiVersion を指定 |
+
+Azure の実行 ID に Speech リソースの Cognitive Services Speech User 権限を付与します。Speech の高速文字起こし API に WAV とチャンネル 0、1 を送り、応答を発信者と担当者に分けます。Responses のモデル設定は要約などのテキスト処理用です。文字起こし失敗時も録音を保持します。
+
+## 接続と切断
+
+1. 管理画面のサインインと最新の部署所属を確認し、SignalR の /operator/hub で通知します。Cosmos DB の calls コンテナで operatorPresence、operatorLease、operatorSlot を共有します。複数台では同じデータベースと録音ストレージが必要です。
+2. 最初に受電権を取得した担当者が /operator/token/{id} にチケットを POST します。サーバーは試行ごとの宛先に有効期間 5 分の資格情報を発行します。Twilio は受信のみの Voice Grant、NTT は契約先の POST /webrtc/1/token を使用します。API キーはブラウザーに渡しません。
+3. SDK 登録後に /operator/ready/{id} でチケットを消費します。受電と登録の期限は招待から 20 秒です。Twilio は Dial Client、NTT は会議に WEBRTC 参加者を追加します。音声の通り道に App Service は入りません。
+4. 終話ボタンは /operator/hangup/{call}/{id} に終了意思を保存して SDK を切断します。予期せぬ切断時は Twilio の Dial action、NTT の子通話終了イベントと状態照会で復帰を試みます。親通話終了、通知未達、会議消滅、NTT の復旧無効時には復帰できない場合があります。
+
+## 録音の保存
+
+録音オンの場合、担当者ブラウザーが受信音声とマイクを 16 kHz ステレオ PCM16 に変換し、5 秒ごとに /operator/record/{call}/{id}/{連番} へ送ります。空の最終データが終了印です。既存の非公開録音 Blob に {call}/{id}/{連番}.pcm と復元 WAV を保存し、通話の保存期限に従って削除します。専用の Table や Queue は追加しません。未送信分は同じ端末の IndexedDB に一時保存し、同じ担当者の再接続時に再送します。10 分経過した分は次の照合時に破棄します。録音オフでは保存も送信もしません。
+
+## 導入試験
+
+[Twilio Voice SDK](https://www.twilio.com/docs/voice/sdks/javascript) と [NTT CPaaS WebRTC](https://www.nttcpaas.com/tutorials/webrtc-1on1) の利用条件、WSS と TURN の疎通を確認します。専用番号で通常転送、同時応答、無応答、手動介入、ミュート、機器変更、担当者の終話、タブ強制終了、発信者切断を確認します。録音の左右、末尾、取得不可の表示、欠落、文字起こしと保存期限も確認します。移行時は旧版の通話がなくなってから全台を更新し、旧中継アプリとその秘密値を撤去します。

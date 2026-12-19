@@ -73,7 +73,7 @@ public sealed class CallTools(Calls calls, CallProviders providers, PhoneOptions
                 return new { recorded = ids };
             case "list_departments":
                 var route = providers.For(call);
-                Department[] departments = route == null ? [] : publication.Settings.Departments.Where(route.CanDial).ToArray();
+                Department[] departments = route == null ? [] : publication.Settings.Departments.Select(route.Resolve).OfType<Department>().ToArray();
                 foreach (var candidate in departments)
                 {
                     candidates[candidate.Id] = request.Delegation;
@@ -107,7 +107,8 @@ public sealed class CallTools(Calls calls, CallProviders providers, PhoneOptions
 
             return old with
             {
-                Status = "human_connected",
+                Status = current.WebIdentity == null ? "human_connected" : "web_connected",
+                Segments = BrowserSegments(old, current, DateTimeOffset.UtcNow, null),
                 Transfers = [.. old.Transfers.Select(t => t.Id == attempt
                     ? t with { Result = "answered", Answered = DateTimeOffset.UtcNow } : t)],
             };
@@ -134,15 +135,39 @@ public sealed class CallTools(Calls calls, CallProviders providers, PhoneOptions
             }
 
             var transfers = (Transfer[])old.Transfers.Clone();
-            transfers[index] = transfers[index] with { Result = result, Ended = DateTimeOffset.UtcNow };
+            var item = transfers[index];
+            var now = DateTimeOffset.UtcNow;
+            var answer = item.Answered ?? (result == "completed" ? now : (DateTimeOffset?)null);
+            var resume = old.Ended == null && item.WebIdentity != null && !item.HangupRequested;
+            var done = !resume && result == "completed";
+            transfers[index] = item with { Result = resume && answer != null ? "operator-disconnected" : result, Ended = now, Answered = answer };
             return old with
             {
                 Transfers = transfers,
-                Status = result == "completed" ? "transferred" : old.Ended is not null ? old.Status : "starting",
-                Ended = old.Ended ?? (result == "completed" ? DateTimeOffset.UtcNow : null),
+                Segments = BrowserSegments(old, item, answer, now),
+                Status = done ? "transferred" : old.Ended is not null ? old.Status : "starting",
+                Ended = old.Ended ?? (done ? DateTimeOffset.UtcNow : null),
             };
         },
             ct);
+
+    /// <summary>回線が応答を確認した担当者区間を登録します。</summary>
+    /// <param name="call">通話。</param>
+    /// <param name="item">試行。</param>
+    /// <param name="answer">応答時刻。</param>
+    /// <param name="end">終了時刻。</param>
+    /// <returns>更新した区間。</returns>
+    internal static AudioSegment[] BrowserSegments(CallRecord call, Transfer item, DateTimeOffset? answer, DateTimeOffset? end)
+    {
+        if (item.WebIdentity == null || answer == null)
+        {
+            return call.Segments;
+        }
+
+        return call.Segments.Any(s => s.Id == item.Id)
+            ? [.. call.Segments.Select(s => s.Id == item.Id ? s with { Ended = end ?? s.Ended } : s)]
+            : [.. call.Segments, new(item.Id, answer.Value, Ended: end, OperatorAudio: true)];
+    }
 
     private async Task<object> Transfer(string call, Publication publication, FunctionRequest request, JsonElement fields, string? generation, CancellationToken ct)
     {
@@ -154,8 +179,8 @@ public sealed class CallTools(Calls calls, CallProviders providers, PhoneOptions
         }
 
         var provider = providers.For(call);
-        var department = publication.Settings.Departments.SingleOrDefault(d => d.Id == departmentId);
-        if (provider == null || department == null || !provider.CanDial(department))
+        var department = publication.Settings.Departments.Where(d => d.Id == departmentId).Select(d => provider?.Resolve(d)).SingleOrDefault();
+        if (provider == null || department == null)
         {
             return new { error = "有効な転送先がありません。" };
         }

@@ -213,6 +213,7 @@ public sealed partial class NttRecovery(Calls calls, IRecords records, NttCpaas 
         call.Transfers.LastOrDefault() switch
         {
             null => true,
+            { Ntt.Phase: "recovering" or "returning", Result: "operator-disconnected" } => true,
             { Ntt.Phase: "recovering" or "returning", Answered: null } => true,
             { Ended: not null } => call.Status != "transferring",
             _ => false,

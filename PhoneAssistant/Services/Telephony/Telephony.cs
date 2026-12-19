@@ -32,6 +32,9 @@ public sealed class Telephony(PhoneOptions options, IHttpClientFactory? clients 
         && !string.IsNullOrWhiteSpace(options.TwilioAuthToken) && !string.IsNullOrWhiteSpace(options.TwilioAccountSid)
         && !string.IsNullOrWhiteSpace(options.TwilioNumber);
 
+    /// <summary>Gets a value indicating whether WebRTC 受電を有効にします。</summary>
+    internal bool Browser => options.TwilioWebRtcEnabled;
+
     /// <summary>
     /// 履歴や保存キーに使ってよい Twilio 通話識別子かを調べます。署名やアカウント照合は別途必要です。
     /// </summary>
@@ -139,11 +142,16 @@ public sealed class Telephony(PhoneOptions options, IHttpClientFactory? clients 
             method: Twilio.Http.HttpMethod.Post,
             timeout: 20,
             answerOnBridge: true);
-        dial.Append(new Number(
-            transfer.Number,
-            statusCallbackEvent: [Number.EventEnum.Answered],
-            statusCallback: new Uri(Url($"/twilio/dial-status?call={Uri.EscapeDataString(call)}&attempt={Uri.EscapeDataString(transfer.Id)}")),
-            statusCallbackMethod: Twilio.Http.HttpMethod.Post));
+        var callback = new Uri(Url($"/twilio/dial-status?call={Uri.EscapeDataString(call)}&attempt={Uri.EscapeDataString(transfer.Id)}"));
+        if (transfer.WebIdentity is { } identity)
+        {
+            dial.Append(new Twilio.TwiML.Voice.Client(identity, statusCallbackEvent: [Twilio.TwiML.Voice.Client.EventEnum.Answered], statusCallback: callback, statusCallbackMethod: Twilio.Http.HttpMethod.Post));
+        }
+        else
+        {
+            dial.Append(new Number(transfer.Number, statusCallbackEvent: [Number.EventEnum.Answered], statusCallback: callback, statusCallbackMethod: Twilio.Http.HttpMethod.Post));
+        }
+
         response.Append(dial);
         return response;
     }
@@ -163,6 +171,11 @@ public sealed class Telephony(PhoneOptions options, IHttpClientFactory? clients 
         ct.ThrowIfCancellationRequested();
         await CallResource.UpdateAsync(call, twiml: new Twiml(response.ToString()), client: client);
     }
+
+    /// <summary>自局番号を除外します。</summary>
+    /// <param name="number">正規化済み番号。</param>
+    /// <returns>自局番号なら真。</returns>
+    internal bool Self(string number) => SettingsService.NormalizeNumber(options.TwilioNumber) == number;
 
     /// <summary>終了通知を受け取れなかった場合に Twilio の親通話だけを読み取ります。</summary>
     /// <param name="call">着信の識別子。</param>

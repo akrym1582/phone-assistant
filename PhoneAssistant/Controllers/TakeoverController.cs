@@ -58,7 +58,7 @@ public sealed class TakeoverController(OperatorDesk desk, Calls calls, IRecords 
         return (await desk.Departments(user, ct)).Contains(department) ? department : null;
     }
 
-    /// <summary>チケットは接続直後のフレームで送信し、URL には含めません。</summary>
+    /// <summary>チケットは SDK 登録時の POST 本文で送信します。</summary>
     /// <param name="Id">転送試行。</param>
     /// <param name="Ticket">本人専用の認証情報。</param>
     public sealed record Connection(string Id, string Ticket);

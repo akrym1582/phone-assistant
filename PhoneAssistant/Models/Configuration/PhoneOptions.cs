@@ -115,12 +115,11 @@ public sealed partial class PhoneOptions
     /// <summary>
     /// Gets or sets the Speech resource endpoint for operator transcription.
     /// </summary>
-    /// <remarks>担当者区間のライブ字幕と終話後の文字起こしに使う Speech リソースの HTTPS URL。空の場合は文字起こしを通常の AI 区間に限定します。</remarks>
+    /// <remarks>担当者区間の終話後の文字起こしに使う Speech リソースの HTTPS URL。未設定なら担当者区間の文字起こしを記録欠落とし、録音は保持します。</remarks>
     public string OperatorSpeechEndpoint { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets the Speech resource ID for live operator captions.</summary>
-    /// <remarks>マネージド ID でライブ認識するため、エンドポイントと同じ Speech リソースの Azure リソース ID を指定します。空ならライブ字幕を無効にします。</remarks>
-    public string OperatorSpeechResourceId { get; set; } = string.Empty;
+    /// <summary>Gets or sets the Speech REST version. 終話後の高速認識で使う日付です。</summary>
+    public string OperatorSpeechApiVersion { get; set; } = "2025-10-15";
 
     /// <summary>
     /// Gets or sets the Microsoft Entra tenant identifier.

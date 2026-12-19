@@ -455,7 +455,15 @@ describe("受電履歴", () => {
             callback: "不要",
           },
           partial: true,
-          segments: [{ id: "segment-a", started, available: true }],
+          segments: [
+            {
+              id: "segment-a",
+              started,
+              available: true,
+              operatorAudio: true,
+              transcriptionStatus: "missing",
+            },
+          ],
           ranges: [
             { from: started, to: ended, kind: "missing", track: "caller" },
           ],
@@ -490,6 +498,7 @@ describe("受電履歴", () => {
       await screen.findByRole("heading", { name: "録音・接続状況" }),
     ).toBeVisible();
     expect(screen.getByText("部分録音")).toBeVisible();
+    expect(screen.getByText(/記録欠落.*Azure Speech/)).toBeVisible();
     expect(screen.queryByText("ナレッジ化支援")).toBeNull();
     expect(screen.queryByText("操作監査ログ")).toBeNull();
     expect(screen.getByRole("heading", { name: "AI 通話要約" })).toBeVisible();

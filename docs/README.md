@@ -61,5 +61,5 @@ CI は生成 API クライアントを除く React ソースと C# の行・分�
 
 - [転送計測と検証](transfer-monitoring.md)
 - [ブラウザー受電と引き継ぎ](web-operator.md)
-- [分散受電の内部音声中継](operator-relay.md)
+- [WebRTC の回線別設定と録音](webrtc.md)
 - [ナレッジ改善候補の審査](knowledge-proposals.md)

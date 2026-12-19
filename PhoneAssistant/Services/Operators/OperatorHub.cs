@@ -17,7 +17,7 @@ public sealed class OperatorHub(OperatorDesk desk) : Hub
     public async Task<object> Profile()
     {
         var id = RequireIdentity();
-        return new { id, departments = await desk.Departments(id, Context.ConnectionAborted) };
+        return new { id, enabled = desk.Enabled, departments = await desk.Departments(id, Context.ConnectionAborted) };
     }
 
     /// <summary>

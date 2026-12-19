@@ -18,6 +18,13 @@ namespace PhoneAssistant.Models;
 public sealed record Transfer(string Id, string Delegation, string ToolCall, string DepartmentId, string Name, string Number,
     string Purpose, DateTimeOffset Started, string Result, DateTimeOffset? Ended = null, DateTimeOffset? Answered = null, string? OperatorId = null)
 {
+    /// <summary>Gets the per-attempt SDK destination. サーバーが割り当てた受信専用識別子。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? WebIdentity { get; init; }
+
+    /// <summary>Gets a value indicating whether 終話ボタンで正常終了を要求済みです。</summary>
+    public bool HangupRequested { get; init; }
+
     /// <summary>Gets the NTT transfer state. 他回線と旧履歴では空です。</summary>
     public NttAttempt? Ntt { get; init; }
 }

@@ -8,69 +8,50 @@ declare function registerProcessor(
   processor: typeof AudioWorkletProcessor,
 ): void;
 
-class TelephoneAudio extends AudioWorkletProcessor {
+class StereoRecorder extends AudioWorkletProcessor {
   private phase = 0;
-  private sum = 0;
-  private count = 0;
-  private capture = new Int16Array(160);
+  private frames = 0;
+  private left = 0;
+  private right = 0;
+  private chunk = new Int16Array(160000);
   private offset = 0;
-  private playback: Int16Array[] = [];
-  private sample = 0;
-  private playPhase = 0;
+  private stopped = false;
 
   constructor() {
     super();
-    this.port.onmessage = ({ data }: MessageEvent<ArrayBuffer | null>) => {
-      if (data === null) {
-        this.playback = [];
-        this.sample = 0;
-        return;
-      }
-      if (this.playback.length >= 5) {
-        this.playback.shift();
-        this.sample = 0;
-      }
-      this.playback.push(new Int16Array(data));
+    this.port.onmessage = () => {
+      this.stopped = true;
+      this.flush();
+      this.port.postMessage(null);
     };
   }
-
-  process(inputs: Float32Array[][], outputs: Float32Array[][]) {
-    const mic = inputs[0]?.[0];
-    const speaker = outputs[0]?.[0];
-    if (!speaker) return true;
-
-    for (let i = 0; i < speaker.length; i++) {
-      this.sum += mic?.[i] ?? 0;
-      this.count++;
-      this.phase += 8000;
-      if (this.phase >= sampleRate) {
-        this.phase -= sampleRate;
-        const sample = Math.max(-1, Math.min(1, this.sum / this.count));
-        this.capture[this.offset++] = sample * 32767;
-        this.sum = 0;
-        this.count = 0;
-        if (this.offset === 160) {
-          this.port.postMessage(this.capture.buffer, [this.capture.buffer]);
-          this.capture = new Int16Array(160);
-          this.offset = 0;
-        }
+  private flush() {
+    if (!this.offset) return;
+    const bytes = this.chunk.slice(0, this.offset).buffer;
+    this.port.postMessage(bytes, [bytes]);
+    this.offset = 0;
+  }
+  process(inputs: Float32Array[][]) {
+    if (this.stopped) return false;
+    const [caller, operator] = inputs;
+    for (let i = 0; i < (caller[0]?.length ?? operator[0]?.length ?? 0); i++) {
+      this.left += caller[0]?.[i] ?? 0;
+      this.right += operator[0]?.[i] ?? 0;
+      this.frames++;
+      this.phase += 16000;
+      if (this.phase < sampleRate) continue;
+      this.phase -= sampleRate;
+      for (const value of [this.left, this.right]) {
+        this.chunk[this.offset++] = Math.max(
+          -32768,
+          Math.min(32767, Math.round((value * 32768) / this.frames)),
+        );
       }
-
-      const frame = this.playback[0];
-      if (frame) {
-        speaker[i] = frame[this.sample] / 32768;
-        this.playPhase += 8000;
-        if (this.playPhase >= sampleRate) {
-          this.playPhase -= sampleRate;
-          if (++this.sample === frame.length) {
-            this.playback.shift();
-            this.sample = 0;
-          }
-        }
-      }
+      this.left = this.right = this.frames = 0;
+      if (this.offset === this.chunk.length) this.flush();
     }
     return true;
   }
 }
 
-registerProcessor("telephone-audio", TelephoneAudio);
+registerProcessor("stereo-recorder", StereoRecorder);
