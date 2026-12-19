@@ -23,6 +23,8 @@ internal static class OperatorMedia
         api.MapGet("/config", (Telephony phone, NttCpaas ntt, OperatorDesk desk, PhoneOptions options) => new
         {
             enabled = desk.Enabled,
+            recordingConfigured = options.RecordingConfigured,
+            nttRecoveryUnavailable = ntt.Enabled && options.NttCpaasRecoveryEnabled && !options.NttRecoveryReady,
             browser = phone.Configured ? phone.Browser : ntt.Browser,
             external = phone.Configured || (ntt.Enabled && options.NttCpaasTransferEnabled),
         });
@@ -68,7 +70,7 @@ internal static class OperatorMedia
         }
 
         var token = await Issue(identity, isNtt, 300, options, clients, ct);
-        return Results.Ok(new { token, provider = isNtt ? "ntt" : "twilio", call = seat.Call, record = record.Record, user });
+        return Results.Ok(new { token, provider = isNtt ? "ntt" : "twilio", call = seat.Call, record = record.Record && calls.RecordingConfigured, user });
     }
 
     private static async Task<string> Issue(string identity, bool isNtt, int seconds, PhoneOptions options, IHttpClientFactory clients, CancellationToken ct)
@@ -109,7 +111,7 @@ internal static class OperatorMedia
     private static async Task<IResult> Upload(string call, string id, int index, HttpContext context, Calls calls, IAudioStore audio, CancellationToken ct)
     {
         var request = context.Request;
-        if (!CallProviders.IsCallId(call) || !Guid.TryParseExact(id, "N", out _) || User(context) is not { } user ||
+        if (!calls.RecordingConfigured || !CallProviders.IsCallId(call) || !Guid.TryParseExact(id, "N", out _) || User(context) is not { } user ||
             await calls.Get(call, ct) is not { Record: true } record || record.Started.AddDays(record.RetentionDays) <= DateTimeOffset.UtcNow ||
             record.Ended < DateTimeOffset.UtcNow.AddMinutes(-10) ||
             record.Transfers.SingleOrDefault(t => t.Id == id && t.OperatorId == user && t.WebIdentity != null) is not { } item)

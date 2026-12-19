@@ -19,7 +19,7 @@ public sealed class KnowledgeProposalTests
         var token = TestContext.Token;
         var options = new PhoneOptions { KnowledgeProposalsEnabled = true };
         var settings = new SettingsService(store, new SettingsTests.TestPublisher(), options);
-        var calls = new Calls(store);
+        var calls = new Calls(store, new PhoneOptions { BlobEndpoint = "https://blob.test" });
         using var service = new KnowledgeProposals(store, settings, options, TimeProvider.System, NullLogger<KnowledgeProposals>.Instance);
         var now = DateTimeOffset.UtcNow;
         for (int i = 0; i < 4; i++)
@@ -84,7 +84,7 @@ public sealed class KnowledgeProposalTests
     {
         using var files = new TestFiles();
         var token = TestContext.Token;
-        var calls = new Calls(files.Repository);
+        var calls = new Calls(files.Repository, new PhoneOptions { BlobEndpoint = "https://blob.test" });
         var call = await calls.Start("NTtest", "anonymous", Publication.Initial, token);
         Knowledge[] hits = [new("A", "a", "返金", "回答", "返金"), new("B", "b", "返金", "回答", "返金")];
         await KnowledgeProposals.RecordSearch(calls, call.Id, Publication.Initial, new("d", "s", "search_knowledge", "{}"), "返金", hits, token);

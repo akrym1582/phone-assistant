@@ -69,7 +69,7 @@ public sealed class TwilioController(Telephony telephony, SettingsService settin
             return Xml(new VoiceResponse());
         }
 
-        return Xml(await recovery.Open(id, Reception.Notice(pinned.Settings, telephony.Browser), null, ct));
+        return Xml(await recovery.Open(id, Reception.Notice(pinned.Settings, call.Record, telephony.Browser), null, ct));
     }
 
     /// <summary>直前の Stream の後に Twilio が実行した署名付き通知だけを受け付けます。</summary>

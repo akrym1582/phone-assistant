@@ -19,7 +19,7 @@ A はお客様の着信、B はアプリの音声接続、C は部署への発�
 
 ## 導入前の検証
 
-1. [NTT の回線設定](../README.md) と共有の `Phone__CosmosEndpoint`、`Phone__BlobEndpoint` を全台で統一します。NTT で受電し、自動再追加が有効な場合は、いずれかが空だと起動できません。共有ストレージがない場合は `Phone__NttCpaasRecoveryEnabled=false` を指定します。ローカルの App_Data は単体開発用です。
+1. [NTT の回線設定](../README.md) と共有の `Phone__CosmosEndpoint`、`Phone__BlobEndpoint` を全台で統一します。いずれかが空の場合は自動再追加を無効にして起動します。[録音と自動復旧の設定](recording-and-runtime.md#録音と自動復旧の設定)も確認してください。ローカルの App_Data は単体開発用です。
 2. [Bicep](../infra/main.bicep) では `nttBaseUrl`、`nttNumber`、`nttWebsocketEndpointConfigId` を指定し、Key Vault に `ntt-api-key` と `ntt-webhook-secret` を登録します。`instanceCount` は1～3で既定は1です。検証用に2台を指定すると接続先の固定が解除されます。Always On と WebSocket を有効にします。ブラウザー受電には[回線別の WebRTC 設定](webrtc.md)が必要です。
 3. まず `nttRecoveryEnabled=false` で監視と Live 単独の再接続を確認します。検証番号で B の正常終了、通信断、担当プロセスの停止を個別に再現します。直後と5秒、15秒、30秒後の A、B、会議の状態、通知順序、NTT 側の自動再接続の有無を記録します。A が終了する場合や会議が消える場合は自動再追加を有効にしません。
 4. 隔離した検証環境で同じ会議への追加を確認し、`nttRecoveryEnabled=true` で別台への再接続を試します。旧 B の音声混入、部署への二重発信、部署応答後の AI 音声や録音がないことを確認します。スケールイン、デプロイ、全台停止、保存先障害、C 呼び出し中と応答直後も試してください。

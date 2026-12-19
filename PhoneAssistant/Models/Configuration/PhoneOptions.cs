@@ -100,7 +100,7 @@ public sealed partial class PhoneOptions
     /// Gets or sets the Blob Storage service endpoint.
     /// </summary>
     /// <remarks>
-    /// 録音チャンクの格納先である Azure Storage のサービス URL を取得または設定します。空の場合はローカルへ保存します。
+    /// 録音チャンクの格納先である Azure Storage のサービス URL を取得または設定します。空の場合は録音を停止し、文字起こしはローカルへ保存します。
     /// </remarks>
     public string BlobEndpoint { get; set; } = string.Empty;
 
@@ -182,4 +182,11 @@ public sealed partial class PhoneOptions
     /// <summary>Gets a value indicating whether console conversation replaces incoming calls.</summary>
     /// <remarks>両方の電話サービスの秘密値が空の場合に限り、端末から会話を開始できます。</remarks>
     public bool ConsoleMode => string.IsNullOrWhiteSpace(TwilioAuthToken) && string.IsNullOrWhiteSpace(NttCpaasApiKey);
+
+    /// <summary>Gets a value indicating whether 録音用の Blob 保存先が指定されているかどうか。</summary>
+    internal bool RecordingConfigured => !string.IsNullOrWhiteSpace(BlobEndpoint) && !string.IsNullOrWhiteSpace(BlobContainer);
+
+    /// <summary>Gets a value indicating whether NTT 音声を共有ストレージで安全に再追加できる設定かどうか。</summary>
+    internal bool NttRecoveryReady => NttCpaasRecoveryEnabled && RecordingConfigured &&
+        !string.IsNullOrWhiteSpace(CosmosEndpoint) && !string.IsNullOrWhiteSpace(CosmosDatabase);
 }

@@ -59,7 +59,7 @@ public sealed class RecordingWriter(
     /// <returns>送受信側が保存イベントを渡すための書き込み口。</returns>
     public Capture Begin(CallRecord call, string segment, int seconds)
     {
-        var capture = new Capture(call.Record);
+        var capture = new Capture(call.Record && calls.RecordingConfigured);
         capture.Completion = Persist(call.Id, call.MediaGeneration, segment, seconds, capture);
         return capture;
     }

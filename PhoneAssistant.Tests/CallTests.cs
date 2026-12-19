@@ -1536,6 +1536,8 @@ public sealed partial class CallTests
                     TwilioAccountSid = Account,
                     TwilioAuthToken = Token,
                     TwilioNumber = Number,
+                    BlobEndpoint = "https://blob.test",
+                    CosmosEndpoint = "https://cosmos.test",
                     TwilioWebRtcEnabled = true,
                     NttCpaasWebRtcEnabled = true,
                     TwilioApiKeySid = "SK" + new string('1', 32),

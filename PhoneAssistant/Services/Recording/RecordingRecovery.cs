@@ -82,7 +82,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
             {
                 if (segment.OperatorAudio && call.Transfers.Any(t => t.Id == segment.Id && t.WebIdentity != null))
                 {
-                    if (call.Record && await BrowserWave(call, segment, ranges, ct) is { } wav)
+                    if (call.Record && calls.RecordingConfigured && await BrowserWave(call, segment, ranges, ct) is { } wav)
                     {
                         await audio.Put((segment with { PlaybackRevision = revision }).PlaybackKey(id), wav, ct);
                         available.Add(segment.Id);
@@ -104,6 +104,11 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                     if (key.EndsWith("-transcripts.json", StringComparison.Ordinal))
                     {
                         transcripts.AddRange(JsonSerializer.Deserialize<Transcript[]>(bytes, DataJson.Options)!);
+                        continue;
+                    }
+
+                    if (!call.Record || !calls.RecordingConfigured)
+                    {
                         continue;
                     }
 

@@ -97,7 +97,7 @@ public sealed class NttCpaasController(NttCpaas ntt, SettingsService settings, C
             {
                 var pinned = await settings.Get(current.PublicationId, ct);
                 var text = Reception.Closed(pinned, current.Started)?.Message ??
-                    Reception.Notice(pinned.Settings, ntt.Browser);
+                    Reception.Notice(pinned.Settings, current.Record, ntt.Browser);
                 await ntt.Send(id, "say", new { text, language = "ja" }, ct);
             }
             else if (type == "SAY_FINISHED" && await Advance("ntt_notice", "ntt_connecting"))

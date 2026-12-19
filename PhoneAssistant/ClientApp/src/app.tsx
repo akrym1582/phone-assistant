@@ -1060,13 +1060,15 @@ function Editor({
   onSave: (settings: SettingsInput) => Promise<void>;
 }) {
   const { data: route } = useSWR(
-    mode === "departments" ? "/operator/config" : null,
+    mode === "departments" || mode === "settings" ? "/operator/config" : null,
     async (url: string) =>
       (
         await http.get<{
           browser: boolean;
           enabled: boolean;
           external: boolean;
+          recordingConfigured: boolean;
+          nttRecoveryUnavailable: boolean;
         }>(url)
       ).data,
   );
@@ -1442,6 +1444,19 @@ function Editor({
                     />
                     AI と担当者の応答を録音する
                   </label>
+                  {route?.recordingConfigured === false && (
+                    <p role="status" className="full">
+                      Blob Storage
+                      が未設定のため、録音設定がオンでも音声は保存されません。AI
+                      の文字起こしは継続します。
+                    </p>
+                  )}
+                  {route?.nttRecoveryUnavailable && (
+                    <p className="full">
+                      共有 Cosmos DB または Blob Storage が未設定のため、NTT
+                      音声の自動復旧は無効です。
+                    </p>
+                  )}
                   <label>
                     保存期間（日）
                     <input

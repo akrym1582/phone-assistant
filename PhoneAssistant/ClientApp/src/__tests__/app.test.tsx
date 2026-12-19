@@ -177,6 +177,21 @@ describe("認証", () => {
 });
 
 describe("設定と部署", () => {
+  it("共有ストレージ未設定時は設定値を維持して録音と自動復旧の停止を表示する", async () => {
+    mockApi({
+      "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+      "GET /api/settings": { data: publication },
+      "GET /operator/config": {
+        data: { recordingConfigured: false, nttRecoveryUnavailable: true },
+      },
+    });
+    openPage("#settings");
+    expect(
+      await screen.findByText(/Blob Storage が未設定のため、録音設定/),
+    ).toBeVisible();
+    expect(screen.getByText(/NTT 音声の自動復旧は無効/)).toBeVisible();
+    expect(screen.getByLabelText("AI と担当者の応答を録音する")).toBeChecked();
+  });
   it("閲覧者には設定値を表示し、編集と公開は無効にする", async () => {
     mockApi({
       "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
