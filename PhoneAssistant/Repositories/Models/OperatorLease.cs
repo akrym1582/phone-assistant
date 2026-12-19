@@ -10,15 +10,11 @@ namespace PhoneAssistant.Models;
 /// <param name="Headline">通知用の匿名化した用件。</param>
 /// <param name="Manual">ライブ監視からの介入なら真。</param>
 /// <param name="Expires">受電権の失効時刻。</param>
-/// <param name="Node">個別に到達できる中継先。</param>
-/// <param name="Generation">音声が再接続されるたびに増える世代。</param>
 /// <param name="User">排他取得した担当者。</param>
 /// <param name="Hash">未使用チケットの SHA-256。</param>
-/// <param name="Client">ブラウザー側のプロセス。</param>
-/// <param name="Heartbeat">ブラウザー側の最終確認時刻。</param>
-/// <param name="Connected">合流が確認された世代。</param>
+/// <param name="Client">登録を完了した WebRTC の着信先。</param>
 /// <param name="Closed">処理権を失効済みなら真。</param>
 internal sealed record OperatorLease(
     string Call, string Attempt, string Owner, string? Media, string Department, string Label, string Headline, bool Manual,
-    DateTimeOffset Expires, int Node, long Generation = 1, string? User = null, string? Hash = null, string? Client = null,
-    DateTimeOffset? Heartbeat = null, long Connected = 0, bool Closed = false);
+    DateTimeOffset Expires, string? User = null, string? Hash = null, string? Client = null,
+    bool Closed = false);

@@ -58,43 +58,17 @@ test("転送時の申告と確認済み情報を分け、再認可を失うと�
   expect(screen.queryByText(/10個ほしい/)).toBeNull();
 });
 
-test("切断後は別チケットで再接続し、旧ソケットからの音声を捨てる", async () => {
-  vi.useFakeTimers();
-  const sockets: Wire[] = [];
-  class Wire {
-    constructor() {
-      sockets.push(this);
-    }
-    static OPEN = 1;
-    readyState = Wire.OPEN;
-    onopen?: () => void;
-    onmessage?: (event: { data: ArrayBuffer }) => void;
-    onclose?: (event: { code: number }) => void;
-    send = vi.fn();
-    close = vi.fn();
-  }
-  vi.stubGlobal("WebSocket", Wire);
-  const post = vi
-    .spyOn(axios, "post")
-    .mockResolvedValueOnce({ data: { ticket: "renewed" } });
-  const port = { postMessage: vi.fn(), onmessage: null };
-  const session = { node: { port } } as unknown as AudioSession;
-  const events = { connected: vi.fn(), retrying: vi.fn(), finished: vi.fn() };
-  const control = connectOperator("abc", "first", session, events);
-  sockets[0].onopen?.();
-  expect(sockets[0].send).toHaveBeenLastCalledWith("first");
-  sockets[0].onclose?.({ code: 1006 });
-  await vi.advanceTimersByTimeAsync(310);
-  expect(post).toHaveBeenCalledTimes(1);
-  sockets[1].onopen?.();
-  expect(sockets[1].send).toHaveBeenLastCalledWith("renewed");
-  sockets[0].onmessage?.({ data: new ArrayBuffer(320) });
-  expect(events.connected).not.toHaveBeenCalled();
-  sockets[1].onmessage?.({ data: new ArrayBuffer(320) });
-  expect(events.connected).toHaveBeenCalledOnce();
-  control.end();
-  sockets[1].onclose?.({ code: 1006 });
-  await vi.advanceTimersByTimeAsync(320);
-  expect(events.finished).toHaveBeenCalledOnce();
-  expect(post).toHaveBeenCalledTimes(1);
+test("登録に失敗した場合は発信を要求しない", async () => {
+  const post = vi.spyOn(axios, "post").mockRejectedValue(new Error("disabled"));
+  const finished = vi.fn();
+  const wire = connectOperator(
+    "a",
+    "ticket",
+    { bind: vi.fn() } as unknown as AudioSession,
+    { connected: vi.fn(), notice: vi.fn(), finished },
+  );
+  await vi.waitFor(() => expect(finished).toHaveBeenCalledOnce());
+  expect(post).toHaveBeenCalledOnce();
+  expect(post.mock.calls[0][0]).toBe("/operator/token/a");
+  wire.close();
 });

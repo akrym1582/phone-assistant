@@ -24,13 +24,12 @@ namespace PhoneAssistant.Services;
 /// <param name="telephony">着信とストリームの契約を照合するサービス。</param>
 /// <param name="tools">通話中のナレッジ検索と転送を扱うサービス。</param>
 /// <param name="desk">ブラウザーで受話できる部署の待機者を管理する窓口。</param>
-/// <param name="captions">録音が有効な担当者通話のライブ字幕を生成するサービス。</param>
 /// <param name="lifetime">サーバーが停止する際に中継を片付けるための通知元。</param>
 /// <param name="log">外部サービスの切断や復旧を運用者へ伝えるログ。</param>
 public sealed class CallRelay(
     IRecords records, CaseService cases, CallProviders providers, TransferSignals signals, NttTransfers transfers, NttRecovery recovery, TwilioRecovery twilioRecovery,
     Calls calls, SettingsService settings, RecordingWriter recordings, ILiveConnection liveConnection,
-    Telephony telephony, CallTools tools, OperatorDesk desk, OperatorLiveCaptions captions, IHostApplicationLifetime lifetime, ILogger<CallRelay> log)
+    Telephony telephony, CallTools tools, OperatorDesk desk, IHostApplicationLifetime lifetime, ILogger<CallRelay> log)
 {
     private static readonly string WaitingTone = MakeWaitingTone();
 
@@ -305,7 +304,7 @@ public sealed class CallRelay(
                         return old;
                     }
 
-                    var transferring = lease != null || ntt != null || pending || old.Status is "transferring" or "human_connected" or "starting" or "transferred";
+                    var transferring = lease != null || ntt != null || pending || old.Status is "transferring" or "web_connected" or "human_connected" or "starting" or "transferred";
                     var current = pending ? NttTransfers.MarkMediaEnded(old, attempt!) : old;
                     return current with
                     {
@@ -372,28 +371,6 @@ public sealed class CallRelay(
                 var (payload, bytes) = CaptureFrame();
                 if (stream.Conference != null)
                 {
-                    continue;
-                }
-
-                if (stream.Operator is { } operatorCall)
-                {
-                    operatorCall.Caller.Writer.TryWrite(bytes);
-                    operatorCall.CaptionAudio?.Caller.Writer.TryWrite(bytes);
-                    if (operatorCall.Microphone.Reader.TryRead(out var microphone))
-                    {
-                        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        deadline.CancelAfter(TimeSpan.FromMilliseconds(300));
-                        try
-                        {
-                            await stream.Play(Convert.ToBase64String(microphone), deadline.Token, operatorCall);
-                            operatorCall.CaptionAudio?.Operator.Writer.TryWrite(microphone);
-                        }
-                        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                        {
-                            operatorCall.End.TrySetResult("operator-disconnected");
-                        }
-                    }
-
                     continue;
                 }
 
@@ -517,7 +494,7 @@ public sealed class CallRelay(
                         return;
                     }
 
-                    sessionPrompts = prompts with { Continuation = MediaRecovery.Context(latest, continuation != null ? previous : null) };
+                    sessionPrompts = prompts with { Continuation = MediaRecovery.Context(latest, continuation != null || (!reconnect && previous?.Result == "operator-disconnected") ? previous : null) };
                 }
                 else if (stream.Lease == null && Telephony.IsCallId(call) && (reconnect || previous != null))
                 {
@@ -527,7 +504,7 @@ public sealed class CallRelay(
                         return;
                     }
 
-                    sessionPrompts = prompts with { Continuation = MediaRecovery.Context(latest, null) };
+                    sessionPrompts = prompts with { Continuation = MediaRecovery.Context(latest, !reconnect && previous?.Result == "operator-disconnected" ? previous : null) };
                 }
                 else if (continuation != null && previous != null)
                 {
@@ -573,7 +550,7 @@ public sealed class CallRelay(
                     stream.Resuming();
                     stream.Waiting = false;
                 }
-                else if (!reconnect && Telephony.IsCallId(call) && previous is { Answered: null, Result: "no-answer" or "busy" or "failed" or "canceled" })
+                else if (!reconnect && Telephony.IsCallId(call) && previous is { Result: "operator-disconnected" } or { Answered: null, Result: "no-answer" or "busy" or "failed" or "canceled" })
                 {
                     stream.Resuming();
                 }
@@ -586,7 +563,7 @@ public sealed class CallRelay(
                 {
                     lock (state.Gate)
                     {
-                        if (stop.IsCancellationRequested || state.Executing || state.Handoff is { IsCompleted: false } || stream.Waiting || stream.Operator != null)
+                        if (stop.IsCancellationRequested || state.Executing || state.Handoff is { IsCompleted: false } || stream.Waiting)
                         {
                             return false;
                         }
@@ -768,14 +745,21 @@ public sealed class CallRelay(
             }
 
             await stream.Clear(ct);
-            var output = JsonSerializer.Serialize(new { status = item.Result, instructions = MediaRecovery.Guidance(item) }, DataJson.Options);
-            await live.Socket.Send(
-                new
-                {
-                    type = "response.item.create",
-                    item = new { type = "function_call_output", call_id = attempt.ToolCall, output },
-                },
-                ct);
+            if (attempt.WebIdentity != null)
+            {
+                await live.Socket.Send(new { type = "session.instructions.append", instructions = MediaRecovery.Guidance(item) }, ct);
+            }
+            else
+            {
+                var output = JsonSerializer.Serialize(new { status = item.Result, instructions = MediaRecovery.Guidance(item) }, DataJson.Options);
+                await live.Socket.Send(
+                    new
+                    {
+                        type = "response.item.create",
+                        item = new { type = "function_call_output", call_id = attempt.ToolCall, output },
+                    },
+                    ct);
+            }
 
             if (!await transfers.Claim(call, attempt.Id, ct, stream.Generation, stream.Segment.Id))
             {
@@ -838,7 +822,7 @@ public sealed class CallRelay(
             switch (message.Text("type"))
             {
                 case "session.output_audio.delta":
-                    if (stream.Operator is null && (!stream.Waiting || stream.Announcing))
+                    if (!stream.Waiting || stream.Announcing)
                     {
                         await stream.Play(live.Output.Relay(message.Text("delta")), ct, notice: stream.Announcing);
                         if (!stream.Announcing)
@@ -854,7 +838,7 @@ public sealed class CallRelay(
                     break;
                 case "session.input_transcript.delta":
                 case "session.output_transcript.delta":
-                    if (stream.Waiting || stream.Operator is not null)
+                    if (stream.Waiting)
                     {
                         break;
                     }
@@ -1050,8 +1034,7 @@ public sealed class CallRelay(
     {
         var offer = assigned;
         var result = "no-answer";
-        var answered = false;
-        using var captionLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var dispatched = false;
         try
         {
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1082,23 +1065,61 @@ public sealed class CallRelay(
                     }
                 }
 
-                await offer.Ready.Task.WaitAsync(wait.Token);
+                var identity = await offer.Ready.Task.WaitAsync(wait.Token);
                 stream.Waiting = true;
                 stream.Announcing = false;
                 await stream.Clear(wait.Token);
-                var record = await Rotate(true, wait.Token);
-                var segment = stream.Segment.Id;
-                var capture = stream.Capture;
-                offer.Confirmed = (speaker, text) =>
+                var provider = providers.For(call) ?? throw new InvalidOperationException();
+                var destination = provider.Prepare(attempt with { OperatorId = offer.User, WebIdentity = identity });
+                var saved = await calls.Update(
+                    call,
+                    old => old.Ended == null && old.Transfers.LastOrDefault() is { Ended: null, WebIdentity: null } last && last.Id == attempt.Id
+                        ? old with { Status = "transferring", Transfers = [.. old.Transfers[..^1], destination] } : old,
+                    wait.Token);
+                if (saved.Transfers.LastOrDefault()?.WebIdentity != identity)
                 {
-                    var now = DateTimeOffset.UtcNow;
-                    capture.Transcript(new(segment, speaker, now, now, text));
-                };
-                _ = captions.Start(offer, record, captionLifetime.Token);
-                answered = true;
-                stream.Operator = offer;
-                await desk.Dismiss(offer);
-                result = await offer.End.Task.WaitAsync(ct);
+                    return false;
+                }
+
+                await desk.Finish(offer);
+                offer = null;
+                var action = await provider.Start(call, destination, ct);
+                dispatched = action != TransferAction.Failed;
+                if (action == TransferAction.Uncertain)
+                {
+                    await calls.Update(
+                        call,
+                        old => old.Transfers.LastOrDefault() is { Result: "dialing" } last && last.Id == attempt.Id
+                            ? old with { Transfers = [.. old.Transfers[..^1], last with { Result = "uncertain" }] } : old,
+                        ct);
+                    stream.Waiting = false;
+                    if (live != null)
+                    {
+                        await live.Socket.Send(new { type = "session.instructions.append", instructions = "転送結果を確認中です。発信者への応答を継続し、再発信はしないでください。" }, ct);
+                        await live.Socket.Send(new { type = "response.create" }, ct);
+                    }
+                }
+
+                if (action == TransferAction.Conference)
+                {
+                    stream.Conference = attempt.Id;
+                    if (live == null)
+                    {
+                        stream.Capture.Complete();
+                        await transfers.Activate(call, attempt.Id, ct);
+                    }
+                    else
+                    {
+                        await TransferByPhone(call, destination, stream, live, publication, ct);
+                    }
+                }
+
+                if (dispatched)
+                {
+                    return true;
+                }
+
+                result = "failed";
             }
         }
         catch (OperationCanceledException)
@@ -1113,37 +1134,25 @@ public sealed class CallRelay(
         finally
         {
             stream.Announcing = false;
-            stream.Operator = null;
-            await captionLifetime.CancelAsync();
-            using var persist = new CancellationTokenSource(TimeSpan.FromSeconds(8));
             try
             {
-                var affected = stream.Segment.Id;
-                if (answered)
+                if (!dispatched)
                 {
-                    await stream.Clear(persist.Token);
-                    await Rotate(false, persist.Token);
+                    stream.Waiting = false;
+                    using var persist = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                    await calls.Update(
+                        call,
+                        old => old.Transfers.LastOrDefault() is { Ended: null } last && last.Id == attempt.Id
+                            ? old with
+                            {
+                                Transfers = [.. old.Transfers[..^1], last with { Result = result, Ended = DateTimeOffset.UtcNow, OperatorId = last.OperatorId ?? offer?.User }],
+                                Status = old.Ended is not null ? old.Status : "answering",
+                            } : old,
+                        persist.Token);
                 }
-
-                var ended = DateTimeOffset.UtcNow;
-                await calls.Update(
-                    call,
-                    old => old with
-                    {
-                        Transfers = [.. old.Transfers.Select(item => item.Id == attempt.Id
-                        ? item with { Result = result, Ended = ended, OperatorId = offer?.User }
-                        : item)],
-                        Status = old.Ended is not null ? old.Status : "answering",
-                        Disconnects = result == "operator-disconnected"
-                        ? [.. old.Disconnects, new(affected, "operator", ended, result)]
-                        : old.Disconnects,
-                        Partial = old.Partial || result == "operator-disconnected",
-                    },
-                    persist.Token);
             }
             finally
             {
-                stream.Waiting = false;
                 if (offer is not null)
                 {
                     await desk.Finish(offer);
@@ -1151,26 +1160,7 @@ public sealed class CallRelay(
             }
         }
 
-        if (ct.IsCancellationRequested)
-        {
-            return false;
-        }
-
-        if (result == "completed")
-        {
-            try
-            {
-                await Hangup(call, ct);
-                return true;
-            }
-            catch (Exception e)
-            {
-                log.LogWarning(e, "Operator hangup was not confirmed for {Call}", call);
-                result = "failed";
-            }
-        }
-
-        if (live == null || (assigned != null && !answered))
+        if (ct.IsCancellationRequested || dispatched || live == null || assigned != null)
         {
             return false;
         }
@@ -1181,26 +1171,6 @@ public sealed class CallRelay(
         await live.Socket.Send(new { type = "response.create" }, ct);
 
         return false;
-
-        async Task<bool> Rotate(bool human, CancellationToken token)
-        {
-            var now = DateTimeOffset.UtcNow;
-            var next = new AudioSegment(Guid.NewGuid().ToString("N"), now, OperatorAudio: human);
-            var previous = stream.Segment.Id;
-            var updated = await calls.Update(
-                call,
-                old => old with
-                {
-                    Status = old.Ended is not null ? old.Status : human ? "web_connected" : "answering",
-                    Segments = [.. old.Segments.Select(item => item.Id == previous ? item with { Ended = now } : item), next],
-                    Transfers = [.. old.Transfers.Select(item => item.Id == attempt.Id && human
-                    ? item with { Result = "answered", Answered = now, OperatorId = offer?.User }
-                    : item)],
-                },
-                token);
-            await stream.Rotate(next, recordings.Begin(updated, next.Id, publication.Settings.SegmentSeconds), token);
-            return updated.Record;
-        }
     }
 
     private sealed record LiveState(JsonSocket Socket, AudioRoute Input, AudioRoute Output)
@@ -1221,7 +1191,6 @@ public sealed class CallRelay(
         private readonly SemaphoreSlim playbackGate = new(1);
         private readonly PlaybackMarks marks = new();
         private readonly object recordingGate = new();
-        private DateTimeOffset audibleUntil;
         private DateTimeOffset scheduledUntil;
         private long outputIndex;
         private long resumed;
@@ -1232,7 +1201,6 @@ public sealed class CallRelay(
 
         private volatile bool waiting;
         private volatile bool announcing;
-        private volatile OperatorDesk.Offer? operatorCall;
         private volatile string? conference;
 
         public Action? Restored { get; set; }
@@ -1265,12 +1233,6 @@ public sealed class CallRelay(
         {
             get => announcing;
             set => announcing = value;
-        }
-
-        public OperatorDesk.Offer? Operator
-        {
-            get => operatorCall;
-            set => operatorCall = value;
         }
 
         public Channel<(long At, string Payload)> Input { get; } = Channel.CreateBounded<(long, string)>(500);
@@ -1315,7 +1277,7 @@ public sealed class CallRelay(
             }
         }
 
-        public async Task Play(string payload, CancellationToken ct, OperatorDesk.Offer? source = null, bool notice = false)
+        public async Task Play(string payload, CancellationToken ct, bool notice = false)
         {
             var bytes = Convert.FromBase64String(payload);
             if (bytes.Length == 0)
@@ -1327,8 +1289,7 @@ public sealed class CallRelay(
             try
             {
                 var now = DateTimeOffset.UtcNow;
-                if (source is not null ? Operator != source :
-                    Operator is not null || (notice ? !Waiting : Waiting || now < audibleUntil))
+                if (notice != Waiting)
                 {
                     return;
                 }
@@ -1398,7 +1359,6 @@ public sealed class CallRelay(
                 }
 
                 scheduledUntil = DateTimeOffset.UtcNow;
-                audibleUntil = scheduledUntil;
                 if (audio is not null)
                 {
                     audio.Clear();
@@ -1441,7 +1401,6 @@ public sealed class CallRelay(
             await playbackGate.WaitAsync(ct);
             try
             {
-                audibleUntil = DateTimeOffset.UtcNow.AddMilliseconds(180);
                 audio?.Clear();
                 if (!marks.IsPlaying)
                 {

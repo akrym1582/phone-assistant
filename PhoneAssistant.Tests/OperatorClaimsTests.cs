@@ -30,8 +30,19 @@ public sealed class OperatorClaimsTests
             },
             "initial",
             ct);
-        var options = new PhoneOptions { DistributedReceptionEnabled = true, OperatorRelayUrls = ["wss://relay.test/relay"] };
-        OperatorDesk Desk() => new(Mock.Of<IHubContext<OperatorHub>>(), settings, store, options, NullLogger<OperatorDesk>.Instance);
+        var options = new PhoneOptions
+        {
+            PublicOrigin = "https://example.test",
+            TwilioNumber = "+81311112222",
+            TwilioAccountSid = "account",
+            TwilioAuthToken = "test",
+            TwilioWebRtcEnabled = true,
+            TwilioApiKeySid = "key",
+            TwilioApiKeySecret = "test",
+        };
+        var phone = new Telephony(options);
+        var ntt = new NttCpaas(options, phone, Mock.Of<IHttpClientFactory>());
+        OperatorDesk Desk() => new(Mock.Of<IHubContext<OperatorHub>>(), settings, store, options, phone, ntt, NullLogger<OperatorDesk>.Instance);
         using var first = Desk();
         using var second = Desk();
         first.Register(Caller, _ => true, generation: "1");
@@ -50,17 +61,13 @@ public sealed class OperatorClaimsTests
         Assert.NotNull(saved);
         Assert.NotNull(saved.Hash);
         Assert.NotEqual(ticket, saved.Hash);
-        Assert.Null(await first.Connect(id, "wrong", User, ct));
+        Assert.False(await first.Connect(id, "wrong", User, ct));
         var accepted = await Task.WhenAll(first.Connect(id, ticket, User, ct), first.Connect(id, ticket, User, ct));
-        Assert.Same(offer, Assert.Single(accepted, connection => connection != null));
+        Assert.Single(accepted, connection => connection);
         Assert.Null((await store.Read<OperatorLease>("operatorLease", Caller, ct))!.Hash);
-        await first.BrowserClosed(offer);
-        var retry = await second.Reconnect(id, User, ct);
-        Assert.NotNull(retry);
-        Assert.NotEqual(ticket, retry);
-        Assert.Null(await first.Connect(id, ticket, User, ct));
-        Assert.Same(offer, await first.Connect(id, retry, User, ct));
-        Assert.Null(await second.Reconnect(id, User, ct));
+        Assert.False(await first.Connect(id, ticket, User, ct));
+        await first.Sync(ct);
+        Assert.Equal(OperatorDesk.Address(ticket), await offer.Ready.Task.WaitAsync(ct));
     }
 
     /// <summary>旧待機世代の送信完了が再登録後の着信通知を抑止しないことを確認します。</summary>
@@ -231,7 +238,18 @@ public sealed class OperatorClaimsTests
         clients.Setup(c => c.Clients(It.IsAny<IReadOnlyList<string>>())).Returns(proxy.Object);
         var hub = new Mock<IHubContext<OperatorHub>>();
         hub.SetupGet(h => h.Clients).Returns(clients.Object);
-        var options = new PhoneOptions { DistributedReceptionEnabled = true, OperatorRelayUrls = ["wss://relay.test/relay"] };
-        return new OperatorDesk(hub.Object, settings, files.Repository, options, NullLogger<OperatorDesk>.Instance);
+        var options = new PhoneOptions
+        {
+            PublicOrigin = "https://example.test",
+            TwilioNumber = "+81311112222",
+            TwilioAccountSid = "account",
+            TwilioAuthToken = "test",
+            TwilioWebRtcEnabled = true,
+            TwilioApiKeySid = "key",
+            TwilioApiKeySecret = "test",
+        };
+        var phone = new Telephony(options);
+        var ntt = new NttCpaas(options, phone, Mock.Of<IHttpClientFactory>());
+        return new OperatorDesk(hub.Object, settings, files.Repository, options, phone, ntt, NullLogger<OperatorDesk>.Instance);
     }
 }

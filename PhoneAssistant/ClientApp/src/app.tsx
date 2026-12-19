@@ -118,6 +118,7 @@ const statuses: Record<string, string> = {
   busy: "話中",
   rejected: "応答拒否",
   "no-answer": "無応答",
+  "operator-disconnected": "担当者の接続切れ",
   failed: "接続失敗",
   canceled: "キャンセル",
 };
@@ -691,6 +692,12 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                           {segment.operatorAudio ? "担当者区間" : "AI 応答区間"}{" "}
                           {index + 1} {localDate(segment.started)}
                         </p>
+                        {segment.transcriptionStatus === "missing" && (
+                          <p>
+                            文字起こしの記録欠落（Azure Speech
+                            の接続先が未設定）。録音は再生できます。
+                          </p>
+                        )}
                         {segment.transcriptionStatus === "failed" && (
                           <p>担当者区間の文字起こしに失敗しました。</p>
                         )}
@@ -707,6 +714,11 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                         />
                       </div>
                     ))}
+                {call.record &&
+                  call.recordingReady &&
+                  call.segments?.some(
+                    (s) => s.operatorAudio && !s.available,
+                  ) && <p>担当者区間の録音に欠落があります。</p>}
                 {call.disconnects?.map((item) => (
                   <p
                     key={JSON.stringify([
@@ -1060,6 +1072,17 @@ function Editor({
   clearSource: () => void;
   onSave: (settings: SettingsInput) => Promise<void>;
 }) {
+  const { data: route } = useSWR(
+    mode === "departments" ? "/operator/config" : null,
+    async (url: string) =>
+      (
+        await http.get<{
+          browser: boolean;
+          enabled: boolean;
+          external: boolean;
+        }>(url)
+      ).data,
+  );
   const [draft, setDraft] = useState(initial);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -1222,7 +1245,7 @@ function Editor({
                         value={dep.number}
                         placeholder="03-1234-5678"
                         required={dep.enabled && !dep.webReception}
-                        disabled={Boolean(dep.webReception)}
+
                         onChange={(e) =>
                           update(dep.id, { number: e.target.value })
                         }
@@ -1238,6 +1261,19 @@ function Editor({
                       />
                       Web 受電
                     </label>
+                    {dep.webReception && dep.enabled && (
+                      <p className="full">
+                        {!route
+                          ? "受電設定を確認できません。"
+                          : route.browser
+                            ? route.enabled
+                              ? "WebRTC で受電します。待機者なし・障害時は AI に戻ります。"
+                              : "WebRTC の設定を確認してください。外線には転送しません。"
+                            : route.external && dep.number
+                              ? "WebRTC はオフです。公開後、有効な番号へ外線転送します（通話料が発生します）。"
+                              : "WebRTC はオフです。外線転送が利用できない部署は候補から外れます。"}
+                      </p>
+                    )}
                     <label className="full">
                       受電・電話転送引き継ぎ担当者の登録用 ID（1行につき1人）
                       <textarea

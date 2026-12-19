@@ -9,7 +9,6 @@ const browser = await chromium.launch({
   headless: true,
   args: ["--disable-dev-shm-usage", "--use-fake-device-for-media-stream"],
 });
-let operatorPlayback;
 try {
   const page = await browser.newPage({
     viewport: { width: 1440, height: 900 },
@@ -17,6 +16,9 @@ try {
     locale: "ja-JP",
     timezoneId: "Asia/Tokyo",
   });
+  await page.route("**/operator/config", (route) =>
+    route.fulfill({ json: { enabled: true, browser: true, external: true } }),
+  );
   const problems = [];
   page.on("pageerror", (error) => problems.push(error.message));
 
@@ -210,7 +212,7 @@ try {
           send({});
         } else if (event.type === 1) {
           const responses = {
-            Profile: { id: operatorId, departments: ["sales"] },
+            Profile: { enabled: true, id: operatorId, departments: ["sales"] },
             SetWaiting: event.arguments[0] ? ["sales"] : [],
             Accept: "a".repeat(64),
           };
@@ -224,46 +226,22 @@ try {
       }
     });
   });
-  await page.routeWebSocket(/\/operator\/audio\/example$/, (connection) => {
-    connection.onMessage((data) => {
-      if (data === "a".repeat(64)) {
-        let position = 0;
-        operatorPlayback = setInterval(() => {
-          const frame = Buffer.alloc(320);
-          for (let sample = 0; sample < 160; sample++, position++) {
-            const angle = (2 * Math.PI * 300 * position) / 8000;
-            const envelope = 0.75 + 0.25 * Math.sin(position / 340);
-            const value =
-              envelope * (14000 * Math.sin(angle) + 4800 * Math.sin(angle * 2));
-            frame.writeInt16LE(Math.round(value), sample * 2);
-          }
-          connection.send(frame);
-        }, 20);
-
-        const caption = (speaker, text, final) =>
-          connection.send(
-            JSON.stringify({ type: "caption", speaker, text, final }),
-          );
-        connection.send(
-          JSON.stringify({ type: "captionStatus", status: "ready" }),
-        );
-        caption(
-          "caller",
-          "来月の導入を検討しています。見積もりをお願いできますか？",
-          true,
-        );
-        caption(
-          "operator",
-          "承知しました。ご利用予定の人数を教えていただけますか？",
-          true,
-        );
-        caption("caller", "まずは30名ほどで", false);
-      } else if (data === "end") {
-        clearInterval(operatorPlayback);
-        connection.close();
-      }
-    });
-  });
+  await page.route("**/operator/token/example", (route) =>
+    route.fulfill({ json: { provider: "twilio", call: "demo", record: false, user: operatorId } }),
+  );
+  await page.route("**/operator/ready/example", (route) => route.fulfill({ json: {} }));
+  await page.route("**/operator/hangup/demo/example", (route) => route.fulfill({ json: {} }));
+  await page.route(/\/assets\/twilio-[\w-]+\.js$/, (route) =>
+    route.fulfill({
+      contentType: "application/javascript",
+      body: "export class Device {" +
+        " on(){} once(name,fn){this[name]=fn} destroy(){this.ctx.close()}" +
+        " async register(){await this.registered(); const ctx=this.ctx=new AudioContext();" +
+        " const dst=ctx.createMediaStreamDestination();const tone=ctx.createOscillator();" +
+        " tone.connect(dst);tone.start();const events={};" +
+        " this.incoming({on:(n,f)=>events[n]=f,accept:()=>events.accept(),getRemoteStream:()=>dst.stream})}}",
+    }),
+  );
   await page.getByRole("link", { name: "受電", exact: true }).click();
   await page.getByText(operatorId, { exact: true }).waitFor();
   const waiting = page.getByRole("checkbox", { name: "受電待機中" });
@@ -283,14 +261,6 @@ try {
   await page
     .getByRole("combobox", { name: "音声出力先", exact: true })
     .waitFor();
-  await page
-    .getByRole("log")
-    .getByText(/ご利用予定の人数/)
-    .waitFor();
-  await page
-    .locator(".operator-partial")
-    .filter({ hasText: "まずは30名ほどで" })
-    .waitFor();
   await page.waitForFunction(() => {
     const canvas = document.querySelectorAll(".operator-wave canvas")[1];
     return canvas
@@ -306,6 +276,5 @@ try {
     "Verified SSE, settings publication, signed mock Twilio webhooks, and WAV byte ranges via Azurite.",
   );
 } finally {
-  clearInterval(operatorPlayback);
   await browser.close();
 }

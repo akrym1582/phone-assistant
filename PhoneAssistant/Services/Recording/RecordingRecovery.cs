@@ -13,7 +13,8 @@ namespace PhoneAssistant.Services;
 /// <param name="records">通話単位の保存期限を持つストア。</param>
 /// <param name="audio">復元元の断片と生成した WAV の保管先。</param>
 /// <param name="log">復元に失敗して再試行するときの運用ログ。</param>
-public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore audio, ILogger<RecordingRecovery> log) : BackgroundService
+/// <param name="options">担当者の文字起こしに使う Speech 接続先の有無を確認します。</param>
+public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore audio, ILogger<RecordingRecovery> log, PhoneOptions? options = null) : BackgroundService
 {
     private readonly ConcurrentDictionary<string, SemaphoreSlim> locks = new();
 
@@ -45,22 +46,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
             }
         }
 
-        using var output = new MemoryStream(44 + sound.Length);
-        using var writer = new BinaryWriter(output, Encoding.ASCII, leaveOpen: true);
-        writer.Write("RIFF"u8);
-        writer.Write(36 + sound.Length);
-        writer.Write("WAVEfmt "u8);
-        writer.Write(16);
-        writer.Write((short)1);
-        writer.Write((short)2);
-        writer.Write(8000);
-        writer.Write(32000);
-        writer.Write((short)4);
-        writer.Write((short)16);
-        writer.Write("data"u8);
-        writer.Write(sound.Length);
-        writer.Write(sound);
-        return output.ToArray();
+        return Stereo(sound, 8000);
     }
 
     /// <summary>
@@ -81,12 +67,30 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                 return;
             }
 
+            if (call.Record && DateTimeOffset.UtcNow - call.Ended < TimeSpan.FromSeconds(30) &&
+                call.Transfers.Any(t => t.WebIdentity != null && t.Answered != null &&
+                    !call.DurableBatches.Any(p => p.Key.StartsWith($"web-{t.Id}-", StringComparison.Ordinal) && p.Value < 0)))
+            {
+                return;
+            }
+
             List<TimeRange> ranges = [];
             List<Transcript> transcripts = [];
             HashSet<string> available = [];
             var revision = Guid.NewGuid().ToString("N");
             foreach (var segment in call.Segments.OrderBy(segment => segment.Started))
             {
+                if (segment.OperatorAudio && call.Transfers.Any(t => t.Id == segment.Id && t.WebIdentity != null))
+                {
+                    if (call.Record && await BrowserWave(call, segment, ranges, ct) is { } wav)
+                    {
+                        await audio.Put((segment with { PlaybackRevision = revision }).PlaybackKey(id), wav, ct);
+                        available.Add(segment.Id);
+                    }
+
+                    continue;
+                }
+
                 Dictionary<long, AudioFrame> caller = [];
                 Dictionary<long, AudioFrame> assistant = [];
                 Dictionary<long, AudioFrame> states = [];
@@ -164,7 +168,13 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                     Ranges = [.. ranges.OrderBy(range => range.From)],
                     Partial = old.Partial || ranges.Any(r => r.Kind is "missing" or "sent" or "cleared"),
                     Segments = [.. old.Segments.Select(segment => available.Contains(segment.Id)
-                        ? segment with { Available = true, PlaybackRevision = revision }
+                        ? segment with
+                        {
+                            Available = true,
+                            PlaybackRevision = revision,
+                            TranscriptionStatus = segment.OperatorAudio && segment.TranscriptionStatus == null && string.IsNullOrWhiteSpace(options?.OperatorSpeechEndpoint)
+                                ? "missing" : segment.TranscriptionStatus,
+                        }
                         : segment with { Available = false, PlaybackRevision = null })],
                     RecordingReady = true,
                     Transcripts = transcripts.Count > 0
@@ -208,7 +218,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
 
                 await foreach (var record in calls.Candidates("IS_NULL(c.data.ended) OR NOT c.data.recordingReady", stoppingToken))
                 {
-                    if (record.Ended is null && record.Twilio == null && record.Ntt is not { Generation.Length: > 0 } && now - record.Updated > (record.Status is "transferring" or "human_connected" ? TimeSpan.FromHours(4) : TimeSpan.FromMinutes(2)))
+                    if (record.Ended is null && record.Twilio == null && record.Ntt is not { Generation.Length: > 0 } && now - record.Updated > (record.Status is "transferring" or "web_connected" or "human_connected" ? TimeSpan.FromHours(4) : TimeSpan.FromMinutes(2)))
                     {
                         await calls.Update(
                             record.Id,
@@ -243,6 +253,26 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
         return RecordingWriter.Merge([], [.. transcripts.Where(t => !completed.Contains(t.Segment)).Concat(offline).OrderBy(t => t.At)]);
     }
 
+    private static byte[] Stereo(byte[] sound, int rate)
+    {
+        using var output = new MemoryStream(44 + sound.Length);
+        using var writer = new BinaryWriter(output, Encoding.ASCII, leaveOpen: true);
+        writer.Write("RIFF"u8);
+        writer.Write(36 + sound.Length);
+        writer.Write("WAVEfmt "u8);
+        writer.Write(16);
+        writer.Write((short)1);
+        writer.Write((short)2);
+        writer.Write(rate);
+        writer.Write(rate * 4);
+        writer.Write((short)4);
+        writer.Write((short)16);
+        writer.Write("data"u8);
+        writer.Write(sound.Length);
+        writer.Write(sound);
+        return output.ToArray();
+    }
+
     private static void AppendRange(List<TimeRange> ranges, DateTimeOffset from, DateTimeOffset to, string kind, string track)
     {
         if (ranges.LastOrDefault() is { } last && last.Kind == kind && last.Track == track && Math.Abs((from - last.To).TotalMilliseconds) <= 2)
@@ -253,5 +283,52 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
         {
             ranges.Add(new(from, to, kind, track));
         }
+    }
+
+    private async Task<byte[]?> BrowserWave(CallRecord call, AudioSegment segment, List<TimeRange> ranges, CancellationToken ct)
+    {
+        var prefix = $"web-{segment.Id}-";
+        var chunks = call.DurableBatches.Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal))
+            .ToDictionary(pair => int.Parse(pair.Key[prefix.Length..], System.Globalization.CultureInfo.InvariantCulture), pair => pair.Value);
+        var count = chunks.Keys.DefaultIfEmpty(-1).Max() + 1;
+        var complete = chunks.GetValueOrDefault(count - 1) == -1;
+        if (chunks.GetValueOrDefault(count - 1) < 0)
+        {
+            count--;
+        }
+
+        var end = segment.Ended ?? call.Ended!.Value;
+        using var pcm = new MemoryStream();
+        var captured = false;
+        for (var i = 0; i < count; i++)
+        {
+            var start = segment.Started.AddSeconds(i * 5);
+            var bytes = chunks.GetValueOrDefault(i) > 0 ? await audio.Get($"{call.Id}/{segment.Id}/{i}.pcm", ct) : null;
+            if (bytes == null)
+            {
+                ranges.Add(new(start, start.AddSeconds(5), "missing", "operator"));
+                pcm.Write(new byte[320000]);
+                continue;
+            }
+
+            captured = true;
+            pcm.Write(bytes);
+            var until = start.AddSeconds(bytes.Length / 64000.0);
+            ranges.Add(new(start, until, "received", "caller"));
+            ranges.Add(new(start, until, "received", "operator"));
+            if (i < count - 1 && bytes.Length < 320000)
+            {
+                ranges.Add(new(until, start.AddSeconds(5), "missing", "operator"));
+                pcm.Write(new byte[320000 - bytes.Length]);
+            }
+        }
+
+        var cursor = segment.Started.AddSeconds(pcm.Length / 64000.0);
+        if (!captured || !complete || end > cursor.AddSeconds(2))
+        {
+            ranges.Add(new(cursor, end > cursor ? end : cursor, "missing", "operator"));
+        }
+
+        return captured ? Stereo(pcm.ToArray(), 16000) : null;
     }
 }

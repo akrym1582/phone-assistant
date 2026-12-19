@@ -2,7 +2,7 @@ using PhoneAssistant.Models;
 
 namespace PhoneAssistant.Services;
 
-/// <summary>AI、固定音声、担当者の字幕で同じ応対言語を使用します。</summary>
+/// <summary>AI、固定音声、担当者の録音後の文字起こしで同じ応対言語を使用します。</summary>
 internal static class LanguagePolicy
 {
     private static readonly Dictionary<string, string> Names = new()

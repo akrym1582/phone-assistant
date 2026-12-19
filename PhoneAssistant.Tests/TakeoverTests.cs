@@ -52,42 +52,16 @@ public sealed partial class CallTests
         var response = await client.PostAsync(path, null, ct);
         response.EnsureSuccessStatusCode();
         var access = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
-        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsync(path, null, ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(path, null, ct)).StatusCode);
         Assert.Equal("answering", (await calls.Get(call, ct))!.Status);
-        var web = app.Server.CreateWebSocketClient();
-        web.ConfigureRequest = request =>
+        var ready = await client.PostAsJsonAsync("/operator/ready/" + access.Text("id"), new { ticket = access.Text("ticket") }, ct);
+        ready.EnsureSuccessStatusCode();
+        while ((await calls.Get(call, ct))!.Transfers.LastOrDefault()?.WebIdentity == null)
         {
-            request.Headers["Origin"] = "http://localhost";
-            request.Headers["X-Test-Role"] = "Phone.Viewer";
-            request.Headers["X-Test-User"] = user;
-        };
-        using var browser = await web.ConnectAsync(new Uri("ws://localhost/operator/audio/" + access.Text("id")), ct);
-        await SendText(browser, access.Text("ticket"), ct);
-        var frame = new byte[320];
-        Assert.Equal(320, (await browser.ReceiveAsync(frame.AsMemory(), ct)).Count);
-        Assert.Equal("web_connected", (await calls.Get(call, ct))!.Status);
-        await browser.SendAsync(frame.AsMemory(), WebSocketMessageType.Binary, true, ct);
-        if (media != null)
-        {
-            Assert.Equal(320, (await media.ReceiveAsync(frame.AsMemory(), ct)).Count);
+            await Task.Delay(20, ct);
         }
 
-        await browser.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "disconnect", ct);
-        Assert.Contains("operator-disconnected", (await liveConnection.Receive("session.instructions.append", ct)).Text("instructions"));
-        Assert.Equal("answering", (await calls.Get(call, ct))!.Status);
-        if (media != null)
-        {
-            await EndNttMedia(media, liveConnection, ct);
-            return;
-        }
-
-        await twilio!.Send(new { @event = "stop" }, ct);
-        await liveConnection.Receive("session.close", ct);
-        await liveConnection.Send(new { type = "session.closed" }, ct);
-        while (await twilio.Receive(ct) != null)
-        {
-            // 担当者の音声や再生確認を読み切ってから一時ストアを破棄します。
-        }
+        Assert.Equal("transferring", (await calls.Get(call, ct))!.Status);
     }
 
     /// <summary>連続する接続失敗で代替音声が送信され、障害の対応案件が残ることを検証します。</summary>

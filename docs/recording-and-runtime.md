@@ -19,7 +19,9 @@ NTT CPaaS の部署転送では、AI の WebSocket が接続中でも部署を�
 | AI の再生確認 | Twilio の `mark` で再生を確認した区間と、割り込みの `clear` により再生未確認となった区間を区別します。                      |
 | 文字起こし    | Azure OpenAI Live の発信者・AI の文字起こしの差分を時刻付きで保存します。同じセッション・話者の近接する断片を画面表示用に結合します。 |
 
-音声中継と保存は別の処理で実行します。音声は時刻・連番を持つチャンクに分け、既定では1秒ごとに保存します。復元ファイルは録音区間ごとに生成し、8 kHz ステレオ WAV の左が発信者、右が AI または担当者です。WAV には送信済みの AI 音声が含まれます。Twilio での再生確認は管理画面の「保存範囲と再生確認」で照合できます。NTT CPaaS の録音で確認できるのは送信音声までです。一つのマーク内で発信者が聞いた長さまでは確定できません。 [録音の復元](../PhoneAssistant/Services/Recording/RecordingRecovery.cs) · [Twilio の再生確認仕様](https://www.twilio.com/docs/voice/media-streams/websocket-messages)
+[ブラウザー直接受電](webrtc.md)では、発信者を左、担当者を右に配置し、5 秒単位で送信して 16 kHz ステレオ WAV に復元します。両者の音声を取得できなければ欠落として記録します。
+
+AI 区間では音声中継と保存を別の処理で実行します。音声は時刻・連番を持つチャンクに分け、既定では1秒ごとに保存します。復元ファイルは録音区間ごとに生成し、8 kHz ステレオ WAV の左が発信者、右が AI です。旧版の担当者区間も 8 kHz のまま再生できます。WAV には送信済みの AI 音声が含まれます。Twilio での再生確認は管理画面の「保存範囲と再生確認」で照合できます。NTT CPaaS の録音で確認できるのは送信音声までです。一つのマーク内で発信者が聞いた長さまでは確定できません。 [録音の復元](../PhoneAssistant/Services/Recording/RecordingRecovery.cs) · [Twilio の再生確認仕様](https://www.twilio.com/docs/voice/media-streams/websocket-messages)
 
 ## 切断・再起動・期限切れ
 
@@ -49,18 +51,60 @@ NTT CPaaS の部署転送では、AI の WebSocket が接続中でも部署を�
 
 Phone__AzureOpenAIEndpoint に HTTPS の /openai/v1/ URL を指定すると、公開版の指示と個人別権限から GPT-Live セッションを作成し、通話後の分析を同じベース URL の Responses に送ります。不正な URL は拒否します。Phone__AzureOpenAIApiKey があればこの二つの接続だけで使用し、省略時は Entra 認証を使います。Phone__ManagedIdentityClientId を指定すると Graph を含む Azure のトークン取得にそのユーザー割り当て ID を使用します。
 
+## ストレージ一覧
+
+Twilio と NTT CPaaS は同じ保存先を使います。[初期インフラ定義](../infra/main.bicep) で作成するリソースと、[アプリの接続設定](../PhoneAssistant/Program.cs) は次のとおりです。
+
+| サービス | 既定の保存先 | 設定・用途 |
+| --- | --- | --- |
+| Azure Cosmos DB for NoSQL | データベース `phone`、固定名の5コンテナー | `Phone__CosmosEndpoint`、`Phone__CosmosDatabase`。履歴、設定、業務データ、処理状態 |
+| Azure Blob Storage | 非公開コンテナー `recordings` | `Phone__BlobEndpoint`、`Phone__BlobContainer`。録音、再生確認、文字起こし |
+| Azure Table Storage | 未使用 | テーブルの作成や接続設定は不要です。 |
+| Azure Queue Storage | 未使用 | キューの作成や接続設定は不要です。永続ジョブの確認先は下記の `calls` です。 |
+
+本番ではデプロイ時にデータベースと各コンテナーを作成します。アプリの起動時には作成しません。Bicep は App Service のシステム割り当てマネージド ID に、Cosmos DB アカウントで **Cosmos DB Built-in Data Contributor**、Blob コンテナーで **Storage Blob Data Contributor** を割り当てます。既存のリソースを指定する場合もアクセス権、索引、保持設定を確認してください。
+
 ## Cosmos DB の保存先
 
-`infra/main.bicep` で次のコンテナーを作成します。名前は固定で、すべてパーティションキーは `/kind`、既定 TTL は -1 です。旧 `records` の読み取り、移行、削除は行いません。
+全コンテナーのパーティションキーは `/kind` です。データ エクスプローラーで文書を特定するときは、下表の `kind` と文書の `id` を組み合わせます。例として通話履歴は `phone` → `calls` で `kind = "call"`、`id = 通話ID` を指定します。旧 `records` の読み取り、移行、削除は行いません。
 
-| コンテナー | 保存内容 |
-| --- | --- |
-| `calls` | 通話履歴、録音の期限、通話制御、引き継ぎ、分析 |
-| `settings` | 公開設定と現在版への参照、業務機能設定、監査記録 |
-| `knowledge` | 版ごとのナレッジと改善候補、審査結果 |
-| `customers` | 顧客情報 |
-| `cases` | 対応案件と通知 |
+| コンテナー | 文書の `kind`（大文字・小文字を区別） | 保存内容 |
+| --- | --- | --- |
+| `calls` | `call`、`expiry`、`handoff` | 通話履歴、ファイル削除の期限、引き継ぎ |
+| `calls` | `insight`、`insightJob` | 分析結果と処理待ちの分析ジョブ |
+| `calls` | `operatorLease`、`operatorPresence`、`operatorSlot` | 分散受電の担当権、待機状態、担当者の確保 |
+| `calls` | `twiliolease`、`nttlease`、`nttjob`、`nttleg` | 両回線の音声接続の管理、NTT の転送ジョブと子通話の照合 |
+| `settings` | `publication`、`settings`、`center`、`audit` | 公開設定と現在版への参照、業務機能設定、監査記録 |
+| `knowledge` | `knowledge`、`proposalSource`、`proposalReview` | 版ごとのナレッジ、改善候補、審査結果 |
+| `customers` | `customer` | 顧客情報 |
+| `cases` | `case`、`notification` | 対応案件と通知 |
 
 公開時はナレッジ、設定、現在版への参照の順で保存します。ナレッジが変わらない場合は同じ版を参照します。参照先が欠けているときは読み取りエラーとして扱います。
 
-文字起こしがある通話では、全文を非公開の `recordings/<通話ID>/transcripts/<版>.json` に発話の配列として保存し、Cosmos DB の通話履歴から版を参照します。更新時は先に別名で書き込み、通話履歴の更新が確定してから旧版を削除します。録音復元用の断片と、障害で残ったファイルも通話の保存期限にまとめて削除します。
+既定 TTL は全コンテナーで `-1` です。期限を指定した文書のみ自動削除されます。例として監査記録と通知は90日、対応済み・対応不要の案件は更新から365日です。通話履歴は着信時の保存日数に従います。`calls` の履歴検索には `/data/started` と `/id` の複合索引（両方とも降順）を使います。[保存先の振り分け](../PhoneAssistant/Repositories/CosmosRecords.cs) · [文書ごとの期限](../PhoneAssistant/Repositories/RecordLifetime.cs)
+
+## Blob コンテナーの中身
+
+次のパスは `recordings` コンテナー内の Blob 名です。`<通話ID>` は Cosmos DB の通話履歴の `id`、`<区間ID>` は同じ通話内の録音区間、`<連番>` はゼロ埋め8桁です。
+
+| Blob 名 | 内容 |
+| --- | --- |
+| `<通話ID>/<区間ID>/<連番>-caller.json` | 発信者の音声フレーム |
+| `<通話ID>/<区間ID>/<連番>-assistant.json` | AI または旧版の担当者から電話へ送った音声フレーム |
+| `<通話ID>/<転送試行ID>/<番号>.pcm` | WebRTC 受電のステレオ音声。番号は 0 からの整数でゼロ埋めなし |
+| `<通話ID>/<区間ID>/<連番>-playback.json` | Twilio の再生確認や取り消しの記録 |
+| `<通話ID>/<区間ID>/<連番>-transcripts.json` | 録音復元用の文字起こし断片 |
+| `<通話ID>/<区間ID>/playback-<版>.wav` | 復元済みの再生ファイル。版の指定がない区間は `playback.wav` |
+| `<通話ID>/transcripts/<版>.json` | Cosmos DB の通話履歴から参照する文字起こし全文。録音を無効にしていても保存されます。 |
+
+全文は更新ごとに新しい版を書き込み、通話履歴の参照先を更新してから旧版を削除します。アプリは通話の保存期限に断片や残存ファイルも削除します。Bicep のライフサイクル規則は `recordings/` 配下のブロック Blob を作成後30日が過ぎると削除対象にします。コンテナー名や保存期間を変更する際は、この規則も確認してください。
+
+[断片の書き込み](../PhoneAssistant/Services/Recording/RecordingWriter.cs) · [再生ファイル名](../PhoneAssistant/Repositories/Models/AudioSegment.cs) · [Blob の読み書き](../PhoneAssistant/Repositories/BlobAudio.cs)
+
+## ジョブと一時キュー
+
+NTT の転送が進まないときは `calls` の `nttjob`（転送試行 ID）、終話後の分析が進まないときは `insightJob`（通話 ID）を確認します。[転送ワーカー](../PhoneAssistant/Services/Telephony/NttTransferWorker.cs) と [分析ワーカー](../PhoneAssistant/Services/Insights/InsightsWorker.cs) が保存済みのジョブを確認します。音声や録音イベントの一時バッファ、処理開始の通知にはプロセス内の .NET `Channel` を使います。再起動するとメモリ内の未保存データは失われます。
+
+## ローカル開発時の保存先
+
+接続先を省略したサービスごとに [DiskRepository](../PhoneAssistant/Repositories/DiskRepository.cs) を使います。Cosmos DB を省略すると文書は `PhoneAssistant/App_Data/records/<kind>/<id>.json`、Blob を省略するとファイルは `PhoneAssistant/App_Data/audio/<Blob名>` に保存されます。分散受電には共有 Cosmos DB、NTT CPaaS で音声の自動復旧を使う場合には共有 Cosmos DB と Blob Storage の両方が必要です。

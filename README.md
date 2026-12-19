@@ -2,6 +2,8 @@
 
 電話をかけた人の用件を AI が日本語で聞き取り、登録済みの案内を答えたり、転送可能な回線で発信者の確認を取って担当部署へつないだりするシステムです。発信者は設定された Twilio または NTT CPaaS の番号に電話をかけるだけで利用できます。社内担当者は管理画面から応対内容を変更し、対応中の電話や終了した通話を確認できます。
 
+[Twilio と NTT CPaaS の違い](docs/line-comparison.md) で、音声形式、割り込み、転送、録音、復旧の条件を比較できます。
+
 **NTT CPaaS を利用中の方へ**　この版から部署への電話転送は既定で有効です。設定を追加せずに更新した場合も、公開済みの部署と個人別の許可条件がそろうと発信者の了承後に部署へ発信し、通話料がかかる場合があります。受電だけで運用する場合や契約を確認中の場合は、更新前に `Phone__NttCpaasTransferEnabled=false` を指定してください。[回線設定と確認手順](#ntt-cpaas-で受電する場合)
 
 動作や連携の詳細は [システム仕様書](docs/README.md) を参照してください。
@@ -15,7 +17,7 @@
 | 設定 | 有効にしたときの動作 |
 | --- | --- |
 | `Phone__TransferSignalsEnabled` | [NTT CPaaS の転送処理と復帰](docs/transfer-monitoring.md)を保存直後に通知します。定期照合も続けます。 |
-| `Phone__DistributedReceptionEnabled` | [ブラウザー受電](docs/web-operator.md)を複数台で共有します。Cosmos DB と[内部 WSS 中継](docs/operator-relay.md)が必要です。 |
+| `Phone__TwilioWebRtcEnabled` / `Phone__NttCpaasWebRtcEnabled` | [ブラウザー直接受電](docs/web-operator.md)。既定はオフです。Web 受電部署に公開済みの有効な番号があれば、オフの間は発信者の了承後に有料の外線転送を行います。 |
 | `Phone__HandoffEnabled` | [担当者への引き継ぎ](docs/web-operator.md)を表示します。 |
 | `Phone__HandoffSummaryEnabled` | 引き継ぎ有効時に、発話から補足情報を非同期で抽出します。 |
 | `Phone__KnowledgeProposalsEnabled` | 通話から[ナレッジ改善候補](docs/knowledge-proposals.md)を集計します。公開には編集者の操作が必要です。 |
@@ -123,6 +125,8 @@ hours-01,受付,電話受付は何時までですか,平日の17時までです�
 
 ## 運用担当者向けの初期導入
 
+[ストレージ一覧](docs/recording-and-runtime.md#ストレージ一覧) で、Cosmos DB と Blob のコンテナー名、Table・Queue の使用状況、権限、保存期限を確認できます。
+
 次のサービスを設定できる社内担当者が作業します。アカウントの秘密値は Azure Key Vault に登録します。
 
 - **Twilio / NTT CPaaS**。受電番号、着信通知、AI との双方向音声接続を提供します。NTT CPaaS の部署転送は既定で有効です。導入前に契約と実回線の動作を確認してください。
@@ -163,7 +167,7 @@ Twilio の公開 URL、アカウント SID、認証トークン、番号がそ�
 
 [NTT CPaaS の通知仕様](https://docs.nttcpaas.com/openapi_voice.json) に従い、`CALL_RECEIVED` の `properties.forwardedFrom[].number` と個人設定を照合します。国内番号と国番号付き（+ の有無は任意）の両方に対応します。経由した番号のうち有効な登録者が一人に絞れる場合のみ本人向けの応対・報告を行います。回線によっては履歴が通知されないため、試験着信で転送元番号と担当者を確認してください。
 
-NTT では AI 応答と録音に対応します。AI からブラウザー担当者への転送、送信済み音声の取り消しと再生確認は利用できません。[WebSocket の仕様](https://ib.nttcpaas.com/docs/voice-and-video/calls/use-websocket-streaming) に合わせ、音声は 8 kHz の L16 を 20 ms 単位で送受信します。
+NTT では AI 応答と録音に対応します。AI からの[ブラウザー転送](docs/web-operator.md)は電話発信を無効にしても利用できます。送信済み音声の取り消しと再生確認は利用できません。[WebSocket の仕様](https://ib.nttcpaas.com/docs/voice-and-video/calls/use-websocket-streaming) に合わせ、音声は 8 kHz の L16 を 20 ms 単位で送受信します。
 
 NTT の音声接続の自動復旧も既定で有効です。共有ストレージがない環境や契約回線で再参加を検証する前は、起動前に `Phone__NttCpaasRecoveryEnabled=false` を指定してください。
 
@@ -244,7 +248,7 @@ dotnet publish PhoneAssistant -c Release -o ./publish
 
 `publish/` に ASP.NET Core と管理画面のファイルがそろいます。本番では同じ App Service が API と管理画面を配信します。
 
-Twilio でブラウザーに AI からの転送を受ける場合は、担当者登録と受電待機の手順を参照してください。 [ブラウザー受電](docs/web-operator.md)
+Twilio または NTT CPaaS でブラウザーに AI からの転送を受ける場合は、担当者登録と受電待機の手順を参照してください。 [ブラウザー受電](docs/web-operator.md)
 
 ## YAML で AI 会話を自動テストする
 

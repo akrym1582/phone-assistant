@@ -11,6 +11,11 @@ public sealed partial class OperatorDesk
     private const string PresenceKind = "operatorPresence";
     private const string SlotKind = "operatorSlot";
 
+    /// <summary>試行ごとに異なる着信先を生成します。</summary>
+    /// <param name="ticket">受電権。</param>
+    /// <returns>SDK の宛先。</returns>
+    internal static string Address(string ticket) => "op" + Hash(ticket)[..32];
+
     /// <summary>待機開始時に先行した着信も再取得します。</summary>
     /// <param name="connection">SignalR の接続 ID。</param>
     /// <param name="user">認証済みの担当者。</param>
@@ -20,8 +25,8 @@ public sealed partial class OperatorDesk
     /// <returns>待機が許可された部署。</returns>
     internal async Task<string[]> SetWaiting(string connection, string user, bool enabled, string[] departments, CancellationToken ct)
     {
-        var accepted = Wait(connection, user, enabled && !options.OperatorDrain, departments);
-        if (options.DistributedReceptionEnabled)
+        var accepted = Wait(connection, user, enabled && Enabled, departments);
+        if (Enabled)
         {
             await Advertise(ct);
             Changed();
@@ -39,14 +44,9 @@ public sealed partial class OperatorDesk
     /// <returns>確保できた場合だけ返す一回限りの秘密値。</returns>
     internal async Task<string?> Claim(string id, string connection, string user, string[] departments, CancellationToken ct)
     {
-        if (options.OperatorDrain)
+        if (!Enabled)
         {
             return null;
-        }
-
-        if (!options.DistributedReceptionEnabled)
-        {
-            return Accept(id, connection, user, departments);
         }
 
         if (await Find(id, ct) is not { User: null, Manual: false } seat || !departments.Contains(seat.Department))
@@ -72,9 +72,7 @@ public sealed partial class OperatorDesk
     /// <param name="ct">受信の中止。</param>
     /// <returns>新しい受話を試行できる場合は真。</returns>
     internal async Task<bool> CanTake(string call, CancellationToken ct) =>
-        !options.OperatorDrain && (options.DistributedReceptionEnabled
-            ? CallProviders.IsCallId(call) && await Locate(call, ct) != null && !Active(await records.Read<OperatorLease>(LeaseKind, call, ct))
-            : Available(call));
+        Enabled && options.WebEnabled(call) && CallProviders.IsCallId(call) && await Locate(call, ct) != null && !Active(await records.Read<OperatorLease>(LeaseKind, call, ct));
 
     /// <summary>手動受話時も自動転送と同じキーで一人だけ確保します。</summary>
     /// <param name="call">着信の履歴キー。</param>
@@ -84,38 +82,39 @@ public sealed partial class OperatorDesk
     /// <returns>成功した試行または空。</returns>
     internal async Task<Offer?> TakeShared(string call, string department, string user, CancellationToken ct)
     {
-        if (!options.DistributedReceptionEnabled)
-        {
-            return Take(call, department, user);
-        }
-
-        if (options.OperatorDrain || !CallProviders.IsCallId(call) || await Locate(call, ct) is not { } origin)
+        if (!Enabled || !options.WebEnabled(call) || !CallProviders.IsCallId(call) || await Locate(call, ct) is not { } origin)
         {
             return null;
         }
 
         var offer = new Offer(Guid.NewGuid().ToString("N"), department, Now.AddSeconds(20)) { User = user, Ticket = NewTicket(), Call = call };
-        var seat = new OperatorLease(call, offer.Id, origin.Instance, origin.Calls[call], department, department, string.Empty, true, offer.Expires, Random.Shared.Next(options.OperatorRelayUrls.Length), User: user, Hash: Hash(offer.Ticket));
+        var seat = new OperatorLease(call, offer.Id, origin.Instance, origin.Calls[call], department, department, string.Empty, true, offer.Expires, User: user, Hash: Hash(offer.Ticket));
         return await Reserve(seat, null, ct) ? offer : null;
     }
 
-    /// <summary>通信断後に同じ担当者へ期限付きの再接続権を一度だけ発行します。</summary>
-    /// <param name="id">再開する試行。</param>
-    /// <param name="user">認証済みの担当者。</param>
-    /// <param name="ct">受信の中止。</param>
-    /// <returns>再接続できる場合のみ新規チケット。</returns>
-    internal async Task<string?> Reconnect(string id, string user, CancellationToken ct)
+    /// <summary>所属と受電権を再確認します。</summary>
+    /// <param name="id">試行。</param>
+    /// <param name="ticket">受電権。</param>
+    /// <param name="user">本人。</param>
+    /// <param name="ct">中止通知。</param>
+    /// <returns>照合結果。</returns>
+    internal async Task<OperatorLease?> Authorized(string id, string ticket, string user, CancellationToken ct)
     {
-        if (!options.DistributedReceptionEnabled || await Find(id, ct) is not { Connected: > 0, Hash: null } seat ||
-            seat.User != user || (seat.Client != null && seat.Heartbeat > Now.AddSeconds(-5)) ||
-            !(await Departments(user, ct)).Contains(seat.Department))
-        {
-            return null;
-        }
+        var seat = await Find(id, ct);
+        return Enabled && seat?.User == user && options.WebEnabled(seat.Call) && seat.Hash == Hash(ticket) &&
+            (await Departments(user, ct)).Contains(seat.Department) ? seat : null;
+    }
 
-        var ticket = NewTicket();
-        var next = (seat.Client == null ? seat : Next(seat)) with { Client = null, Hash = Hash(ticket) };
-        return await Change(seat, next, ct) ? ticket : null;
+    /// <summary>登録完了時に一度だけ受電権を消費します。</summary>
+    /// <param name="id">試行。</param>
+    /// <param name="ticket">受電権。</param>
+    /// <param name="user">本人。</param>
+    /// <param name="ct">中止通知。</param>
+    /// <returns>照合結果。</returns>
+    internal async Task<bool> Connect(string id, string ticket, string user, CancellationToken ct)
+    {
+        var seat = await Authorized(id, ticket, user, ct);
+        return seat != null && await Change(seat, seat with { Hash = null, Client = Address(ticket) }, ct);
     }
 
     private static bool Active(OperatorLease? seat) => seat is { Closed: false } && seat.Expires > Now;
@@ -123,9 +122,6 @@ public sealed partial class OperatorDesk
     private static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
     private static string NewTicket() => Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-
-    private OperatorLease Next(OperatorLease seat) =>
-        seat with { Generation = seat.Generation + 1, Node = (seat.Node + 1) % options.OperatorRelayUrls.Length };
 
     private async Task<OperatorPresence?> Locate(string call, CancellationToken ct) =>
         await records.List<OperatorPresence>(PresenceKind, ct)
@@ -158,7 +154,7 @@ public sealed partial class OperatorDesk
             offers.Add(offer.Id, offer);
         }
 
-        var seat = new OperatorLease(call, offer.Id, instance, media, offer.Department, label, purpose, false, offer.Expires, Random.Shared.Next(options.OperatorRelayUrls.Length));
+        var seat = new OperatorLease(call, offer.Id, instance, media, offer.Department, label, purpose, false, offer.Expires);
         try
         {
             if (await Change(null, seat, ct))
@@ -182,8 +178,17 @@ public sealed partial class OperatorDesk
 
     private async Task<bool> Reserve(OperatorLease next, OperatorLease? expected, CancellationToken ct)
     {
+        var key = Hash(next.User!);
+        var prior = await records.Read<OperatorSlot>(SlotKind, key, ct);
+        if (prior is { Call: { } call } && prior.Expires > Now &&
+            await records.Read<CallRecord>("call", call, ct) is { Ended: null } active &&
+            active.Transfers.LastOrDefault() is { Ended: null, WebIdentity: not null } item && item.Id == prior.Attempt)
+        {
+            return false;
+        }
+
         var slot = new OperatorSlot(next.Attempt, next.Expires.AddSeconds(12));
-        var saved = await records.Update<OperatorSlot>(SlotKind, Hash(next.User!), old => old == null || old.Expires <= Now ? slot : old, ct);
+        var saved = await records.Update<OperatorSlot>(SlotKind, key, old => old == null || old.Expires <= Now || (old.Call != null && old == prior) ? slot : old, ct);
         if (!ReferenceEquals(saved, slot))
         {
             return false;
@@ -234,11 +239,23 @@ public sealed partial class OperatorDesk
             call,
             old => old?.Attempt == attempt && old.Owner == instance
                 ? old with { Closed = true, Hash = null, Expires = Now.AddSeconds(1) }
-                : old ?? new(call, attempt, instance, null, string.Empty, string.Empty, string.Empty, false, Now, 0, Closed: true),
+                : old ?? new(call, attempt, instance, null, string.Empty, string.Empty, string.Empty, false, Now, Closed: true),
             ct);
         if (seat.Attempt == attempt && seat.Closed)
         {
-            await Free(seat, ct);
+            if (seat.Client != null && seat.User != null)
+            {
+                await records.Update<OperatorSlot>(
+                    SlotKind,
+                    Hash(seat.User),
+                    old => old != null && old.Attempt != seat.Attempt ? old : new(seat.Attempt, Now.AddDays(1), call),
+                    ct);
+            }
+            else
+            {
+                await Free(seat, ct);
+            }
+
             Changed();
         }
     }

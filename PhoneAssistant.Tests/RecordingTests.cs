@@ -14,6 +14,46 @@ public sealed class RecordingTests
 {
     private const string Id = "CA00000000000000000000000000000002";
 
+    /// <summary>Speech 未設定時の文字起こしの欠落を、録音の欠落や処理待ちと区別します。</summary>
+    /// <param name="endpoint">担当者の文字起こしの接続先。</param>
+    /// <param name="expected">復元後の処理状態。</param>
+    /// <returns>録音と履歴の照合。</returns>
+    [Theory]
+    [InlineData("", "missing")]
+    [InlineData("  ", "missing")]
+    [InlineData("https://example.cognitiveservices.azure.com/", null)]
+    public async Task MissingSpeechKeepsBrowserAudio(string endpoint, string? expected)
+    {
+        using var files = new TestFiles();
+        var store = files.Repository;
+        var calls = new Calls(store);
+        var ct = TestContext.Token;
+        var start = (await calls.Start(Id, "anonymous", Publication.Initial, ct)).Started;
+        var end = start.AddMilliseconds(20);
+        var segment = new AudioSegment("web", start, end, OperatorAudio: true);
+        var transfer = new Transfer("web", "d", "t", "sales", "営業", string.Empty, "相談", start, "completed", end, start) { WebIdentity = "optest" };
+        await calls.Update(
+            Id,
+            old => old with
+            {
+                Record = true,
+                Ended = end,
+                Segments = [segment],
+                Transfers = [transfer],
+                DurableBatches = new() { ["web-web-0"] = 1280, ["web-web-1"] = -1 },
+            },
+            ct);
+        await store.Put($"{Id}/web/0.pcm", new byte[1280], ct);
+        var options = new PhoneOptions { OperatorSpeechEndpoint = endpoint };
+        using var worker = new RecordingRecovery(calls, store, store, NullLogger<RecordingRecovery>.Instance, options);
+        await worker.Recover(Id, ct);
+        var saved = (await calls.Get(Id, ct))!;
+        Assert.False(saved.Partial);
+        var restored = Assert.Single(saved.Segments);
+        Assert.True(restored.Available);
+        Assert.Equal(expected, restored.TranscriptionStatus);
+    }
+
     /// <summary>
     /// 発信者側の欠落と AI 側の再生確認が区別され、復元を再度実行しても WAV の長さや内容が変わらないことを確認します。
     /// </summary>

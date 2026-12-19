@@ -26,7 +26,6 @@ builder.WebHost.UseUrls(origin);
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<OperatorDesk>();
 builder.Services.AddSingleton<TokenCredential, DemoSpeechCredential>();
-builder.Services.AddSingleton<OperatorLiveCaptions>();
 builder.Services.AddControllers().AddApplicationPart(typeof(AdminController).Assembly);
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy("View", p => p.RequireAuthenticatedUser().RequireRole("Phone.Viewer", "Phone.Editor"))

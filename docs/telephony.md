@@ -1,6 +1,6 @@
 # 受電・音声中継・転送
 
-[仕様書の目次](README.md)
+[Twilio と NTT CPaaS の違い](line-comparison.md) · [仕様書の目次](README.md)
 
 ## Twilio の着信から AI 応答まで
 
@@ -28,7 +28,7 @@
 ### Live 音声中継
 
 - 通常経路では Twilio の `media.payload` を Azure OpenAI Live の `session.input_audio.append.audio` へ、Azure OpenAI Live の `session.output_audio.delta.delta` を Twilio の `media.payload` へ、Base64 のまま渡します。形式が異なる経路には μ-law、A-law、PCM16 の変換を使用し、対応外の形式は接続時に検出します。
-- 発信者の音声は 20 ミリ秒の時間枠で送ります。フレームが途切れた時間枠には μ-law の無音を送り、録音には欠落として印を付けます。発信者の音声レベルから発話を検出したとき、AI 音声の再生確認が残っていれば Twilio に `clear` を送ります。クリア済みの `mark` が後から返っても「再生確認済み」にはしません。
+- 発信者の音声は 20 ミリ秒の時間枠で送ります。フレームが途切れた時間枠には μ-law の無音を送り、録音には欠落として印を付けます。両回線とも発信者の音量を理由に新しい AI 音声の送信を止めません。発信者の音声レベルから発話を検出したとき、AI 音声の再生確認が残っていれば Twilio に `clear` を送ります。クリア済みの `mark` が後から返っても「再生確認済み」にはしません。
 - Azure OpenAI Live 側だけが切断した場合は、発信者側の接続と録音を続けながら再接続します。再接続後の AI セッションは同じ着信履歴に追加します。通常終了時は `session.close` を送り、最大4秒待って `session.closed` の最終使用量を取得します。Azure OpenAI Live の1セッションの上限は30分で、アプリは29分45秒を目安に終了処理を始めます。
 
 [音声中継コード](../PhoneAssistant/Services/Calls/CallRelay.cs) · [Live API の公式仕様](https://developers.openai.com/api/docs/guides/live/)
@@ -46,7 +46,7 @@
 
 転送前に元の着信の履歴キー、委任 ID、関数呼び出し ID、転送試行 ID を履歴に保存し、同じ要求や進行中の転送があれば重ねて発信しません。
 
-Twilio で受電したときは転送先を `<Dial>` で20秒間呼び出します。ブラウザーへの転送では、同じ着信を維持して対象部署の待機者に通知します。 [ブラウザー受電](web-operator.md)
+Twilio で受電したときは転送先を `<Dial>` で20秒間呼び出します。Twilio と NTT CPaaS のブラウザーへの転送では、同じ着信を維持して対象部署の待機者に通知します。 [ブラウザー受電](web-operator.md)
 
 部署が応答したら接続時刻を記録し、その後は転送結果と終了時刻を残します。話中、無応答、失敗、キャンセルのコールバックで元の電話がつながっている場合は、案内を流して AI に復帰し、直前の用件と転送結果を引き継ぎます。通話更新の結果が不明な場合は `uncertain` として保存し、コールバックで結果を確定します。 [転送と委任の実装](../PhoneAssistant/Services/Calls/CallTools.cs) · [Twilio の Dial 仕様](https://www.twilio.com/docs/voice/twiml/dial)
 
@@ -56,7 +56,7 @@ Twilio で受電したときは転送先を `<Dial>` で20秒間呼び出しま�
 
 | 共通インターフェース | Twilio | NTT CPaaS |
 | --- | --- | --- |
-| [ITransferProvider](../PhoneAssistant/Services/Telephony/ITransferProvider.cs) | [TwilioTransferProvider](../PhoneAssistant/Services/Telephony/TwilioTransferProvider.cs) が電話への Dial とブラウザー受電を選択 | [NttTransferProvider](../PhoneAssistant/Services/Telephony/NttTransferProvider.cs) が契約・自局番号・公開版を確認し、音声停止後の会議発信を予約 |
+| [ITransferProvider](../PhoneAssistant/Services/Telephony/ITransferProvider.cs) | [TwilioTransferProvider](../PhoneAssistant/Services/Telephony/TwilioTransferProvider.cs) が電話への Dial を実行 | [NttTransferProvider](../PhoneAssistant/Services/Telephony/NttTransferProvider.cs) が契約・自局番号・公開版を確認し、音声停止後の会議発信を予約 |
 | [IRecoveryProvider](../PhoneAssistant/Services/Telephony/IRecoveryProvider.cs) | [TwilioRecovery](../PhoneAssistant/Services/Telephony/TwilioRecovery.cs) が親通話を定期照会し、署名付きの継続要求で再接続 | [NttRecovery](../PhoneAssistant/Services/Telephony/NttRecovery.cs) が定期監視と終了通知で会議の再参加条件を照合 |
 
 [MediaRecoveryWorker](../PhoneAssistant/Services/Telephony/MediaRecoveryWorker.cs) は回線ごとに独立して動作します。期限切れの接続は最大8件ずつ並列に照合し、1件の障害が他の通話の照合を中断しないようにします。
@@ -82,7 +82,7 @@ WebSocket は通話別の照合値と 8 kHz L16 を確認し、公開版、録�
 
 ### NTT CPaaS の部署転送
 
-`Phone__NttCpaasTransferEnabled` の既定値は `true` です。新規発信を止める場合は明示的に `false` を指定します。発信には契約番号 `Phone__NttCpaasNumber` を使用します。AI に電話番号は渡さず、着信時に公開されていた部署の番号をサーバーで解決します。自局、無効な部署、ブラウザー受電部署は対象外です。転送元が特定された場合は本人の設定、それ以外は「転送元が不明な場合」の設定で部署転送が許可されている必要があります。部署照会とは別に発信者の了承を得てから一度だけ発信します。
+`Phone__NttCpaasTransferEnabled` の既定値は `true` です。新規発信を止める場合は明示的に `false` を指定します。発信には契約番号 `Phone__NttCpaasNumber` を使用します。AI に電話番号は渡さず、着信時に公開されていた部署の番号をサーバーで解決します。自局、無効な部署、WebRTC がオンのブラウザー受電部署は対象外です。転送元が特定された場合は本人の設定、それ以外は「転送元が不明な場合」の設定で部署転送が許可されている必要があります。部署照会とは別に発信者の了承を得てから一度だけ発信します。
 
 | 状況 | 回線と履歴の動作 |
 | --- | --- |

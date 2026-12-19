@@ -11,21 +11,14 @@ public sealed class TransferSignals : IDisposable
     private readonly Channel<string> ready = Channel.CreateBounded<string>(256);
     private readonly ConcurrentDictionary<string, long> pending = new();
     private readonly ConcurrentDictionary<string, Subscription> subscriptions = new();
-    private readonly OperatorSignals? remote;
 
     /// <summary>Initializes a new instance of the <see cref="TransferSignals"/> class.</summary>
-    /// <remarks>分散構成では別のインスタンスで保存した復帰通知も受け取ります。</remarks>
+    /// <remarks>他のインスタンスで保存した結果は定期照合で反映します。</remarks>
     /// <param name="options">即時通知の利用設定。</param>
-    /// <param name="remote">音声を含まないインスタンス間の通知経路。</param>
-    public TransferSignals(PhoneOptions options, OperatorSignals? remote = null)
+    public TransferSignals(PhoneOptions options)
     {
         Enabled = options.TransferSignalsEnabled;
         Concurrency = Math.Clamp(options.NttTransferConcurrency, 1, 32);
-        if (Enabled && remote != null)
-        {
-            this.remote = remote;
-            remote.Wake += Wake;
-        }
     }
 
     /// <summary>Gets a value indicating whether immediate notifications are enabled.</summary>
@@ -37,11 +30,6 @@ public sealed class TransferSignals : IDisposable
     /// <inheritdoc/>
     public void Dispose()
     {
-        if (remote != null)
-        {
-            remote.Wake -= Wake;
-        }
-
         ready.Writer.TryComplete();
     }
 
@@ -77,7 +65,6 @@ public sealed class TransferSignals : IDisposable
         if (Enabled)
         {
             Wake(id);
-            remote?.Publish(id);
         }
     }
 
@@ -117,7 +104,7 @@ public sealed class TransferSignals : IDisposable
             readNow = false;
             var current = await TransferMetrics.Measure("return.read", () => calls.Get(call, ct));
             var item = current?.Transfers.LastOrDefault();
-            if (current == null || current.Ended != null || current.MediaGeneration != generation || current.Segments.LastOrDefault()?.Id != segment || item?.Id != attempt || item.Answered != null ||
+            if (current == null || current.Ended != null || current.MediaGeneration != generation || current.Segments.LastOrDefault()?.Id != segment || item?.Id != attempt || (item.Answered != null && item.Result != "operator-disconnected") ||
                 item.Ntt is not { } state || state.Phase is "done" or "closing" or "recovering" or "alert" || current.Status == "ntt_connecting")
             {
                 return null;

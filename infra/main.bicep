@@ -17,13 +17,17 @@ param entraClientId string
 param nttBaseUrl string = ''
 param nttNumber string = ''
 param nttWebsocketEndpointConfigId string = ''
+param twilioWebRtcEnabled bool = false
+param nttWebRtcEnabled bool = false
+param operatorSpeechEndpoint string = ''
+param operatorSpeechApiVersion string = '2025-10-15'
 param twilioRecoveryEnabled bool = true
 param nttRecoveryEnabled bool = true
 param nttTransferEnabled bool = true
 
 @minValue(1)
 @maxValue(3)
-@description('ブラウザー受電と手動介入は単一インスタンスのみ。')
+@description('受電権と待機者を Cosmos DB で共有します。')
 param instanceCount int = 1
 
 var useNtt = !empty(nttBaseUrl)
@@ -243,6 +247,12 @@ resource settings 'Microsoft.Web/sites/config@2024-04-01' = {
     Phone__TwilioAccountSid: useNtt ? '' : '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-account-sid/)'
     Phone__TwilioAuthToken: useNtt ? '' : '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-auth-token/)'
     Phone__TwilioRecoveryEnabled: string(!useNtt && twilioRecoveryEnabled)
+    Phone__TwilioWebRtcEnabled: string(!useNtt && twilioWebRtcEnabled)
+    Phone__TwilioApiKeySid: !useNtt && twilioWebRtcEnabled ? '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-api-key-sid/)' : ''
+    Phone__TwilioApiKeySecret: !useNtt && twilioWebRtcEnabled ? '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-api-key-secret/)' : ''
+    Phone__NttCpaasWebRtcEnabled: string(useNtt && nttWebRtcEnabled)
+    Phone__OperatorSpeechEndpoint: operatorSpeechEndpoint
+    Phone__OperatorSpeechApiVersion: operatorSpeechApiVersion
     Phone__TwilioNumber: useNtt ? '' : '@Microsoft.KeyVault(SecretUri=${vault.properties.vaultUri}secrets/twilio-number/)'
     Phone__NttCpaasBaseUrl: nttBaseUrl
     Phone__NttCpaasNumber: nttNumber
