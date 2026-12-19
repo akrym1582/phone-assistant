@@ -1,3 +1,4 @@
+import { encodeOpus } from "./operator-opus";
 import axios from "axios";
 import { openDB, type DBSchema } from "idb";
 
@@ -7,6 +8,7 @@ type Part = {
   expires: number;
   bytes: ArrayBuffer;
   checkpointUntil?: number;
+  format?: "opus-v1";
 };
 interface AudioDatabase extends DBSchema {
   audio: { key: string; value: Part };
@@ -62,6 +64,7 @@ async function upload(part: Part) {
       headers: {
         "Content-Type": "application/octet-stream",
         "X-Phone-Admin": "1",
+        ...(part.format ? { "X-Phone-Recording": part.format } : {}),
       },
     });
     // サインイン画面へのリダイレクトは保存成功に含めない。
@@ -222,7 +225,14 @@ export function recorder(
   const active = queue(user);
   active.warn = warn;
   let storageWarned = false;
-  return (chunk: ArrayBuffer | null, missing = false, checkpoint = false) => {
+  let failed = false;
+  let lastCheckpoint: ArrayBuffer | undefined;
+
+  async function storePart(
+    bytes: ArrayBuffer | null,
+    missing = false,
+    checkpoint = false,
+  ) {
     const key =
       "/operator/record/" +
       call +
@@ -235,25 +245,43 @@ export function recorder(
     const part: Part = {
       key,
       user,
-      bytes: chunk ?? new ArrayBuffer(0),
+      bytes: bytes ?? new ArrayBuffer(0),
+      format: bytes ? "opus-v1" : undefined,
       expires: Date.now() + ttl,
       checkpointUntil: checkpoint ? Date.now() + 15000 : undefined,
     };
-    // 確定した断片と終了印は前の送信結果を待たずに永続化する。
-    writes = writes.then(async () => {
-      try {
-        await persist(part);
-        memory.delete(key);
-      } catch {
-        memory.set(key, part);
-        if (!storageWarned) {
-          storageWarned = true;
-          warn(
-            "録音を端末に一時保存できません。送信が終わるまで画面を閉じないでください。",
-          );
-        }
+    try {
+      await persist(part);
+      memory.delete(key);
+    } catch {
+      memory.set(key, part);
+      if (!storageWarned) {
+        storageWarned = true;
+        warn(
+          "録音を端末に一時保存できません。送信が終わるまで画面を閉じないでください。",
+        );
       }
-      if (!checkpoint) void active.run();
+    }
+    if (!checkpoint) void active.run();
+  }
+
+  return (chunk: ArrayBuffer | null, missing = false, checkpoint = false) => {
+    // 圧縮と端末保存だけを直列化し、アップロード完了は待たない。
+    writes = writes.then(async () => {
+      if (failed) return;
+      if (!chunk) return storePart(null, missing);
+      let bytes: ArrayBuffer;
+      try {
+        bytes = await encodeOpus(chunk);
+      } catch {
+        failed = true;
+        warn("録音不可。音声を圧縮できませんでした。通話は続けられます。");
+        if (lastCheckpoint) await storePart(lastCheckpoint);
+        await storePart(null, true);
+        return;
+      }
+      lastCheckpoint = checkpoint ? bytes : undefined;
+      await storePart(bytes, false, checkpoint);
     });
   };
 }

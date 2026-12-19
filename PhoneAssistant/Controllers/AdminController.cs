@@ -264,10 +264,11 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     /// <param name="id">元の着信の CallSid。</param>
     /// <param name="segment">その着信の録音区間の識別子。</param>
     /// <param name="ct">保存先からの取得を中止するためのトークン。</param>
-    /// <returns>範囲指定を扱える WAV 応答。再生できる録音がない場合は 404 応答。</returns>
+    /// <param name="download">保存用の Ogg Opus を要求する場合だけ有効にします。</param>
+    /// <returns>ダウンロードまたは範囲指定を扱える WAV 応答。再生できる録音がない場合は 404 応答。</returns>
     [HttpGet("calls/{id}/recordings/{segment}")]
     [ApiExplorerSettings(IgnoreApi = true)]
-    public async Task<IActionResult> Recording(string id, string segment, CancellationToken ct)
+    public async Task<IActionResult> Recording(string id, string segment, CancellationToken ct, bool download = false)
     {
         Response.Headers.CacheControl = "no-store";
         if (!CallProviders.IsCallId(id) || !Guid.TryParseExact(segment, "N", out _) || await calls.Get(id, ct) is not { } call ||
@@ -277,8 +278,24 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
             return NotFound();
         }
 
-        return await audio.Get(recording.PlaybackKey(id), ct) is { } wav
-            ? File(wav, "audio/wav", enableRangeProcessing: true) : NotFound();
+        if (await RecordingWave.Open(audio, call, recording, ct) is not { } wav)
+        {
+            return NotFound();
+        }
+
+        if (!download)
+        {
+            return File(wav, "audio/wav", enableRangeProcessing: true);
+        }
+
+        await using (wav)
+        {
+            var kind = recording.OperatorAudio ? "operator" : "ai";
+            Response.ContentType = "audio/ogg";
+            Response.Headers.ContentDisposition = $"attachment; filename=\"{recording.Started.UtcDateTime:yyyyMMdd-HHmmss}Z-{kind}-{segment}.opus\"";
+            await RecordingDownload.Write(wav, Response.Body, ct);
+            return new EmptyResult();
+        }
     }
 
     private static bool Matches(CallRecord call, string[] terms)

@@ -361,9 +361,12 @@ public sealed class ReviewTests
         Assert.Throws<InvalidOperationException>(() => AzureInference.LiveEndpoint(new PhoneOptions { AzureOpenAIEndpoint = url }));
 
     /// <summary>有人音声は終話後に限り、左右の話者を分離して文字起こしします。</summary>
+    /// <param name="opus">断片から復号する場合に真、保存済み WAV の場合に偽。</param>
     /// <returns>模擬 Speech への送信と履歴の照合。</returns>
-    [Fact]
-    public async Task TranscribeAfterHangup()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TranscribeAfterHangup(bool opus)
     {
         using var files = new TestFiles();
         var ct = TestContext.Token;
@@ -372,7 +375,25 @@ public sealed class ReviewTests
         var segment = new AudioSegment("web", DateTimeOffset.UtcNow, Available: true, OperatorAudio: true);
         await calls.Start(id, "anonymous", Publication.Initial, ct);
         await calls.Update(id, c => c with { Record = true, RecordingReady = true, Segments = [segment] }, ct);
-        await files.Repository.Put(segment.PlaybackKey(id), [1, 2, 3, 4], ct);
+        if (opus)
+        {
+            segment = segment with { PlaybackRevision = RecordingWave.Prefix + "test" };
+            var bytes = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "stereo-tones.opusbin"), ct);
+            await files.Repository.Put($"{id}/web/0.opusbin", bytes, ct);
+            await calls.Update(
+                id,
+                c => c with
+                {
+                    Segments = [segment],
+                    DurableBatches = new() { ["web-web-0"] = RecordingOpus.Marker + 3200, ["web-web-1"] = -1 },
+                },
+                ct);
+        }
+        else
+        {
+            await files.Repository.Put(segment.PlaybackKey(id), [1, 2, 3, 4], ct);
+        }
+
         using var http = new Speech();
         using var service = new OperatorTranscription(new(), calls, files.Repository, new Credential("test"), http, NullLogger<OperatorTranscription>.Instance, files.Repository);
         var endpoint = new Uri("https://test.cognitiveservices.azure.com/speechtotext/transcriptions:transcribe");
@@ -385,12 +406,21 @@ public sealed class ReviewTests
         Assert.Equal("pending", saved.AnalysisState);
         Assert.Equal("accepted", saved.MailState);
         Assert.Equal(1, http.Count);
+        if (opus)
+        {
+            Assert.Equal(12844, http.Audio.Length);
+            Assert.True(http.Audio.AsSpan().StartsWith("RIFF"u8));
+            Assert.Null(await files.Repository.Get(segment.PlaybackKey(id), ct));
+        }
+
         Assert.Equal("completed", saved.Segments.Single().TranscriptionStatus);
         Assert.Equal(new[] { "caller", "operator" }, saved.Transcripts.Select(t => t.Speaker));
     }
 
     private sealed class Speech : HttpMessageHandler, IHttpClientFactory
     {
+        public byte[] Audio { get; private set; } = [];
+
         public int Count { get; private set; }
 
         public HttpClient CreateClient(string name) => new(this, false);
@@ -400,6 +430,7 @@ public sealed class ReviewTests
             Count++;
             Assert.Equal("Bearer test", request.Headers.Authorization?.ToString());
             var body = Assert.IsType<MultipartFormDataContent>(request.Content);
+            Audio = await body.First().ReadAsByteArrayAsync(cancellationToken);
             Assert.Contains("\"channels\":[0,1]", await body.Last().ReadAsStringAsync(cancellationToken));
             var phrases = new[] { new { channel = 0, text = "相談です" }, new { channel = 1, text = "承ります" } };
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { phrases }) };

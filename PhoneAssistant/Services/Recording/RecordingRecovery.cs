@@ -77,12 +77,25 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
             List<TimeRange> ranges = [];
             List<Transcript> transcripts = [];
             HashSet<string> available = [];
+            Dictionary<string, string> streamed = [];
             var revision = Guid.NewGuid().ToString("N");
             foreach (var segment in call.Segments.OrderBy(segment => segment.Started))
             {
                 if (segment.OperatorAudio && call.Transfers.Any(t => t.Id == segment.Id && t.WebIdentity != null))
                 {
-                    if (call.Record && calls.RecordingConfigured && await BrowserWave(call, segment, ranges, ct) is { } wav)
+                    if (!call.Record || !calls.RecordingConfigured)
+                    {
+                        continue;
+                    }
+
+                    var chunks = RecordingWave.Chunks(call, segment);
+                    if (chunks.Values.Any(value => value > RecordingOpus.Marker))
+                    {
+                        RecordingWave.Describe(call, segment, chunks, ranges);
+                        streamed.Add(segment.Id, RecordingWave.Prefix + revision);
+                        available.Add(segment.Id);
+                    }
+                    else if (await LegacyWave(call, segment, chunks, ranges, ct) is { } wav)
                     {
                         await audio.Put((segment with { PlaybackRevision = revision }).PlaybackKey(id), wav, ct);
                         available.Add(segment.Id);
@@ -91,12 +104,15 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                     continue;
                 }
 
+                Dictionary<(int Channel, long Index), AiRecording.Part> parts = [];
+                Dictionary<(int Channel, long Index), AiRecording.SliceInfo> legacy = [];
                 Dictionary<long, AudioFrame> caller = [];
                 Dictionary<long, AudioFrame> assistant = [];
                 Dictionary<long, AudioFrame> states = [];
                 await foreach (var key in audio.List($"{id}/{segment.Id}/", ct))
                 {
-                    if (!key.EndsWith(".json", StringComparison.Ordinal) || await audio.Get(key, ct) is not { } bytes)
+                    if (Path.GetFileName(key).StartsWith("map-", StringComparison.Ordinal) ||
+                        !key.EndsWith(".json", StringComparison.Ordinal) || await audio.Get(key, ct) is not { } bytes)
                     {
                         continue;
                     }
@@ -112,15 +128,48 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                         continue;
                     }
 
+                    if (key.EndsWith("-frames.json", StringComparison.Ordinal))
+                    {
+                        foreach (var part in JsonSerializer.Deserialize<AiRecording.Part[]>(bytes, DataJson.Options)!)
+                        {
+                            parts.TryAdd((part.Channel, part.Index), part);
+                        }
+
+                        continue;
+                    }
+
                     var chunk = JsonSerializer.Deserialize<AudioChunk>(bytes, DataJson.Options)!;
                     var track = chunk.Track switch { "caller" => caller, "assistant" => assistant, _ => states };
-                    foreach (var frame in chunk.Frames)
+                    for (var i = 0; i < chunk.Frames.Length; i++)
                     {
-                        track.TryAdd(frame.Index, frame);
+                        var frame = chunk.Frames[i];
+                        if (track.TryAdd(frame.Index, frame) && track != states && frame.Bytes.Length > 0)
+                        {
+                            var channel = track == caller ? 0 : 1;
+                            var target = Math.Max(0, (int)Math.Round((frame.At - segment.Started).TotalMilliseconds * 8));
+                            legacy.Add((channel, frame.Index), new(Path.GetFileName(key), channel, 0, target * 2, frame.Bytes.Length * 2, i));
+                        }
                     }
                 }
 
-                if (caller.Count + assistant.Count == 0)
+                if (parts.Count > 0)
+                {
+                    var version = AiRecording.Prefix + revision;
+
+                    // 旧形式のフレームは元の JSON を参照し、同一連番を二重に再生しない。
+                    foreach (var (channel, index) in parts.Keys)
+                    {
+                        (channel == 0 ? caller : assistant).Remove(index);
+                        legacy.Remove((channel, index));
+                    }
+
+                    var map = AiRecording.Map(segment.Started, parts.Values).Concat(legacy.Values).ToArray();
+                    await audio.Put($"{id}/{segment.Id}/map-{version}.json", JsonSerializer.SerializeToUtf8Bytes(map, DataJson.Options), ct);
+                    streamed.Add(segment.Id, version);
+                    available.Add(segment.Id);
+                }
+
+                if (caller.Count + assistant.Count + parts.Count == 0)
                 {
                     if (call.Record)
                     {
@@ -130,29 +179,37 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                     continue;
                 }
 
-                if (caller.Count > 0 && caller.Values.Max(f => f.At.AddMilliseconds(f.Bytes.Length / 8.0)) is var last &&
+                var incoming = parts.Values.Where(p => p.Channel == 0).Concat(caller.Values.Select(f => Legacy(f, 0))).OrderBy(p => p.At).ToArray();
+                if (incoming.Length > 0 && incoming.Max(f => f.At.AddMilliseconds(f.Count / 8.0)) is var last &&
                     (segment.Ended ?? call.Ended.Value) - last > TimeSpan.FromMilliseconds(60))
                 {
                     ranges.Add(new(last, segment.Ended ?? call.Ended.Value, "missing", "caller"));
                 }
 
-                var ordered = caller.Values.OrderBy(f => f.At).ToArray();
+                static AiRecording.Part Legacy(AudioFrame frame, int channel) =>
+                    new(0, channel, 0, frame.Index, frame.At, frame.Bytes.Length, frame.State);
+
                 var cursor = segment.Started;
-                foreach (var frame in ordered)
+                foreach (var frame in incoming)
                 {
                     if (frame.At - cursor > TimeSpan.FromMilliseconds(2))
                     {
                         AppendRange(ranges, cursor, frame.At, "missing", "caller");
                     }
 
-                    cursor = frame.At.AddMilliseconds(frame.Bytes.Length / 8.0);
+                    cursor = frame.At.AddMilliseconds(frame.Count / 8.0);
                     AppendRange(ranges, frame.At, cursor, frame.State, "caller");
                 }
 
-                foreach (var frame in assistant.Values.OrderBy(f => f.At))
+                foreach (var frame in parts.Values.Where(p => p.Channel == 1).Concat(assistant.Values.Select(f => Legacy(f, 1))).OrderBy(f => f.At))
                 {
                     var state = states.GetValueOrDefault(frame.Index)?.State ?? frame.State;
-                    AppendRange(ranges, frame.At, frame.At.AddMilliseconds(frame.Bytes.Length / 8.0), state, segment.OperatorAudio ? "operator" : "assistant");
+                    AppendRange(ranges, frame.At, frame.At.AddMilliseconds(frame.Count / 8.0), state, segment.OperatorAudio ? "operator" : "assistant");
+                }
+
+                if (parts.Count > 0)
+                {
+                    continue;
                 }
 
                 await audio.Put(
@@ -178,7 +235,7 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
                         ? segment with
                         {
                             Available = true,
-                            PlaybackRevision = revision,
+                            PlaybackRevision = streamed.GetValueOrDefault(segment.Id, revision),
                             TranscriptionStatus = segment.OperatorAudio && segment.TranscriptionStatus == null && string.IsNullOrWhiteSpace(options?.OperatorSpeechEndpoint)
                                 ? "missing" : segment.TranscriptionStatus,
                         }
@@ -194,6 +251,29 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
         {
             gate.Release();
         }
+    }
+
+    /// <summary>PCM 本体を読み込まずにステレオ WAV の先頭を生成します。</summary>
+    /// <param name="length">音声のバイト数。</param>
+    /// <param name="rate">サンプリング周波数。</param>
+    /// <returns>44 バイトのヘッダー。</returns>
+    internal static byte[] Header(int length, int rate)
+    {
+        using var output = new MemoryStream(44);
+        using var writer = new BinaryWriter(output, Encoding.ASCII, leaveOpen: true);
+        writer.Write("RIFF"u8);
+        writer.Write(36 + length);
+        writer.Write("WAVEfmt "u8);
+        writer.Write(16);
+        writer.Write((short)1);
+        writer.Write((short)2);
+        writer.Write(rate);
+        writer.Write(rate * 4);
+        writer.Write((short)4);
+        writer.Write((short)16);
+        writer.Write("data"u8);
+        writer.Write(length);
+        return output.ToArray();
     }
 
     /// <summary>
@@ -262,22 +342,10 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
 
     private static byte[] Stereo(byte[] sound, int rate)
     {
-        using var output = new MemoryStream(44 + sound.Length);
-        using var writer = new BinaryWriter(output, Encoding.ASCII, leaveOpen: true);
-        writer.Write("RIFF"u8);
-        writer.Write(36 + sound.Length);
-        writer.Write("WAVEfmt "u8);
-        writer.Write(16);
-        writer.Write((short)1);
-        writer.Write((short)2);
-        writer.Write(rate);
-        writer.Write(rate * 4);
-        writer.Write((short)4);
-        writer.Write((short)16);
-        writer.Write("data"u8);
-        writer.Write(sound.Length);
-        writer.Write(sound);
-        return output.ToArray();
+        var result = new byte[44 + sound.Length];
+        Header(sound.Length, rate).CopyTo(result, 0);
+        sound.CopyTo(result, 44);
+        return result;
     }
 
     private static void AppendRange(List<TimeRange> ranges, DateTimeOffset from, DateTimeOffset to, string kind, string track)
@@ -292,19 +360,8 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
         }
     }
 
-    private async Task<byte[]?> BrowserWave(CallRecord call, AudioSegment segment, List<TimeRange> ranges, CancellationToken ct)
+    private async Task<byte[]?> LegacyWave(CallRecord call, AudioSegment segment, Dictionary<int, int> chunks, List<TimeRange> ranges, CancellationToken ct)
     {
-        var prefix = $"web-{segment.Id}-";
-        var chunks = call.DurableBatches.Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal))
-            .ToDictionary(pair => int.Parse(pair.Key[prefix.Length..], System.Globalization.CultureInfo.InvariantCulture), pair => pair.Value);
-        var draftPrefix = $"checkpoint-{segment.Id}-";
-        var drafts = call.DurableBatches.Where(pair => pair.Key.StartsWith(draftPrefix, StringComparison.Ordinal))
-            .ToDictionary(pair => int.Parse(pair.Key[draftPrefix.Length..], System.Globalization.CultureInfo.InvariantCulture), pair => pair.Value);
-        foreach (var draft in drafts)
-        {
-            chunks.TryAdd(draft.Key, draft.Value);
-        }
-
         var count = chunks.Keys.DefaultIfEmpty(-1).Max() + 1;
         var complete = chunks.GetValueOrDefault(count - 1) == -1;
         if (chunks.GetValueOrDefault(count - 1) < 0)
@@ -318,8 +375,9 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
         for (var i = 0; i < count; i++)
         {
             var start = segment.Started.AddSeconds(i * 5);
-            var name = drafts.TryGetValue(i, out var size) ? $"{i}-checkpoint-{size}" : $"{i}";
-            var bytes = chunks.GetValueOrDefault(i) > 0 ? await audio.Get($"{call.Id}/{segment.Id}/{name}.pcm", ct) : null;
+            var marker = chunks.GetValueOrDefault(i);
+            var name = RecordingWave.ChunkName(call, segment, i);
+            var bytes = marker > 0 ? await audio.Get($"{call.Id}/{segment.Id}/{name}.pcm", ct) : null;
             if (bytes == null)
             {
                 ranges.Add(new(start, start.AddSeconds(5), "missing", "operator"));

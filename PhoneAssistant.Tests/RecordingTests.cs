@@ -14,6 +14,100 @@ public sealed class RecordingTests
 {
     private const string Id = "CA00000000000000000000000000000002";
 
+    /// <summary>再復元後も 32 kbps の断片から左右を別時刻に再生し、ブロックをまたいでシークできます。</summary>
+    /// <returns>録音の保存と復元の検証。</returns>
+    [Fact]
+    public async Task AiOpusPreservesChannelTimingAfterRecovery()
+    {
+        using var files = new TestFiles();
+        var store = files.Repository;
+        var ct = TestContext.Token;
+        var calls = new Calls(store, new PhoneOptions { BlobEndpoint = "https://blob.test" });
+        var call = await calls.Start(Id, "anonymous", Publication.Initial, ct);
+        var start = call.Started;
+        var writer = new RecordingWriter(calls, store, store, NullLogger<RecordingWriter>.Instance);
+        var capture = writer.Begin(call, "ai", 5);
+        var tone = new byte[40000];
+        for (var i = 0; i < tone.Length; i++)
+        {
+            AudioCodec.Encode(tone.AsSpan(i), Codec.Pcmu, (short)(12000 * Math.Sin(2 * Math.PI * 440 * i / 8000)));
+        }
+
+        capture.Audio("caller", new(0, start, tone, "received"));
+        capture.Audio("assistant", new(3, start.AddSeconds(1), tone, "sent"));
+        capture.Audio("playback", new(3, start, [], "cleared"));
+        capture.Complete();
+        await capture.Completion.WaitAsync(ct);
+        var bytes = await store.Get(Id + "/ai/00000000-0.opusbin", ct);
+        Assert.NotNull(bytes);
+        Assert.Equal(20084, bytes.Length);
+        var end = start.AddSeconds(6);
+        await calls.Update(Id, c => c with { Ended = end, Segments = [new("ai", start, end)] }, ct);
+        using var worker = new RecordingRecovery(calls, store, store, NullLogger<RecordingRecovery>.Instance);
+        await worker.Recover(Id, ct);
+        await calls.Update(Id, c => c with { RecordingReady = false }, ct);
+        await worker.Recover(Id, ct);
+        var saved = (await calls.Get(Id, ct))!;
+        Assert.Contains(saved.Ranges, r => r.Kind == "cleared" && r.Track == "assistant");
+        var segment = Assert.Single(saved.Segments);
+        Assert.True(segment.Available);
+        Assert.Null(await store.Get(segment.PlaybackKey(Id), ct));
+        await using var wav = await RecordingWave.Open(store, saved, segment, ct);
+        Assert.NotNull(wav);
+        Assert.Equal(44 + (6 * 64000), wav.Length);
+        var buffer = new byte[6400];
+        wav.Seek(44 + 6400, SeekOrigin.Begin);
+        await wav.ReadExactlyAsync(buffer, ct);
+        Assert.True(Peak(0) > 1000);
+        Assert.Equal(0, Peak(1));
+        wav.Seek(-6400, SeekOrigin.End);
+        await wav.ReadExactlyAsync(buffer, ct);
+        Assert.Equal(0, Peak(0));
+        Assert.True(Peak(1) > 1000);
+
+        wav.Position = 0;
+        using var output = new MemoryStream();
+        await RecordingDownload.Write(wav, output, ct);
+        var opus = output.ToArray();
+        Assert.Equal(new byte[] { 1, 2, 0, 0, 1 }, opus[46..51]);
+        var skip = BitConverter.ToUInt16(opus, 38);
+        var last = opus.AsSpan().LastIndexOf("OggS"u8);
+        Assert.Equal(4, opus[last + 5]);
+        Assert.Equal(6 * 48000L, BitConverter.ToInt64(opus, last + 6) - skip);
+
+        int Peak(int side) => Enumerable.Range(0, 1600).Max(i => Math.Abs((int)BitConverter.ToInt16(buffer, (i * 4) + (side * 2))));
+    }
+
+    /// <summary>更新をまたぐ録音で旧 JSON の発信者と新しい AI 音声を同じ時間軸に残します。</summary>
+    /// <returns>左右の配置と再生時間を確かめるタスク。</returns>
+    [Fact]
+    public async Task MixedAiBatchesPreserveLegacyFrames()
+    {
+        using var files = new TestFiles();
+        var store = files.Repository;
+        var ct = TestContext.Token;
+        var calls = new Calls(store, new PhoneOptions { BlobEndpoint = "https://blob.test" });
+        var call = await calls.Start(Id, "anonymous", Publication.Initial, ct);
+        var start = call.Started;
+        var end = start.AddMilliseconds(40);
+        await Write(store, "caller", 0, [new(0, start, new byte[160], "received")]);
+        await AiRecording.Save(store, $"{Id}/segment", 1, [new("assistant", new(1, start.AddMilliseconds(20), new byte[160], "sent"), null)], ct);
+        await calls.Update(Id, c => c with { Ended = end, Segments = [new("segment", start, end)] }, ct);
+        using var worker = new RecordingRecovery(calls, store, store, NullLogger<RecordingRecovery>.Instance);
+        await worker.Recover(Id, ct);
+        var saved = (await calls.Get(Id, ct))!;
+        await using var stream = await RecordingWave.Open(store, saved, Assert.Single(saved.Segments), ct);
+        Assert.NotNull(stream);
+        Assert.Equal(44 + (640 * 4), stream.Length);
+        stream.Position = 44;
+        var samples = new byte[640 * 4];
+        await stream.ReadExactlyAsync(samples, ct);
+        Assert.Equal(AudioCodec.Decode([0], Codec.Pcmu), BitConverter.ToInt16(samples));
+        Assert.Equal(0, BitConverter.ToInt16(samples, 2));
+        Assert.Equal(0, BitConverter.ToInt16(samples, 320 * 4));
+        Assert.Contains(Enumerable.Range(320, 320), i => BitConverter.ToInt16(samples, (i * 4) + 2) != 0);
+    }
+
     /// <summary>Speech 未設定時の文字起こしの欠落を、録音の欠落や処理待ちと区別します。</summary>
     /// <param name="endpoint">担当者の文字起こしの接続先。</param>
     /// <param name="expected">復元後の処理状態。</param>
@@ -162,7 +256,9 @@ public sealed class RecordingTests
             keys.Add(key);
         }
 
-        Assert.Equal(2, keys.Count);
+        Assert.Equal(3, keys.Count);
+        Assert.Contains(Id + "/segment/00000000-0.opusbin", keys);
+        Assert.DoesNotContain(keys, key => key.EndsWith("-caller.json", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -176,7 +272,7 @@ public sealed class RecordingTests
         using var time = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = time.Token;
         var store = test.Repository;
-        var audio = new BlockedAudio(store, "-caller.json");
+        var audio = new BlockedAudio(store, "-frames.json");
         var calls = new Calls(store, new PhoneOptions { BlobEndpoint = "https://blob.test" });
         const string id = "CA00000000000000000000000000000003";
         const string segment = "segment";
@@ -195,14 +291,17 @@ public sealed class RecordingTests
         audio.Release.TrySetResult();
         await capture.Completion.WaitAsync(ct);
 
-        Assert.NotNull(await store.Get(id + "/segment/00000000-caller.json", ct));
+        Assert.NotNull(await store.Get(id + "/segment/00000000-frames.json", ct));
         Assert.False((await calls.Get(id, ct))!.RecordingReady);
         await recovery.Recover(id, ct);
         var recovered = (await calls.Get(id, ct))!;
         Assert.True(recovered.RecordingReady);
         var interval = Assert.Single(recovered.Segments);
         Assert.True(interval.Available);
-        Assert.NotNull(await store.Get(interval.PlaybackKey(id), ct));
+        Assert.Null(await store.Get(interval.PlaybackKey(id), ct));
+        await using var stream = await RecordingWave.Open(store, recovered, interval, ct);
+        Assert.NotNull(stream);
+        Assert.Equal(44 + (320 * 4), stream.Length);
     }
 
     /// <summary>
@@ -277,6 +376,30 @@ public sealed class RecordingTests
         await capture.Completion.WaitAsync(ct);
         Assert.EndsWith("-transcripts.json", await store.List(Id + "/segment/", ct).SingleAsync(ct));
         Assert.Equal("伝言", Assert.Single((await calls.Get(Id, ct))!.Transcripts).Text);
+    }
+
+    /// <summary>途中からの再生では要求外の断片を読まず、欠落部分の無音と後続の位置を維持します。</summary>
+    /// <returns>シーク後に読み取った音声の確認。</returns>
+    [Fact]
+    public async Task OpusSeekSkipsEarlierBlobs()
+    {
+        using var files = new TestFiles();
+        var ct = TestContext.Token;
+        var segment = new AudioSegment("web", DateTimeOffset.UtcNow, PlaybackRevision: RecordingWave.Prefix + "test");
+        var call = new CallRecord(Id, "anonymous", segment.Started, "initial", "initial")
+        {
+            DurableBatches = new() { ["web-web-0"] = RecordingOpus.Marker + 80000, ["web-web-2"] = RecordingOpus.Marker + 3200, ["web-web-3"] = -1 },
+        };
+        var bytes = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "stereo-tones.opusbin"), ct);
+        await files.Repository.Put($"{Id}/web/2.opusbin", bytes, ct);
+        await using var stream = await RecordingWave.Open(files.Repository, call, segment, ct);
+        Assert.NotNull(stream);
+        Assert.Equal(44 + 640000 + 12800, stream.Length);
+        stream.Seek(-12804, SeekOrigin.End);
+        var tail = new byte[12804];
+        await stream.ReadExactlyAsync(tail, ct);
+        Assert.Equal(new byte[4], tail[..4]);
+        Assert.Equal(RecordingOpus.Decode(bytes, 3200), tail[4..]);
     }
 
     private static Task Write(IAudioStore store, string track, int index, AudioFrame[] frames) =>

@@ -822,7 +822,18 @@ public sealed partial class CallTests
             var tools = app.Services.GetRequiredService<CallTools>();
             await tools.Answered(call, invite, ct);
             var path = $"/operator/record/{call}/{invite}/";
-            using var bytes = new ByteArrayContent([1, 2, 3, 4]);
+
+            // 通常終了は旧クライアントの PCM、再送は Chromium で生成した左右別の Opus を使う。
+            byte[] payload = interrupted ? await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "stereo-tones.opusbin"), ct) : [1, 2, 3, 4];
+            using var bytes = new ByteArrayContent(payload);
+            if (interrupted)
+            {
+                bytes.Headers.Add("X-Phone-Recording", "opus-v1");
+                using var invalid = new ByteArrayContent(payload[..^4]);
+                invalid.Headers.Add("X-Phone-Recording", "opus-v1");
+                Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync(path + "0", invalid, ct)).StatusCode);
+            }
+
             if (record)
             {
                 Assert.Equal(425, (int)(await client.PostAsync(path + "0?checkpoint=1", bytes, ct)).StatusCode);
@@ -861,12 +872,49 @@ public sealed partial class CallTests
                 var segment = (await calls.Get(call, ct))!.Segments.Single(s => s.Id == invite);
                 Assert.Equal("missing", segment.TranscriptionStatus);
                 Assert.True(segment.Available);
-                var wav = await app.Services.GetRequiredService<IAudioStore>().Get(segment.PlaybackKey(call), ct);
-                Assert.NotNull(wav);
+                var playback = $"/api/calls/{call}/recordings/{invite}";
+                using var download = await client.GetAsync(playback + "?download=true", ct);
+                download.EnsureSuccessStatusCode();
+                Assert.Equal("audio/ogg", download.Content.Headers.ContentType?.MediaType);
+                Assert.Equal("attachment", download.Content.Headers.ContentDisposition?.DispositionType);
+                Assert.EndsWith($"-operator-{invite}.opus", download.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
+                var opus = await download.Content.ReadAsByteArrayAsync(ct);
+                Assert.True(opus.AsSpan().StartsWith("OggS"u8));
+                Assert.True(opus.AsSpan(28).StartsWith("OpusHead"u8));
+                Assert.Equal(2, opus[37]);
+                var wav = await client.GetByteArrayAsync(playback, ct);
                 Assert.Equal(16000, BitConverter.ToInt32(wav, 24));
-                Assert.Equal(new byte[] { 1, 2, 3, 4 }, wav[44..]);
                 if (interrupted)
                 {
+                    Assert.Equal(payload, await app.Services.GetRequiredService<IAudioStore>().Get($"{call}/{invite}/0-checkpoint-{RecordingOpus.Marker + 3200}.opusbin", ct));
+                    Assert.Equal(44 + (3200 * 4), wav.Length);
+                    using var seek = new HttpRequestMessage(HttpMethod.Get, playback);
+                    seek.Headers.Range = new(100, 199);
+                    using var range = await client.SendAsync(seek, ct);
+                    Assert.Equal(HttpStatusCode.PartialContent, range.StatusCode);
+                    Assert.Equal(wav[100..200], await range.Content.ReadAsByteArrayAsync(ct));
+                    var keys = await app.Services.GetRequiredService<IAudioStore>().List($"{call}/{invite}/", ct).ToArrayAsync(ct);
+                    Assert.Equal($"{call}/{invite}/0-checkpoint-{RecordingOpus.Marker + 3200}.opusbin", Assert.Single(keys));
+                    Assert.Equal(2, BitConverter.ToInt16(wav, 22));
+
+                    // 左 440 Hz、右 1000 Hz。圧縮による振幅の変化を許容して主成分を確認する。
+                    double Power(int channel, int frequency)
+                    {
+                        double real = 0, imaginary = 0;
+                        for (var i = 320; i < 3200; i++)
+                        {
+                            var sample = BitConverter.ToInt16(wav, 44 + (4 * i) + (channel * 2));
+                            var angle = 2 * Math.PI * frequency * i / 16000;
+                            real += sample * Math.Cos(angle);
+                            imaginary += sample * Math.Sin(angle);
+                        }
+
+                        return (real * real) + (imaginary * imaginary);
+                    }
+
+                    Assert.True(Power(0, 440) > 100 * Power(0, 1000));
+                    Assert.True(Power(1, 1000) > 100 * Power(1, 440));
+
                     await calls.Update(
                         call,
                         old => old with
@@ -877,7 +925,10 @@ public sealed partial class CallTests
                             MailOperation = "sent",
                         },
                         ct);
-                    using var full = new ByteArrayContent([1, 2, 3, 4, 5, 6, 7, 8]);
+                    var encoded = RecordingOpus.Encode(new byte[40000], new byte[40000]);
+                    var expected = RecordingOpus.Decode(encoded, 80000);
+                    using var full = new ByteArrayContent(encoded);
+                    full.Headers.Add("X-Phone-Recording", "opus-v1");
                     (await client.PostAsync(path + "0", full, ct)).EnsureSuccessStatusCode();
                     var pending = (await calls.Get(call, ct))!;
                     Assert.False(pending.RecordingReady);
@@ -889,17 +940,20 @@ public sealed partial class CallTests
                     await app.Services.GetRequiredService<RecordingRecovery>().Recover(call, ct);
                     var finalSegment = (await calls.Get(call, ct))!.Segments.Single(s => s.Id == invite);
                     Assert.NotEqual(segment.PlaybackRevision, finalSegment.PlaybackRevision);
-                    var complete = await app.Services.GetRequiredService<IAudioStore>().Get(finalSegment.PlaybackKey(call), ct);
-                    Assert.Equal(await full.ReadAsByteArrayAsync(ct), complete![44..]);
+                    var complete = await client.GetByteArrayAsync(playback, ct);
+                    Assert.Equal(expected, complete[44..]);
 
                     // 同一連番の書き込みが重なった場合も、復元元は常に確定版。
                     var race = await Task.WhenAll(client.PostAsync(path + "1?checkpoint=1", bytes, ct), client.PostAsync(path + "1", full, ct));
                     Assert.True(race[0].StatusCode is HttpStatusCode.OK or HttpStatusCode.Conflict);
                     race[1].EnsureSuccessStatusCode();
                     await app.Services.GetRequiredService<RecordingRecovery>().Recover(call, ct);
-                    var latest = (await calls.Get(call, ct))!.Segments.Single(s => s.Id == invite);
-                    var audio = await app.Services.GetRequiredService<IAudioStore>().Get(latest.PlaybackKey(call), ct);
-                    Assert.Equal(await full.ReadAsByteArrayAsync(ct), audio![(44 + 320000)..]);
+                    var audio = await client.GetByteArrayAsync(playback, ct);
+                    Assert.Equal(expected, audio[(44 + 320000)..]);
+                }
+                else
+                {
+                    Assert.Equal(payload, wav[44..]);
                 }
             }
         }

@@ -36,7 +36,7 @@ internal sealed class OperatorTranscription(
 
             foreach (var segment in call.Segments.Where(s => s.OperatorAudio && s.Available && s.TranscriptionStatus is null))
             {
-                await Process(call.Id, segment, endpoint, stoppingToken);
+                await Process(call, segment, endpoint, stoppingToken);
             }
         }
     }
@@ -71,24 +71,25 @@ internal sealed class OperatorTranscription(
         }
     }
 
-    private async Task Process(string call, AudioSegment segment, Uri endpoint, CancellationToken ct)
+    private async Task Process(CallRecord record, AudioSegment segment, Uri endpoint, CancellationToken ct)
     {
+        var call = record.Id;
         Transcript[] phrases = [];
         var status = "completed";
         try
         {
-            var wav = await audio.Get(segment.PlaybackKey(call), ct);
-            if (wav is null)
-            {
-                return;
-            }
-
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromMinutes(2));
             for (var attempt = 0; ; attempt++)
             {
                 try
                 {
+                    await using var wav = await RecordingWave.Open(audio, record, segment, deadline.Token);
+                    if (wav is null)
+                    {
+                        return;
+                    }
+
                     phrases = await Transcribe(segment, wav, endpoint, deadline.Token);
                     break;
                 }
@@ -118,12 +119,12 @@ internal sealed class OperatorTranscription(
             ct);
     }
 
-    private async Task<Transcript[]> Transcribe(AudioSegment segment, byte[] wav, Uri endpoint, CancellationToken ct)
+    private async Task<Transcript[]> Transcribe(AudioSegment segment, Stream wav, Uri endpoint, CancellationToken ct)
     {
         var token = await credential.GetTokenAsync(new TokenRequestContext(["https://cognitiveservices.azure.com/.default"]), ct);
         using var client = http.CreateClient("OperatorSpeech");
         using var body = new MultipartFormDataContent();
-        var file = new ByteArrayContent(wav);
+        var file = new StreamContent(wav);
         file.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
         body.Add(file, "audio", "phone.wav");
         var locales = LanguagePolicy.Locales(await CenterSettings.Load(records, ct));

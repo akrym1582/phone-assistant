@@ -35,6 +35,7 @@ import {
   AudioLines,
   Building2,
   Clock3,
+  Download,
   FileAudio,
   History,
   LogOut,
@@ -690,10 +691,28 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                     ?.filter((segment) => segment.available)
                     .map((segment, index) => (
                       <div key={segment.id + (segment.playbackRevision ?? "")}>
-                        <p>
-                          {segment.operatorAudio ? "担当者区間" : "AI 応答区間"}{" "}
-                          {index + 1} {localDate(segment.started)}
-                        </p>
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                          <p>
+                            {segment.operatorAudio
+                              ? "担当者区間"
+                              : "AI 応答区間"}{" "}
+                            {index + 1} {localDate(segment.started)}
+                          </p>
+                          <Button
+                            asChild
+                            variant="outline"
+                            className="size-10 p-0"
+                          >
+                            <a
+                              download
+                              title="音声ファイルダウンロード"
+                              aria-label={`区間 ${index + 1} の音声ファイルダウンロード`}
+                              href={`/api/calls/${encodeURIComponent(call.id)}/recordings/${encodeURIComponent(segment.id)}?download=true`}
+                            >
+                              <Download size={20} aria-hidden="true" />
+                            </a>
+                          </Button>
+                        </div>
                         {segment.transcriptionStatus === "missing" && (
                           <p>
                             文字起こしの記録欠落（Azure Speech

@@ -132,8 +132,28 @@ internal static class OperatorMedia
             return Results.BadRequest();
         }
 
+        var format = request.Headers["X-Phone-Recording"].ToString();
+        var opus = format == "opus-v1";
+        if ((format.Length > 0 && !opus) || (opus && size is 0 or > RecordingOpus.MaxBytes))
+        {
+            return Results.BadRequest();
+        }
+
         var key = $"web-{id}-{index}";
         var marker = size == 0 ? request.Query["missing"] == "1" ? -2 : -1 : (int)size;
+        var bytes = new byte[size];
+        await request.Body.ReadExactlyAsync(bytes, ct);
+        if (opus)
+        {
+            var samples = RecordingOpus.Samples(bytes);
+            if (samples == 0)
+            {
+                return Results.BadRequest();
+            }
+
+            marker = RecordingOpus.Marker + samples;
+        }
+
         var draft = $"checkpoint-{id}-{index}";
         if (checkpoint && size == 0)
         {
@@ -141,15 +161,22 @@ internal static class OperatorMedia
         }
 
         // 確定版と途中データは別ファイル。別プロセスで遅れて完了する書き込みも確定版を壊さない。
+        static int Samples(int value) => value > RecordingOpus.Marker ? value - RecordingOpus.Marker : value / 4;
+
         bool CanSave(CallRecord current) => !current.DurableBatches.ContainsKey(key) &&
-            (!checkpoint || current.DurableBatches.GetValueOrDefault(draft) < marker);
+            (!checkpoint || Samples(current.DurableBatches.GetValueOrDefault(draft)) < Samples(marker));
 
         if (size > 0 && CanSave(record))
         {
-            var bytes = new byte[size];
-            await request.Body.ReadExactlyAsync(bytes, ct);
             var name = checkpoint ? $"{index}-checkpoint-{marker}" : $"{index}";
-            await audio.Put($"{call}/{id}/{name}.pcm", bytes, ct);
+            if (opus)
+            {
+                await RecordingOpus.Save(audio, $"{call}/{id}/{name}", bytes, ct);
+            }
+            else
+            {
+                await audio.Put($"{call}/{id}/{name}.pcm", bytes, ct);
+            }
         }
 
         var saved = await calls.Update(
