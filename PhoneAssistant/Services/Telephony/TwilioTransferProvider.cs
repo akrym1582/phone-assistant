@@ -3,7 +3,7 @@ using Twilio.TwiML;
 
 namespace PhoneAssistant.Services;
 
-/// <summary>Twilio の電話転送とブラウザー受電を選択します。</summary>
+/// <summary>Twilio の電話転送を実行します。</summary>
 /// <param name="phone">部署転送の TwiML を生成するサービス。</param>
 /// <param name="updates">進行中の通話を変更する窓口。</param>
 internal sealed class TwilioTransferProvider(Telephony phone, ITwilioUpdates updates) : ITransferProvider
@@ -21,13 +21,8 @@ internal sealed class TwilioTransferProvider(Telephony phone, ITwilioUpdates upd
     public bool CanReserve(CallRecord call, Publication publication) => true;
 
     /// <inheritdoc/>
-    public async Task<TransferAction> Start(string call, Transfer attempt, Department target, CancellationToken ct)
+    public async Task<TransferAction> Start(string call, Transfer attempt, CancellationToken ct)
     {
-        if (target.WebReception)
-        {
-            return TransferAction.Web;
-        }
-
         try
         {
             await TransferMetrics.Measure(

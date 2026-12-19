@@ -44,7 +44,7 @@ public sealed partial class CallTests
         await Delegate("list", "list_departments", """{"purpose":"見積もり"}""");
         var listing = (await live.Receive("response.item.create", ct)).GetProperty("item").Text("output");
         Assert.Contains("sales", listing);
-        Assert.DoesNotContain("web", listing);
+        Assert.Contains("web", listing);
         Assert.DoesNotContain("self", listing);
         Assert.DoesNotContain("disabled", listing);
         await live.Receive("response.create", ct);

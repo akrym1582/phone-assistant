@@ -1221,7 +1221,6 @@ public sealed class CallRelay(
         private readonly SemaphoreSlim playbackGate = new(1);
         private readonly PlaybackMarks marks = new();
         private readonly object recordingGate = new();
-        private DateTimeOffset audibleUntil;
         private DateTimeOffset scheduledUntil;
         private long outputIndex;
         private long resumed;
@@ -1328,7 +1327,7 @@ public sealed class CallRelay(
             {
                 var now = DateTimeOffset.UtcNow;
                 if (source is not null ? Operator != source :
-                    Operator is not null || (notice ? !Waiting : Waiting || now < audibleUntil))
+                    Operator is not null || notice != Waiting)
                 {
                     return;
                 }
@@ -1398,7 +1397,6 @@ public sealed class CallRelay(
                 }
 
                 scheduledUntil = DateTimeOffset.UtcNow;
-                audibleUntil = scheduledUntil;
                 if (audio is not null)
                 {
                     audio.Clear();
@@ -1441,7 +1439,6 @@ public sealed class CallRelay(
             await playbackGate.WaitAsync(ct);
             try
             {
-                audibleUntil = DateTimeOffset.UtcNow.AddMilliseconds(180);
                 audio?.Clear();
                 if (!marks.IsPlaying)
                 {

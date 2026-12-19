@@ -160,18 +160,19 @@ public sealed class CallTools(Calls calls, CallProviders providers, PhoneOptions
             return new { error = "有効な転送先がありません。" };
         }
 
-        var reservation = provider.Prepare(new Transfer(
+        var transfer = new Transfer(
             Guid.NewGuid().ToString("N"),
             request.Delegation,
             request.CallId,
             department.Id,
             department.Name,
-            department.Number,
+            department.WebReception ? string.Empty : department.Number,
             fields.Text("purpose"),
             DateTimeOffset.UtcNow,
-            "dialing"));
+            "dialing");
+        var reservation = department.WebReception ? transfer : provider.Prepare(transfer);
         var route = department.WebReception ? "web" : "phone";
-        var line = reservation.Ntt == null ? "twilio" : "ntt";
+        var line = NttCpaas.IsHistoryId(call) ? "ntt" : "twilio";
         using var span = TransferMetrics.Trace("transfer.reserve", call, reservation.Id);
         var reserved = await TransferMetrics.Measure(
             "reservation",
@@ -187,7 +188,7 @@ public sealed class CallTools(Calls calls, CallProviders providers, PhoneOptions
             return new { status = "duplicate_or_unavailable" };
         }
 
-        var action = await provider.Start(call, reservation, department, ct);
+        var action = department.WebReception ? TransferAction.Web : await provider.Start(call, reservation, ct);
         TransferMetrics.Mark("dispatch", line, route, action.ToString());
         switch (action)
         {
@@ -195,6 +196,7 @@ public sealed class CallTools(Calls calls, CallProviders providers, PhoneOptions
                 candidates.Clear();
                 return new ConferenceTransfer(reservation);
             case TransferAction.Web:
+                candidates.Clear();
                 return new WebTransfer(reservation);
             case TransferAction.Dialing:
                 return new { status = "dialing", attempt = reservation.Id };
