@@ -822,7 +822,18 @@ public sealed partial class CallTests
             var tools = app.Services.GetRequiredService<CallTools>();
             await tools.Answered(call, invite, ct);
             var path = $"/operator/record/{call}/{invite}/";
-            using var bytes = new ByteArrayContent([1, 2, 3, 4]);
+
+            // 通常終了は旧クライアントの PCM、再送は Chromium で生成した左右別の Opus を使う。
+            byte[] payload = interrupted ? await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "stereo-tones.opusbin"), ct) : [1, 2, 3, 4];
+            using var bytes = new ByteArrayContent(payload);
+            if (interrupted)
+            {
+                bytes.Headers.Add("X-Phone-Recording", "opus-v1");
+                using var invalid = new ByteArrayContent(payload[..^4]);
+                invalid.Headers.Add("X-Phone-Recording", "opus-v1");
+                Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync(path + "0", invalid, ct)).StatusCode);
+            }
+
             if (record)
             {
                 Assert.Equal(425, (int)(await client.PostAsync(path + "0?checkpoint=1", bytes, ct)).StatusCode);
@@ -864,7 +875,34 @@ public sealed partial class CallTests
                 var wav = await app.Services.GetRequiredService<IAudioStore>().Get(segment.PlaybackKey(call), ct);
                 Assert.NotNull(wav);
                 Assert.Equal(16000, BitConverter.ToInt32(wav, 24));
-                Assert.Equal(new byte[] { 1, 2, 3, 4 }, wav[44..]);
+                if (interrupted)
+                {
+                    Assert.Equal(payload, await app.Services.GetRequiredService<IAudioStore>().Get($"{call}/{invite}/0.opusbin", ct));
+                    Assert.Equal(44 + (3200 * 4), wav.Length);
+                    Assert.Equal(2, BitConverter.ToInt16(wav, 22));
+
+                    // 左 440 Hz、右 1000 Hz。圧縮による振幅の変化を許容して主成分を確認する。
+                    double Power(int channel, int frequency)
+                    {
+                        double real = 0, imaginary = 0;
+                        for (var i = 320; i < 3200; i++)
+                        {
+                            var sample = BitConverter.ToInt16(wav, 44 + (4 * i) + (channel * 2));
+                            var angle = 2 * Math.PI * frequency * i / 16000;
+                            real += sample * Math.Cos(angle);
+                            imaginary += sample * Math.Sin(angle);
+                        }
+
+                        return (real * real) + (imaginary * imaginary);
+                    }
+
+                    Assert.True(Power(0, 440) > 100 * Power(0, 1000));
+                    Assert.True(Power(1, 1000) > 100 * Power(1, 440));
+                }
+                else
+                {
+                    Assert.Equal(payload, wav[44..]);
+                }
             }
         }
 

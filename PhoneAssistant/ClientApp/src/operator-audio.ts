@@ -1,3 +1,4 @@
+import { supportsOpus } from "./operator-opus";
 import workletUrl from "./operator-worklet?worker&url";
 
 async function capture(deviceId = "") {
@@ -60,6 +61,7 @@ export async function openAudio() {
       async record(
         onData: (chunk: ArrayBuffer | null, checkpoint?: boolean) => void,
       ) {
+        if (!(await supportsOpus())) throw new Error("Opus unavailable");
         await context.audioWorklet.addModule(workletUrl);
         const node = new AudioWorkletNode(context, "stereo-recorder", {
           numberOfInputs: 2,

@@ -308,7 +308,15 @@ public sealed class RecordingRecovery(Calls calls, IRecords records, IAudioStore
         for (var i = 0; i < count; i++)
         {
             var start = segment.Started.AddSeconds(i * 5);
-            var bytes = chunks.GetValueOrDefault(i) > 0 ? await audio.Get($"{call.Id}/{segment.Id}/{i}.pcm", ct) : null;
+            var marker = chunks.GetValueOrDefault(i);
+            var opus = marker > BrowserOpus.Marker;
+            var extension = opus ? "opusbin" : "pcm";
+            var bytes = marker > 0 ? await audio.Get($"{call.Id}/{segment.Id}/{i}.{extension}", ct) : null;
+            if (opus && bytes != null)
+            {
+                bytes = BrowserOpus.Decode(bytes, marker - BrowserOpus.Marker);
+            }
+
             if (bytes == null)
             {
                 ranges.Add(new(start, start.AddSeconds(5), "missing", "operator"));
