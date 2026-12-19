@@ -57,7 +57,9 @@ export async function openAudio() {
         if (play) incoming.connect(context.destination);
         return () => incoming.disconnect();
       },
-      async record(onData: (chunk: ArrayBuffer | null) => void) {
+      async record(
+        onData: (chunk: ArrayBuffer | null, checkpoint?: boolean) => void,
+      ) {
         await context.audioWorklet.addModule(workletUrl);
         const node = new AudioWorkletNode(context, "stereo-recorder", {
           numberOfInputs: 2,
@@ -67,7 +69,13 @@ export async function openAudio() {
         output.connect(node, 0, 0);
         input.connect(node, 0, 1);
         node.connect(context.destination);
-        node.port.onmessage = ({ data }: MessageEvent<ArrayBuffer | null>) => {
+        node.port.onmessage = ({
+          data,
+        }: MessageEvent<ArrayBuffer | null | { checkpoint: ArrayBuffer }>) => {
+          if (data && "checkpoint" in data) {
+            onData(data.checkpoint, true);
+            return;
+          }
           if (data === null) {
             input.disconnect(node);
             output.disconnect(node);

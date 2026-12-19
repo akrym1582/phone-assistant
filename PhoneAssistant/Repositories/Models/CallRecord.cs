@@ -195,6 +195,11 @@ public sealed record CallRecord(string Id, string From, DateTimeOffset Started, 
     [JsonPropertyName("ttl")]
     public int TimeToLive => Math.Max(1, (int)Math.Min(int.MaxValue, (Started.AddDays(RetentionDays) - DateTimeOffset.UtcNow).TotalSeconds));
 
+    /// <summary>Gets a value indicating whether 復元時に初めて部分録音と判定されたかどうか。</summary>
+    /// <remarks>未着の断片が届いたら再判定します。既存の履歴や通話中の切断による部分録音は保持します。</remarks>
+    [JsonInclude]
+    internal bool PartialFromRecovery { get; init; }
+
     /// <summary>Gets the search evidence. 資料を提示しただけの場合と採用が報告された場合を区別します。</summary>
     [JsonInclude]
     internal KnowledgeSearch[] KnowledgeSearches { get; init; } = [];
@@ -203,4 +208,15 @@ public sealed record CallRecord(string Id, string From, DateTimeOffset Started, 
     [System.Text.Json.Serialization.JsonInclude]
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     internal string? TranscriptVersion { get; init; }
+
+    /// <summary>録音や文字起こしの更新前に開始した分析を無効化し、送信開始済みのメールは結果だけ待ちます。</summary>
+    /// <returns>分析対象外の履歴とメールの送信状態を保った通話履歴。</returns>
+    internal CallRecord RefreshAnalysis() => AnalysisState is null ? this : this with
+    {
+        Assessment = null,
+        AnalysisState = "pending",
+        ReviewId = MailState == "checking" && MailOperation == ReviewId ? ReviewId : null,
+        ReviewAfter = MailState == "checking" && MailOperation == ReviewId ? ReviewAfter : null,
+        Attempts = 0,
+    };
 }

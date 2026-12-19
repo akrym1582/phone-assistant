@@ -93,7 +93,7 @@ public sealed class StorageIntegrationTests
                 var audio = new BlobAudio(blobs);
                 var records = new CosmosRecords(database, audio);
                 await records.InitializeEmulator(ct);
-                await VerifyStorage(records, audio, ct);
+                await VerifyStorage(records, audio, blobService.Uri, ct);
                 var now = DateTimeOffset.UtcNow;
                 await records.Update<CustomerRecord>("customer", "same", _ => new("same", string.Empty, "顧客", string.Empty, [], string.Empty, 1), ct);
                 await records.Update<CaseRecord>("case", "same", _ => new("same", "call", string.Empty, "案件", string.Empty, "未対応", string.Empty, string.Empty, null, now, now, null, 1, []), ct);
@@ -179,10 +179,10 @@ public sealed class StorageIntegrationTests
         });
     }
 
-    private static async Task VerifyStorage(IRecords records, IAudioStore audio, CancellationToken ct)
+    private static async Task VerifyStorage(IRecords records, IAudioStore audio, Uri endpoint, CancellationToken ct)
     {
         var settings = new SettingsService(records, new SettingsTests.TestPublisher());
-        var calls = new Calls(records);
+        var calls = new Calls(records, new PhoneOptions { BlobEndpoint = endpoint.AbsoluteUri });
         var writer = new RecordingWriter(calls, records, audio, NullLogger<RecordingWriter>.Instance);
         using var recovery = new RecordingRecovery(calls, records, audio, NullLogger<RecordingRecovery>.Instance);
 

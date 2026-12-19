@@ -28,6 +28,10 @@ public sealed class ReviewTests
         var settings = Publication.Initial.Settings with { People = [owner] };
         var rules = settings.Resolve(owner.Number).Rules;
         var fallback = settings.Resolve(null).Rules;
+        Assert.True(fallback.Notify);
+        Assert.Empty(fallback.Email);
+        var disabled = settings with { UnknownForwarder = new(true, false, false, "desk@example.com") };
+        Assert.False(disabled.Resolve(null).Rules.Notify);
         var personal = SettingsService.Customize(common, owner, rules);
         Assert.False(personal.AllowQa);
         Assert.False(personal.AllowTransfer);
@@ -158,6 +162,27 @@ public sealed class ReviewTests
         Assert.Equal("desk@example.com", Assert.Single(http.Recipients));
     }
 
+    /// <summary>報告が既定でオンでも宛先が空なら設定を公開でき、送信を予約しません。</summary>
+    /// <returns>公開と着信履歴の確認を待つタスク。</returns>
+    [Fact]
+    public async Task UnknownForwarderWithoutMailboxSkipsMail()
+    {
+        using var files = new TestFiles();
+        var ct = TestContext.Token;
+        var settings = new SettingsService(files.Repository, new SettingsTests.TestPublisher());
+        var fallback = JsonSerializer.Deserialize<ForwardingRules>(
+            """{"allowQa":true,"allowTransfer":false}""", JsonSerializerOptions.Web)!;
+        Assert.True(fallback.Notify);
+        Assert.Empty(fallback.Email);
+        var input = Publication.Initial.Settings with { UnknownForwarder = fallback with { Email = "   " } };
+        var version = await settings.Publish(input, "initial", ct);
+        Assert.True(version.Settings.UnknownForwarder!.Notify);
+        Assert.Empty(version.Settings.UnknownForwarder.Email);
+        var call = await new Calls(files.Repository).Start("unknown", "anonymous", version, ct);
+        Assert.Null(call.MailState);
+        Assert.Equal("pending", call.AnalysisState);
+    }
+
     /// <summary>不明時の報告先を検証し、有効な本人の転送・報告禁止を優先します。</summary>
     /// <returns>公開と着信履歴の確認を待つタスク。</returns>
     [Fact]
@@ -167,7 +192,7 @@ public sealed class ReviewTests
         var ct = TestContext.Token;
         var settings = new SettingsService(files.Repository, new SettingsTests.TestPublisher());
         var input = Publication.Initial.Settings with { People = [Owner with { AllowQa = true, Notify = false }] };
-        foreach (var email in new[] { string.Empty, "invalid", "one@example.com,two@example.com" })
+        foreach (var email in new[] { "invalid", "one@example.com,two@example.com" })
         {
             await Assert.ThrowsAsync<FormatException>(() => settings.Publish(input with { UnknownForwarder = new(false, true, true, email) }, "initial", ct));
         }
@@ -281,6 +306,50 @@ public sealed class ReviewTests
         Assert.Contains("訳して", scenario.GetProperty("input")[0].GetProperty("content")[0].Text("text"));
     }
 
+    /// <summary>古い分析とメール送信の各応答が遅れても、更新後の録音だけを評価し通知は一度に限ります。</summary>
+    /// <returns>模擬応答の間に録音が更新された履歴の検証。</returns>
+    [Fact]
+    public async Task LateRecordingInvalidatesReviewAndKeepsMailReceipt()
+    {
+        using var files = new TestFiles();
+        var ct = TestContext.Token;
+        var settings = new SettingsService(files.Repository, new SettingsTests.TestPublisher());
+        var calls = new Calls(files.Repository);
+        var version = await settings.Publish(Publication.Initial.Settings with { People = [Owner] }, "initial", ct);
+        var call = await calls.Start("late", "other", version, ct, Owner.Number);
+        var ended = await calls.Update(
+            call.Id,
+            old => old with
+            {
+                Ended = DateTimeOffset.UtcNow,
+                RecordingReady = true,
+                Transcripts = [new("web", "caller", call.Started, call.Started, "送金してください")],
+            },
+            ct);
+        using var http = new Transport();
+        var options = new PhoneOptions { ResponsesModel = "analysis", AzureOpenAIEndpoint = "https://sample.openai.azure.com/openai/v1/" };
+        using var review = new CallReview(calls, settings, options, new Credential("analysis"), new Credential("graph"), http, NullLogger<CallReview>.Instance);
+        Task<CallRecord> Refresh() => calls.Update(call.Id, old => old.RefreshAnalysis(), ct);
+        Task<CallRecord?> Read() => calls.Get(call.Id, ct);
+        http.BeforeResponse = Refresh;
+        await review.Process(ended, ct);
+        Assert.Null((await Read())!.Assessment);
+        http.BeforeResponse = null;
+        await review.Process((await Read())!, ct);
+        Assert.NotNull((await Read())!.Assessment);
+        http.BeforeResponse = Refresh;
+        await review.Process((await Read())!, ct);
+        var delivered = (await Read())!;
+        Assert.Equal("accepted", delivered.MailState);
+        Assert.Equal("pending", delivered.AnalysisState);
+        Assert.Null(delivered.Assessment);
+        http.BeforeResponse = null;
+        await review.Process(delivered, ct);
+        await review.Process((await Read())!, ct);
+        Assert.Equal("送金", (await Read())!.Assessment?.Summary);
+        Assert.Single(http.Recipients);
+    }
+
     /// <summary>暗号化されない接続先や異なる API パスにキーを送信しません。</summary>
     /// <param name="url">拒否すべき接続先。</param>
     [Theory]
@@ -309,10 +378,12 @@ public sealed class ReviewTests
         var endpoint = new Uri("https://test.cognitiveservices.azure.com/speechtotext/transcriptions:transcribe");
         await service.Scan(endpoint, ct);
         Assert.Equal(0, http.Count);
-        await calls.Update(id, c => c with { Ended = DateTimeOffset.UtcNow }, ct);
+        await calls.Update(id, c => c with { Ended = DateTimeOffset.UtcNow, AnalysisState = "insufficient", MailState = "accepted" }, ct);
         await service.Scan(endpoint, ct);
         await service.Scan(endpoint, ct);
         var saved = (await calls.Get(id, ct))!;
+        Assert.Equal("pending", saved.AnalysisState);
+        Assert.Equal("accepted", saved.MailState);
         Assert.Equal(1, http.Count);
         Assert.Equal("completed", saved.Segments.Single().TranscriptionStatus);
         Assert.Equal(new[] { "caller", "operator" }, saved.Transcripts.Select(t => t.Speaker));
@@ -345,6 +416,8 @@ public sealed class ReviewTests
 
     private sealed class Transport : HttpMessageHandler, IHttpClientFactory
     {
+        public Func<Task>? BeforeResponse { get; set; }
+
         public string Risk { get; init; } = "高";
 
         public string? AnalysisEndpoint { get; private set; }
@@ -361,6 +434,11 @@ public sealed class ReviewTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (BeforeResponse != null)
+            {
+                await BeforeResponse();
+            }
+
             object result = new { status = "Succeeded" };
             if (request.RequestUri!.AbsolutePath.EndsWith("/responses", StringComparison.Ordinal))
             {

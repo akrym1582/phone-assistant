@@ -204,11 +204,11 @@ export function UnknownForwarder({
   saving: boolean;
   hasPeople: boolean;
 }) {
-  const rules = fallback ?? {
-    allowQa: true,
-    allowTransfer: !hasPeople,
-    notify: false,
-    email: "",
+  const rules = {
+    allowQa: fallback?.allowQa ?? true,
+    allowTransfer: fallback?.allowTransfer ?? !hasPeople,
+    notify: fallback?.notify ?? true,
+    email: fallback?.email ?? "",
   };
   return (
     <section className="panel section">
@@ -249,7 +249,6 @@ export function UnknownForwarder({
           転送元不明時の報告先メールアドレス
           <input
             type="email"
-            required={rules.notify}
             placeholder="reception@example.com"
             value={rules.email}
             onChange={(e) =>
@@ -260,7 +259,13 @@ export function UnknownForwarder({
         <p className="full subtle">
           {fallback
             ? "公開後は個人設定の件数が変わっても上記の設定を使います。"
-            : "既定では QA 対応がオン、メール報告がオフです。部署転送は個人設定が一件もない場合のみオンです。"}
+            : "既定では QA 対応とメール報告がオンです。部署転送は個人設定が一件もない場合のみオンです。"}
+          {rules.notify && !rules.email.trim() && (
+            <strong>
+              {" "}
+              管理者の報告先メールアドレスが空欄のため、報告メールは送信されません。
+            </strong>
+          )}
           {rules.notify &&
             " 報告には発信者の連絡先と用件が含まれます。受信を許可された宛先を指定してください。"}
         </p>

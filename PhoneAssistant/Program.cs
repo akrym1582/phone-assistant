@@ -55,14 +55,14 @@ builder.Services.AddHttpClient("Twilio").ConfigurePrimaryHttpMessageHandler(() =
 builder.Services.AddControllers();
 builder.Services.AddOpenApi();
 builder.Services.AddSingleton<DiskRepository>();
-builder.Services.AddSingleton<IRecords>(sp => options.CosmosEndpoint.Length == 0
+builder.Services.AddSingleton<IRecords>(sp => string.IsNullOrWhiteSpace(options.CosmosEndpoint)
     ? sp.GetRequiredService<DiskRepository>()
     : new CosmosRecords(sp.GetRequiredService<CosmosClient>().GetDatabase(options.CosmosDatabase), sp.GetRequiredService<IAudioStore>()));
 builder.Services.AddSingleton(sp => new CosmosClient(options.CosmosEndpoint, sp.GetRequiredService<TokenCredential>(), new()
 {
     ConnectionMode = ConnectionMode.Gateway,
 }));
-builder.Services.AddSingleton<IAudioStore>(sp => options.BlobEndpoint.Length == 0
+builder.Services.AddSingleton<IAudioStore>(sp => !options.RecordingConfigured
     ? sp.GetRequiredService<DiskRepository>()
     : new BlobAudio(new BlobServiceClient(new Uri(options.BlobEndpoint), sp.GetRequiredService<TokenCredential>())
         .GetBlobContainerClient(options.BlobContainer)));
@@ -166,9 +166,9 @@ builder.Services.AddAuthorizationBuilder()
 
 var app = builder.Build();
 if (scenario == null && options.NttCpaasRecoveryEnabled && app.Services.GetRequiredService<NttCpaas>().Enabled &&
-    (string.IsNullOrWhiteSpace(options.CosmosEndpoint) || string.IsNullOrWhiteSpace(options.BlobEndpoint)))
+    !options.NttRecoveryReady)
 {
-    throw new InvalidOperationException("NTT 音声の自動復旧には共有の Phone__CosmosEndpoint と Phone__BlobEndpoint を指定してください。自動復旧を使用しない場合は Phone__NttCpaasRecoveryEnabled=false を指定してください。");
+    app.Logger.LogWarning("共有 Cosmos DB または Blob Storage が未設定のため、NTT 音声の自動復旧を無効にします。");
 }
 
 app.UseWebSockets();

@@ -159,7 +159,7 @@ public sealed partial class NttRecovery
 
         if (await api.Active(link.Media, ct))
         {
-            if (!options.NttCpaasRecoveryEnabled)
+            if (!options.NttRecoveryReady)
             {
                 await Alert(lease, ct);
                 return;
@@ -180,9 +180,9 @@ public sealed partial class NttRecovery
             return;
         }
 
-        if (MediaRecovery.Exhausted(Now, lease.Deadline, lease.Retries) || !options.NttCpaasRecoveryEnabled)
+        if (MediaRecovery.Exhausted(Now, lease.Deadline, lease.Retries) || !options.NttRecoveryReady)
         {
-            if (!options.NttCpaasRecoveryEnabled && lease.Deadline > Now)
+            if (!options.NttRecoveryReady && lease.Deadline > Now)
             {
                 await Delay(lease, ct);
                 return;

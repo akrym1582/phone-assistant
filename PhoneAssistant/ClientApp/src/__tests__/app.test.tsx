@@ -177,6 +177,21 @@ describe("認証", () => {
 });
 
 describe("設定と部署", () => {
+  it("共有ストレージ未設定時は設定値を維持して録音と自動復旧の停止を表示する", async () => {
+    mockApi({
+      "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+      "GET /api/settings": { data: publication },
+      "GET /operator/config": {
+        data: { recordingConfigured: false, nttRecoveryUnavailable: true },
+      },
+    });
+    openPage("#settings");
+    expect(
+      await screen.findByText(/Blob Storage が未設定のため、録音設定/),
+    ).toBeVisible();
+    expect(screen.getByText(/NTT 音声の自動復旧は無効/)).toBeVisible();
+    expect(screen.getByLabelText("AI と担当者の応答を録音する")).toBeChecked();
+  });
   it("閲覧者には設定値を表示し、編集と公開は無効にする", async () => {
     mockApi({
       "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
@@ -374,10 +389,12 @@ describe("ライブ監視", () => {
       await screen.findByRole("button", { name: /AI応答中/ }),
     ).toBeVisible();
     expect(screen.getByText("接続済み")).toBeVisible();
+    await userEvent.click(screen.getByText("通話タイムライン"));
     act(() =>
       stream.update(call.id, {
         ...call,
         status: "transferring",
+        aiSessions: [{ id: "ai-session", started }],
         transcripts: [
           {
             segment: "ai-session",
@@ -390,6 +407,8 @@ describe("ライブ監視", () => {
       }),
     );
     expect(await screen.findByText("請求書について")).toBeVisible();
+    expect(screen.getByText("AI 接続")).toBeVisible();
+    expect(screen.queryByText("終話")).toBeNull();
     act(() => stream.update(call.id, null));
     expect(await screen.findByText("進行中の通話はありません")).toBeVisible();
 
@@ -412,6 +431,54 @@ describe("ライブ監視", () => {
 });
 
 describe("受電履歴", () => {
+  it("終話後の確定録音と再分析を開いたままの詳細に反映する", async () => {
+    vi.useFakeTimers();
+    try {
+      let revision = "draft";
+      const recent = new Date().toISOString();
+      mockApi({
+        "GET /api/identity": { data: { name: "閲覧者", canEdit: false } },
+        "GET /api/calls": { data: { total: 0, items: [] } },
+        ["GET /api/calls/" + call.id]: () => ({
+          data: {
+            ...call,
+            ended: recent,
+            record: true,
+            recordingReady: true,
+            analysisState: "done",
+            assessment: { summary: revision === "draft" ? "更新前" : "更新後" },
+            segments: [
+              {
+                id: "web",
+                started,
+                operatorAudio: true,
+                available: true,
+                transcriptionStatus: "completed",
+                playbackRevision: revision,
+              },
+            ],
+          },
+        }),
+      });
+      const { container } = openPage("#history/" + call.id);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(screen.getByText("更新前")).toBeVisible();
+      revision = "full";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5100);
+      });
+      expect(screen.getByText("更新後")).toBeVisible();
+      expect(container.querySelector("audio")).toHaveAttribute(
+        "src",
+        "/api/calls/" + call.id + "/recordings/web?revision=full",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("電話番号と結果で絞り込み、詳細で部分録音と文字起こしを確認できる", async () => {
     const result: CallPage = {
       total: 1,
@@ -497,6 +564,10 @@ describe("受電履歴", () => {
     expect(
       await screen.findByRole("heading", { name: "録音・接続状況" }),
     ).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "通話タイムライン" }),
+    ).toBeVisible();
+    expect(screen.getByText("通話時間 03:00")).toBeVisible();
     expect(screen.getByText("部分録音")).toBeVisible();
     expect(screen.getByText(/記録欠落.*Azure Speech/)).toBeVisible();
     expect(screen.queryByText("ナレッジ化支援")).toBeNull();
@@ -533,15 +604,66 @@ it("転送元不明時の応対と報告先を個人登録なしで公開でき�
   const { user } = openPage("#people");
   await user.click(await screen.findByLabelText("転送元不明時のQA対応"));
   expect(screen.getByLabelText("転送元不明時の部署転送")).toBeChecked();
-  await user.click(screen.getByLabelText("転送元不明時のメール報告"));
+  expect(screen.getByLabelText("転送元不明時のメール報告")).toBeChecked();
   const email = screen.getByLabelText("転送元不明時の報告先メールアドレス");
-  expect(email).toBeRequired();
+  expect(email).not.toBeRequired();
   await user.type(email, "desk@example.com");
   await user.click(screen.getByRole("button", { name: "公開する" }));
   expect(await screen.findByText(/Live desk/)).toBeVisible();
   await user.click(screen.getByRole("button", { name: "既定に戻す" }));
   expect(screen.getByLabelText("転送元不明時のQA対応")).toBeChecked();
-  expect(screen.getByLabelText("転送元不明時のメール報告")).not.toBeChecked();
+  expect(screen.getByLabelText("転送元不明時のメール報告")).toBeChecked();
+  expect(
+    screen.getByLabelText("転送元不明時の報告先メールアドレス"),
+  ).toHaveValue("");
+  expect(screen.getByText(/管理者の報告先メールアドレスが空欄/)).toBeVisible();
+});
+
+it("転送元不明時の報告先が空欄でもメール報告をオンのまま公開できる", async () => {
+  mockApi({
+    "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+    "GET /api/settings": { data: publication },
+    "PUT /api/settings": (config) => {
+      const settings = JSON.parse(config.data).settings;
+      expect(settings.unknownForwarder).toMatchObject({
+        notify: true,
+        email: "",
+        allowTransfer: false,
+      });
+      return {
+        data: { ...publication, id: "next", agentVersion: "empty", settings },
+      };
+    },
+  });
+  const { user } = openPage("#people");
+  await user.click(await screen.findByLabelText("転送元不明時の部署転送"));
+  await user.click(screen.getByRole("button", { name: "公開する" }));
+  expect(await screen.findByText(/Live empty/)).toBeVisible();
+  expect(screen.getByLabelText("転送元不明時のメール報告")).toBeChecked();
+});
+
+it("転送元不明時の明示的なメール報告オフを維持する", async () => {
+  mockApi({
+    "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+    "GET /api/settings": {
+      data: {
+        ...publication,
+        settings: {
+          ...publication.settings,
+          unknownForwarder: {
+            allowQa: true,
+            allowTransfer: false,
+            notify: false,
+            email: "desk@example.com",
+          },
+        },
+      },
+    },
+  });
+  openPage("#people");
+  expect(
+    await screen.findByLabelText("転送元不明時のメール報告"),
+  ).not.toBeChecked();
 });
 
 it("個人設定のQAを無効のまま部署転送だけ許可して公開できる", async () => {

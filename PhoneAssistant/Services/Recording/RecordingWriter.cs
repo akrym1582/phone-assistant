@@ -59,7 +59,7 @@ public sealed class RecordingWriter(
     /// <returns>送受信側が保存イベントを渡すための書き込み口。</returns>
     public Capture Begin(CallRecord call, string segment, int seconds)
     {
-        var capture = new Capture(call.Record);
+        var capture = new Capture(call.Record && calls.RecordingConfigured);
         capture.Completion = Persist(call.Id, call.MediaGeneration, segment, seconds, capture);
         return capture;
     }
@@ -96,6 +96,7 @@ public sealed class RecordingWriter(
                             old => old with
                             {
                                 Partial = true,
+                                PartialFromRecovery = false,
                                 RecordingReady = false,
                                 Disconnects = [.. old.Disconnects, new(segment, "storage", DateTimeOffset.UtcNow, "保存に失敗した区間があります。")],
                             },
@@ -159,6 +160,7 @@ public sealed class RecordingWriter(
                         DurableBatches = new(old.DurableBatches) { [segment] = batch },
                         RecordingReady = false,
                         Partial = old.Partial || events.Any(e => e.Frame?.State == "missing"),
+                        PartialFromRecovery = old.PartialFromRecovery && !events.Any(e => e.Frame?.State == "missing"),
                     },
                     timeout.Token);
                 return;

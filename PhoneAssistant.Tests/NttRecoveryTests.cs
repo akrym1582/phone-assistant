@@ -28,7 +28,7 @@ public sealed partial class CallTests
         using var wire = new RecoveryWire { LoseResponse = lost };
         var ct = TestContext.Token;
         var calls = new Calls(store);
-        var options = new PhoneOptions();
+        var options = new PhoneOptions { BlobEndpoint = "https://blob.test", CosmosEndpoint = "https://cosmos.test" };
         ConfigureNtt(options);
         var clock = new RecoveryClock();
         var api = new NttCpaas(options, new Telephony(options), wire);
@@ -112,7 +112,7 @@ public sealed partial class CallTests
         using var wire = new RecoveryWire { Scenario = "opening" };
         var ct = TestContext.Token;
         var calls = new Calls(files.Repository);
-        var options = new PhoneOptions();
+        var options = new PhoneOptions { BlobEndpoint = "https://blob.test", CosmosEndpoint = "https://cosmos.test" };
         ConfigureNtt(options);
         var clock = new RecoveryClock();
         var api = new NttCpaas(options, new Telephony(options), wire);
@@ -132,6 +132,8 @@ public sealed partial class CallTests
     /// <returns>模擬回線への操作を検査するタスク。</returns>
     [Theory]
     [InlineData("disabled")]
+    [InlineData("no-blob")]
+    [InlineData("no-cosmos")]
     [InlineData("caller-ended")]
     [InlineData("answered")]
     [InlineData("ringing")]
@@ -146,9 +148,20 @@ public sealed partial class CallTests
         using var wire = new RecoveryWire { Scenario = path };
         var ct = TestContext.Token;
         var calls = new Calls(store);
-        var options = new PhoneOptions();
+        var options = new PhoneOptions { BlobEndpoint = "https://blob.test", CosmosEndpoint = "https://cosmos.test" };
         Assert.True(options.NttCpaasRecoveryEnabled);
+        if (path == "no-blob")
+        {
+            options.BlobEndpoint = string.Empty;
+        }
+
+        if (path == "no-cosmos")
+        {
+            options.CosmosEndpoint = string.Empty;
+        }
+
         options.NttCpaasRecoveryEnabled = path is not ("disabled" or "alone");
+        Assert.Equal(path is not ("disabled" or "alone" or "no-blob" or "no-cosmos"), options.NttRecoveryReady);
         ConfigureNtt(options);
         var clock = new RecoveryClock();
         var api = new NttCpaas(options, new Telephony(options), wire);

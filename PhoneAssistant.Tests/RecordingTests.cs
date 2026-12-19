@@ -26,7 +26,7 @@ public sealed class RecordingTests
     {
         using var files = new TestFiles();
         var store = files.Repository;
-        var calls = new Calls(store);
+        var calls = new Calls(store, new PhoneOptions { BlobEndpoint = "https://blob.test" });
         var ct = TestContext.Token;
         var start = (await calls.Start(Id, "anonymous", Publication.Initial, ct)).Started;
         var end = start.AddMilliseconds(20);
@@ -54,6 +54,41 @@ public sealed class RecordingTests
         Assert.Equal(expected, restored.TranscriptionStatus);
     }
 
+    /// <summary>未着の録音が揃えば部分録音の表示を解消し、通話中の欠落があれば残します。</summary>
+    /// <param name="dropped">通話中に復元できない欠落が発生したかどうか。</param>
+    /// <returns>遅延した音声の復元前後を照合するタスク。</returns>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateAudioOnlyClearsRecoverableGaps(bool dropped)
+    {
+        using var files = new TestFiles();
+        var store = files.Repository;
+        var calls = new Calls(store, new PhoneOptions { BlobEndpoint = "https://blob.test" });
+        var ct = TestContext.Token;
+        var start = (await calls.Start(Id, "anonymous", Publication.Initial, ct)).Started;
+        var end = start.AddMilliseconds(20);
+        await calls.Update(
+            Id,
+            old => old with
+            {
+                Record = true,
+                Ended = end,
+                Partial = dropped,
+                Segments = [new("web", start, end, OperatorAudio: true)],
+                Transfers = [new("web", "d", "t", "sales", "営業", string.Empty, "相談", start, "completed", end, start) { WebIdentity = "optest" }],
+                DurableBatches = new() { ["web-web-1"] = -1 },
+            },
+            ct);
+        using var worker = new RecordingRecovery(calls, store, store, NullLogger<RecordingRecovery>.Instance);
+        await worker.Recover(Id, ct);
+        Assert.True((await calls.Get(Id, ct))!.Partial);
+        await store.Put($"{Id}/web/0.pcm", new byte[1280], ct);
+        await calls.Update(Id, old => old with { RecordingReady = false, DurableBatches = new(old.DurableBatches) { ["web-web-0"] = 1280 } }, ct);
+        await worker.Recover(Id, ct);
+        Assert.Equal(dropped, (await calls.Get(Id, ct))!.Partial);
+    }
+
     /// <summary>
     /// 発信者側の欠落と AI 側の再生確認が区別され、復元を再度実行しても WAV の長さや内容が変わらないことを確認します。
     /// </summary>
@@ -70,7 +105,7 @@ public sealed class RecordingTests
     {
         using var files = new TestFiles();
         var store = files.Repository;
-        var calls = new Calls(store);
+        var calls = new Calls(store, new PhoneOptions { BlobEndpoint = "https://blob.test" });
         var call = await calls.Start(Id, "+819012345678", Publication.Initial, TestContext.Token);
         var start = call.Started;
         var segment = new AudioSegment("segment", start, start.AddMilliseconds(40));
@@ -110,7 +145,7 @@ public sealed class RecordingTests
     {
         using var files = new TestFiles();
         var store = files.Repository;
-        var calls = new Calls(store);
+        var calls = new Calls(store, new PhoneOptions { BlobEndpoint = "https://blob.test" });
         var call = await calls.Start(Id, "+819012345678", Publication.Initial, TestContext.Token);
         var flaky = new FlakyAudio(store, failOnce);
         var writer = new RecordingWriter(calls, store, flaky, NullLogger<RecordingWriter>.Instance);
@@ -142,7 +177,7 @@ public sealed class RecordingTests
         var ct = time.Token;
         var store = test.Repository;
         var audio = new BlockedAudio(store, "-caller.json");
-        var calls = new Calls(store);
+        var calls = new Calls(store, new PhoneOptions { BlobEndpoint = "https://blob.test" });
         const string id = "CA00000000000000000000000000000003";
         const string segment = "segment";
         var call = await calls.Start(id, "+819012345678", Publication.Initial, ct);
@@ -182,7 +217,7 @@ public sealed class RecordingTests
         var ct = deadline.Token;
         var store = files.Repository;
         var audio = new BlockedAudio(store, ".wav");
-        var calls = new Calls(store);
+        var calls = new Calls(store, new PhoneOptions { BlobEndpoint = "https://blob.test" });
         var call = await calls.Start(Id, "+819012345678", Publication.Initial, ct);
         var start = call.Started;
         var ended = start.AddMilliseconds(40);
@@ -210,6 +245,38 @@ public sealed class RecordingTests
         var interval = Assert.Single(recovered.Segments);
         Assert.True(interval.Available);
         Assert.Equal(44 + (320 * 4), (await store.Get(interval.PlaybackKey(Id), ct))!.Length);
+    }
+
+    /// <summary>保存先または録音許可がない場合は案内と音声を省略し、発話だけを保存します。</summary>
+    /// <param name="endpoint">Blob の接続先。</param>
+    /// <param name="container">コンテナー名。</param>
+    /// <param name="enabled">公開版の録音設定。</param>
+    /// <returns>端末内のテスト用保存先に残ったデータを確認するタスク。</returns>
+    [Theory]
+    [InlineData("", "recordings", true)]
+    [InlineData("   ", "recordings", true)]
+    [InlineData("https://blob.test", "", true)]
+    [InlineData("https://blob.test", "recordings", false)]
+    public async Task OnlyTranscriptsWithoutRecording(string endpoint, string container, bool enabled)
+    {
+        using var files = new TestFiles();
+        var ct = TestContext.Token;
+        var store = files.Repository;
+        var options = new PhoneOptions { BlobEndpoint = endpoint, BlobContainer = container };
+        var calls = new Calls(store, options);
+        Assert.True(Publication.Initial.Settings.Record);
+        var publication = Publication.Initial with { Settings = Publication.Initial.Settings with { Record = enabled } };
+        var call = await calls.Start(Id, "anonymous", publication, ct);
+        Assert.False(call.Record);
+        Assert.DoesNotContain("録音", Reception.Notice(publication.Settings, call.Record, true));
+        var writer = new RecordingWriter(calls, store, store, NullLogger<RecordingWriter>.Instance);
+        var capture = writer.Begin(call, "segment", 1);
+        capture.Audio("caller", new(0, call.Started, new byte[160], "received"));
+        capture.Transcript(new("ai", "caller", call.Started, call.Started, "伝言"));
+        capture.Complete();
+        await capture.Completion.WaitAsync(ct);
+        Assert.EndsWith("-transcripts.json", await store.List(Id + "/segment/", ct).SingleAsync(ct));
+        Assert.Equal("伝言", Assert.Single((await calls.Get(Id, ct))!.Transcripts).Text);
     }
 
     private static Task Write(IAudioStore store, string track, int index, AudioFrame[] frames) =>

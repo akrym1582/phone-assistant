@@ -15,6 +15,7 @@ internal static class OperatorMedia
     {
         app.MapHub<OperatorHub>("/operator/hub");
         var api = app.MapGroup("/operator").RequireAuthorization("View").ExcludeFromDescription();
+        api.MapPost("/preflight", Preflight);
         api.MapPost("/token/{id}", TokenFor);
         api.MapPost("/ready/{id}", Ready);
         api.MapPost("/hangup/{call}/{id}", Hangup);
@@ -22,6 +23,8 @@ internal static class OperatorMedia
         api.MapGet("/config", (Telephony phone, NttCpaas ntt, OperatorDesk desk, PhoneOptions options) => new
         {
             enabled = desk.Enabled,
+            recordingConfigured = options.RecordingConfigured,
+            nttRecoveryUnavailable = ntt.Enabled && options.NttCpaasRecoveryEnabled && !options.NttRecoveryReady,
             browser = phone.Configured ? phone.Browser : ntt.Browser,
             external = phone.Configured || (ntt.Enabled && options.NttCpaasTransferEnabled),
         });
@@ -37,6 +40,18 @@ internal static class OperatorMedia
     private static string? User(HttpContext context) =>
         context.Request.Headers["X-Phone-Admin"] == "1" ? OperatorDesk.Identity(context.User) : null;
 
+    private static async Task<IResult> Preflight(HttpContext context, OperatorDesk desk, PhoneOptions options, NttCpaas ntt, IHttpClientFactory clients, CancellationToken ct)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (!desk.Enabled || User(context) is not { } user || (await desk.Departments(user, ct)).Length == 0)
+        {
+            return Results.Forbid();
+        }
+
+        var token = await Issue("check" + Guid.NewGuid().ToString("N"), ntt.Enabled, 60, options, clients, ct);
+        return Results.Ok(new { token, provider = ntt.Enabled ? "ntt" : "twilio" });
+    }
+
     private static async Task<IResult> TokenFor(string id, Claim claim, HttpContext context, OperatorDesk desk, Calls calls, PhoneOptions options, NttCpaas ntt, IHttpClientFactory clients, CancellationToken ct)
     {
         context.Response.Headers.CacheControl = "no-store";
@@ -49,25 +64,27 @@ internal static class OperatorMedia
 
         var identity = OperatorDesk.Address(ticket);
         var isNtt = NttCpaas.IsHistoryId(seat.Call);
-        string token;
-        if (isNtt && ntt.Enabled)
-        {
-            using var client = clients.CreateClient("NttCpaas");
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("App", options.NttCpaasApiKey);
-            using var response = await client.PostAsJsonAsync(new Uri(new Uri(options.NttCpaasBaseUrl), "/webrtc/1/token"), new { identity, timeToLive = 300 }, ct);
-            response.EnsureSuccessStatusCode();
-            token = (await response.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("token").GetString()!;
-        }
-        else if (!isNtt && options.TwilioWebReady)
-        {
-            token = new Token(options.TwilioAccountSid, options.TwilioApiKeySid, options.TwilioApiKeySecret, identity, expiration: DateTime.UtcNow.AddMinutes(5), grants: [new VoiceGrant { IncomingAllow = true }]).ToJwt();
-        }
-        else
+        if (isNtt != ntt.Enabled || (!isNtt && !options.TwilioWebReady))
         {
             return Results.Conflict();
         }
 
-        return Results.Ok(new { token, provider = isNtt ? "ntt" : "twilio", call = seat.Call, record = record.Record, user });
+        var token = await Issue(identity, isNtt, 300, options, clients, ct);
+        return Results.Ok(new { token, provider = isNtt ? "ntt" : "twilio", call = seat.Call, record = record.Record && calls.RecordingConfigured, user });
+    }
+
+    private static async Task<string> Issue(string identity, bool isNtt, int seconds, PhoneOptions options, IHttpClientFactory clients, CancellationToken ct)
+    {
+        if (isNtt)
+        {
+            using var client = clients.CreateClient("NttCpaas");
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("App", options.NttCpaasApiKey);
+            using var response = await client.PostAsJsonAsync(new Uri(new Uri(options.NttCpaasBaseUrl), "/webrtc/1/token"), new { identity, timeToLive = seconds }, ct);
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("token").GetString()!;
+        }
+
+        return new Token(options.TwilioAccountSid, options.TwilioApiKeySid, options.TwilioApiKeySecret, identity, expiration: DateTime.UtcNow.AddSeconds(seconds), grants: [new VoiceGrant { IncomingAllow = true }]).ToJwt();
     }
 
     private static async Task<IResult> Ready(string id, Claim claim, HttpContext context, OperatorDesk desk, CancellationToken ct) =>
@@ -94,12 +111,19 @@ internal static class OperatorMedia
     private static async Task<IResult> Upload(string call, string id, int index, HttpContext context, Calls calls, IAudioStore audio, CancellationToken ct)
     {
         var request = context.Request;
-        if (!CallProviders.IsCallId(call) || !Guid.TryParseExact(id, "N", out _) || User(context) is not { } user ||
+        if (!calls.RecordingConfigured || !CallProviders.IsCallId(call) || !Guid.TryParseExact(id, "N", out _) || User(context) is not { } user ||
             await calls.Get(call, ct) is not { Record: true } record || record.Started.AddDays(record.RetentionDays) <= DateTimeOffset.UtcNow ||
             record.Ended < DateTimeOffset.UtcNow.AddMinutes(-10) ||
             record.Transfers.SingleOrDefault(t => t.Id == id && t.OperatorId == user && t.WebIdentity != null) is not { } item)
         {
             return Results.Forbid();
+        }
+
+        // 別タブが進行中の 5 秒分を途中データで確定しないよう、終話後に限り回収する。
+        var checkpoint = request.Query["checkpoint"] == "1";
+        if (checkpoint && (item.Ended ?? record.Ended) is null)
+        {
+            return Results.StatusCode(425);
         }
 
         if (index < 0 || index > 1440 || index > 2 + (((item.Ended ?? record.Ended ?? DateTimeOffset.UtcNow) - item.Started).TotalSeconds / 5) ||
@@ -110,28 +134,46 @@ internal static class OperatorMedia
 
         var key = $"web-{id}-{index}";
         var marker = size == 0 ? request.Query["missing"] == "1" ? -2 : -1 : (int)size;
-        if (record.DurableBatches.TryGetValue(key, out var previous))
+        var draft = $"checkpoint-{id}-{index}";
+        if (checkpoint && size == 0)
         {
-            return previous == marker ? Results.Ok() : Results.Conflict();
+            return Results.BadRequest();
         }
 
-        if (size > 0)
+        // 確定版と途中データは別ファイル。別プロセスで遅れて完了する書き込みも確定版を壊さない。
+        bool CanSave(CallRecord current) => !current.DurableBatches.ContainsKey(key) &&
+            (!checkpoint || current.DurableBatches.GetValueOrDefault(draft) < marker);
+
+        if (size > 0 && CanSave(record))
         {
             var bytes = new byte[size];
             await request.Body.ReadExactlyAsync(bytes, ct);
-            await audio.Put($"{call}/{id}/{index}.pcm", bytes, ct);
+            var name = checkpoint ? $"{index}-checkpoint-{marker}" : $"{index}";
+            await audio.Put($"{call}/{id}/{name}.pcm", bytes, ct);
         }
 
-        await calls.Update(
+        var saved = await calls.Update(
             call,
-            old => old.DurableBatches.ContainsKey(key) ? old : old with
+            old =>
             {
-                DurableBatches = new(old.DurableBatches) { [key] = marker },
-                RecordingReady = false,
-                Segments = [.. old.Segments.Select(s => s.Id == id ? s with { TranscriptionStatus = null } : s)],
+                if (!CanSave(old))
+                {
+                    return old;
+                }
+
+                var batches = new Dictionary<string, int>(old.DurableBatches);
+                batches.Remove(draft);
+                batches[checkpoint ? draft : key] = marker;
+                return old.RefreshAnalysis() with
+                {
+                    DurableBatches = batches,
+                    RecordingReady = false,
+                    Segments = [.. old.Segments.Select(s => s.Id == id ? s with { Available = false, PlaybackRevision = null, TranscriptionStatus = null } : s)],
+                    Transcripts = [.. old.Transcripts.Where(t => t.Segment != id)],
+                };
             },
             ct);
-        return Results.Ok();
+        return saved.DurableBatches.GetValueOrDefault(checkpoint ? draft : key) == marker ? Results.Ok() : Results.Conflict();
     }
 
     private sealed record Claim(string Ticket);

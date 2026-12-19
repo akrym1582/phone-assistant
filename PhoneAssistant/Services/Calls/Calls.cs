@@ -9,9 +9,13 @@ namespace PhoneAssistant.Services;
 /// 着信を起点とした通話履歴の操作を集約します。AI の再接続や部署転送のたびに別の着信を作る必要がありません。
 /// </summary>
 /// <param name="records">複数の処理が更新する通話履歴のストア。</param>
-public sealed class Calls(IRecords records)
+/// <param name="options">録音先の構成。未指定の場合は音声を保存しません。</param>
+public sealed class Calls(IRecords records, PhoneOptions? options = null)
 {
     private ConsoleSession? console;
+
+    /// <summary>Gets a value indicating whether 録音先が構成されているかどうか。</summary>
+    internal bool RecordingConfigured => options?.RecordingConfigured == true;
 
     /// <summary>Gets the running test. テストの分析をプロセス内だけに保持するために使います。</summary>
     internal ConsoleSession? ActiveTest => Volatile.Read(ref console);
@@ -37,9 +41,9 @@ public sealed class Calls(IRecords records)
                 ForwardedFrom = number,
                 PersonName = person?.Name,
                 AnalysisState = "pending",
-                MailState = rules.Notify ? "pending" : null,
+                MailState = rules.Notify && !string.IsNullOrWhiteSpace(rules.Email) ? "pending" : null,
                 RetentionDays = settings.Settings.RetentionDays,
-                Record = settings.Settings.Record,
+                Record = settings.Settings.Record && RecordingConfigured,
             },
             ct);
     }

@@ -7,10 +7,11 @@ internal static class Reception
 {
     /// <summary>担当者の会話を録音し得る着信では事前にその旨を通知します。</summary>
     /// <param name="settings">着信時の公開設定。</param>
+    /// <param name="record">着信時に保存先を含めて確定した録音の有無。</param>
     /// <param name="browser">当該回線の WebRTC 設定。</param>
     /// <returns>回線へ送る案内。</returns>
-    internal static string Notice(SettingsInput settings, bool browser) =>
-        !settings.Record ? "AIが応答します。" : browser && settings.Departments.Any(d => d.Enabled && d.WebReception)
+    internal static string Notice(SettingsInput settings, bool record, bool browser) =>
+        !record ? "AIが応答します。" : browser && settings.Departments.Any(d => d.Enabled && d.WebReception)
             ? settings.Notice + "担当者におつなぎした場合、その会話も録音します。" : settings.Notice;
 
     /// <summary>登録番号を正規化し、同じ着信に複数の規則が適用されるのを防ぎます。</summary>

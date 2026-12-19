@@ -226,6 +226,9 @@ try {
       }
     });
   });
+  await page.route("**/operator/preflight", (route) =>
+    route.fulfill({ json: { provider: "twilio", token: "demo" } }),
+  );
   await page.route("**/operator/token/example", (route) =>
     route.fulfill({ json: { provider: "twilio", call: "demo", record: false, user: operatorId } }),
   );
@@ -235,8 +238,8 @@ try {
     route.fulfill({
       contentType: "application/javascript",
       body: "export class Device {" +
-        " on(){} once(name,fn){this[name]=fn} destroy(){this.ctx.close()}" +
-        " async register(){await this.registered(); const ctx=this.ctx=new AudioContext();" +
+        " on(){} once(name,fn){this[name]=fn} destroy(){this.ctx?.close()}" +
+        " async register(){await this.registered(); if (!this.incoming) return; const ctx=this.ctx=new AudioContext();" +
         " const dst=ctx.createMediaStreamDestination();const tone=ctx.createOscillator();" +
         " tone.connect(dst);tone.start();const events={};" +
         " this.incoming({on:(n,f)=>events[n]=f,accept:()=>events.accept(),getRemoteStream:()=>dst.stream})}}",

@@ -1,3 +1,5 @@
+import { statuses } from "./call-status";
+import { CallTimeline } from "./call-timeline";
 import { Fragment } from "react";
 import { Center, useCenter, ActivitySummary } from "./center";
 import { Cases, Customers, CallerInfo, CaseSummary } from "./cases";
@@ -21,7 +23,7 @@ import { Dashboard } from "./dashboard";
 import { Reception } from "./reception";
 import { lazy, Suspense } from "react";
 import { People, UnknownForwarder } from "./people";
-import { OperatorPage } from "./operator";
+import { watchUploads } from "./operator-recording";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   ChartColumn,
@@ -58,6 +60,9 @@ import { Button } from "./components/ui/button";
 
 const http = axios.create({ headers: { "X-Phone-Admin": "1" } });
 const api = generated(aspida(http));
+const OperatorPage = lazy(async () => ({
+  default: (await import("./operator")).OperatorPage,
+}));
 const KnowledgePage = lazy(() => import("./knowledge"));
 
 const routes = [
@@ -93,35 +98,6 @@ const localDate = (value?: string | null) =>
         timeStyle: "medium",
       }).format(new Date(value))
     : "—";
-const statuses: Record<string, string> = {
-  starting: "接続中",
-  answering: "AI応答中",
-  transferring: "転送中",
-  web_connected: "担当者と通話中",
-  human_connected: "部署と通話中",
-  answered: "応答あり",
-  ntt_connecting: "AI 接続中",
-  twilio_recovering: "音声接続を復旧中",
-  twilio_alert: "音声接続の確認が必要",
-  ntt_recovering: "音声接続を復旧中",
-  ntt_alert: "音声接続の確認が必要",
-  transferred: "転送完了",
-  transfer_ended: "転送先との通話終了",
-  completed: "完了",
-  interrupted: "途中切断",
-  holiday: "休業日",
-  blocked: "着信拒否",
-  after_hours: "営業時間外",
-  unavailable: "応答不可",
-  dialing: "呼び出し中",
-  uncertain: "接続結果確認中",
-  busy: "話中",
-  rejected: "応答拒否",
-  "no-answer": "無応答",
-  "operator-disconnected": "担当者の接続切れ",
-  failed: "接続失敗",
-  canceled: "キャンセル",
-};
 const ranges: Record<string, string> = {
   received: "保存済み",
   missing: "欠落",
@@ -134,6 +110,11 @@ export function App() {
   const identity = useSWR("identity", () => api.api.identity.$get(), {
     shouldRetryOnError: false,
   });
+  const operatorId = identity.data?.operatorId;
+  useEffect(
+    () => (operatorId ? watchUploads(operatorId) : undefined),
+    [operatorId],
+  );
   const [source, setSource] = useState<DraftSource>();
   const [route, setRoute] = useState<Route>(
     () =>
@@ -303,7 +284,11 @@ export function App() {
           ) : (
             <p role="alert">操作監査ログの閲覧には編集権限が必要です。</p>
           ))}
-        {route === "operator" && <OperatorPage />}
+        {route === "operator" && (
+          <Suspense fallback={<p>受電画面を読み込み中…</p>}>
+            <OperatorPage />
+          </Suspense>
+        )}
         {(route === "settings" ||
           route === "people" ||
           route === "knowledge" ||
@@ -492,6 +477,7 @@ function Live() {
                     features={features}
                   />
                 )}
+                <CallTimeline call={current} live />
                 <h4 className="live-transcript-title">
                   <AudioLines size={16} />
                   文字起こし
@@ -535,6 +521,11 @@ function Risk({
     </span>
   );
 }
+// 終話後10分間は別の端末から担当者の録音が届くことがある。
+function canReceiveRecording(ended?: string | null) {
+  return !!ended && Date.now() < Date.parse(ended) + 10 * 60_000;
+}
+
 function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
   const { data: center } = useCenter();
   const [id, setId] = useState<string | undefined>(
@@ -574,6 +565,7 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
       refreshInterval: (current) =>
         current?.items.some(
           (item) =>
+            canReceiveRecording(item.ended) ||
             item.analysisState === "pending" ||
             item.mailState === "pending" ||
             item.mailState === "checking",
@@ -588,6 +580,15 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
     {
       refreshInterval: (current) =>
         current?.recordingReady &&
+        !(
+          current.record &&
+          current.segments?.some(
+            (s) =>
+              s.operatorAudio &&
+              (canReceiveRecording(current.ended) ||
+                (s.available && !s.transcriptionStatus)),
+          )
+        ) &&
         current.analysisState !== "pending" &&
         !["pending", "checking"].includes(current.mailState ?? "")
           ? 0
@@ -671,6 +672,7 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                 )}
               </div>
             </section>
+            <CallTimeline call={call} />
             <section className="panel section">
               <div className="section-head">
                 <h2>
@@ -687,7 +689,7 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                   call.segments
                     ?.filter((segment) => segment.available)
                     .map((segment, index) => (
-                      <div key={segment.id}>
+                      <div key={segment.id + (segment.playbackRevision ?? "")}>
                         <p>
                           {segment.operatorAudio ? "担当者区間" : "AI 応答区間"}{" "}
                           {index + 1} {localDate(segment.started)}
@@ -709,7 +711,11 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                             "/api/calls/" +
                             encodeURIComponent(call.id) +
                             "/recordings/" +
-                            encodeURIComponent(segment.id)
+                            encodeURIComponent(segment.id) +
+                            (segment.playbackRevision
+                              ? "?revision=" +
+                                encodeURIComponent(segment.playbackRevision)
+                              : "")
                           }
                         />
                       </div>
@@ -1073,13 +1079,15 @@ function Editor({
   onSave: (settings: SettingsInput) => Promise<void>;
 }) {
   const { data: route } = useSWR(
-    mode === "departments" ? "/operator/config" : null,
+    mode === "departments" || mode === "settings" ? "/operator/config" : null,
     async (url: string) =>
       (
         await http.get<{
           browser: boolean;
           enabled: boolean;
           external: boolean;
+          recordingConfigured: boolean;
+          nttRecoveryUnavailable: boolean;
         }>(url)
       ).data,
   );
@@ -1455,6 +1463,19 @@ function Editor({
                     />
                     AI と担当者の応答を録音する
                   </label>
+                  {route?.recordingConfigured === false && (
+                    <p role="status" className="full">
+                      Blob Storage
+                      が未設定のため、録音設定がオンでも音声は保存されません。AI
+                      の文字起こしは継続します。
+                    </p>
+                  )}
+                  {route?.nttRecoveryUnavailable && (
+                    <p className="full">
+                      共有 Cosmos DB または Blob Storage が未設定のため、NTT
+                      音声の自動復旧は無効です。
+                    </p>
+                  )}
                   <label>
                     保存期間（日）
                     <input

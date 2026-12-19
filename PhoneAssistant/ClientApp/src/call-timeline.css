@@ -1,0 +1,73 @@
+.call-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 1.15rem clamp(0.65rem, 3vw, 1.5rem);
+  max-height: 28rem;
+  overflow: auto;
+}
+.call-timeline li {
+  --dot: #475569;
+  display: grid;
+  grid-template-columns: 4.6rem minmax(0, 1fr);
+  column-gap: 1rem;
+  font-size: 0.9rem;
+}
+.call-timeline [data-kind="ai"] {
+  --dot: var(--primary);
+}
+.call-timeline [data-kind="transfer"] {
+  --dot: #8b50bf;
+}
+.call-timeline [data-kind="answer"] {
+  --dot: #047857;
+}
+.call-timeline [data-kind="issue"] {
+  --dot: #b45309;
+}
+.call-timeline time {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.call-timeline small {
+  display: block;
+  color: var(--muted);
+}
+.call-timeline li > div {
+  position: relative;
+  padding: 0 0 1rem 1.1rem;
+  border-left: 2px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.call-timeline li:last-child > div {
+  padding-bottom: 0;
+  border-color: transparent;
+}
+.call-timeline li > div::before {
+  content: "";
+  position: absolute;
+  top: 0.36rem;
+  left: calc(-0.32rem - 1px);
+  width: 0.64rem;
+  height: 0.64rem;
+  border-radius: 50%;
+  background: var(--dot);
+  box-shadow: 0 0 0 3px white;
+}
+.call-timeline p {
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin-top: 0.12rem;
+  font-variant-numeric: tabular-nums;
+}
+.live-timeline {
+  border-block: 1px solid var(--border);
+  margin-block: 0.8rem;
+}
+.live-timeline summary {
+  font-weight: 650;
+  padding-block: 0.7rem;
+}
+.live-timeline .call-timeline {
+  max-height: 17rem;
+  padding: 0.25rem 0.5rem 1rem;
+}
