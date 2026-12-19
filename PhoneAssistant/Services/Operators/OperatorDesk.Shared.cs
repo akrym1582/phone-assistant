@@ -10,13 +10,95 @@ public sealed partial class OperatorDesk
     private readonly string instance = Guid.NewGuid().ToString("N");
     private readonly Dictionary<string, string?> generations = [];
     private readonly Dictionary<string, Offer> browsers = [];
-    private readonly Dictionary<string, HashSet<string>> notified = [];
+
+    // 待機世代は gate で保護し、配送履歴は照合ループだけが読み書きする。
+    private readonly Dictionary<string, long> waitingEpochs = [];
+    private readonly Dictionary<string, Dictionary<string, (long Epoch, bool Delivered)>> notified = [];
     private readonly Channel<bool> wake = Channel.CreateBounded<bool>(1);
     private readonly SemaphoreSlim publishing = new(1);
     private DateTimeOffset advertiseAt;
     private bool advertised;
+    private long nextWaitingEpoch;
 
     private static DateTimeOffset Now => DateTimeOffset.UtcNow;
+
+    /// <summary>共有状態を一回照合します。配送履歴を保護するため、並行して呼び出さないでください。</summary>
+    /// <param name="ct">照合の中止。</param>
+    /// <returns>通知と受電権の照合が完了するタスク。</returns>
+    internal async Task Sync(CancellationToken ct)
+    {
+        bool hasListeners;
+        Offer[] endpoints;
+        lock (gate)
+        {
+            if (waiting.Count + offers.Count + relays.Count + browsers.Count + notified.Count == 0)
+            {
+                return;
+            }
+
+            hasListeners = waiting.Count > 0;
+            endpoints = [.. offers.Values.Concat(browsers.Values).Distinct()];
+        }
+
+        var seats = await records.List<OperatorLease>(LeaseKind, ct).Where(Active).ToArrayAsync(ct);
+        foreach (var endpoint in endpoints)
+        {
+            var active = Array.Find(seats, s => s.Attempt == endpoint.Id);
+            if (active == null || (active.Owner != instance && active.Client != instance))
+            {
+                // 保存中の招待を失効扱いにしないよう、確保前の試行は呼出期限で解放します。
+                if (endpoint.Generation != 0 || endpoint.Expires <= Now)
+                {
+                    EndSession(endpoint);
+                }
+
+                continue;
+            }
+
+            endpoint.Arm(active.Expires);
+        }
+
+        foreach (var entry in notified.ToArray())
+        {
+            if (!seats.Any(s => s.Attempt == entry.Key && s.User == null))
+            {
+                await hub.Clients.Clients([.. entry.Value.Keys]).SendAsync("Dismiss", entry.Key, ct);
+                notified.Remove(entry.Key);
+            }
+        }
+
+        foreach (var seat in seats)
+        {
+            if (seat.User == null && !seat.Manual && !options.OperatorDrain &&
+                (hasListeners || notified.ContainsKey(seat.Attempt)))
+            {
+                await Broadcast(seat, ct);
+            }
+
+            if (seat.Owner == instance && seat.User != null)
+            {
+                await Serve(seat, ct);
+            }
+
+            if (seat.Client == instance && seat.Owner != instance)
+            {
+                Offer? client;
+                lock (gate)
+                {
+                    client = browsers.GetValueOrDefault(seat.Attempt);
+                }
+
+                if (client != null && !client.Closed.IsCancellationRequested)
+                {
+                    await Pair(client, seat, false, ct);
+                    if (seat.Heartbeat <= Now.AddSeconds(-2))
+                    {
+                        await Change(seat, seat with { Heartbeat = Now }, ct, notify: false);
+                    }
+                }
+            }
+        }
+    }
 
     /// <inheritdoc/>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -115,96 +197,69 @@ public sealed partial class OperatorDesk
         }
     }
 
-    private async Task Sync(CancellationToken ct)
-    {
-        KeyValuePair<string, string>[] listeners;
-        Offer[] endpoints;
-        lock (gate)
-        {
-            if (waiting.Count + offers.Count + relays.Count + browsers.Count + notified.Count == 0)
-            {
-                return;
-            }
-
-            listeners = [.. waiting];
-            endpoints = [.. offers.Values.Concat(browsers.Values).Distinct()];
-        }
-
-        var seats = await records.List<OperatorLease>(LeaseKind, ct).Where(Active).ToArrayAsync(ct);
-        foreach (var endpoint in endpoints)
-        {
-            var active = Array.Find(seats, s => s.Attempt == endpoint.Id);
-            if (active == null || (active.Owner != instance && active.Client != instance))
-            {
-                // 保存中の招待を失効扱いにしないよう、確保前の試行は呼出期限で解放します。
-                if (endpoint.Generation != 0 || endpoint.Expires <= Now)
-                {
-                    EndSession(endpoint);
-                }
-
-                continue;
-            }
-
-            endpoint.Arm(active.Expires);
-        }
-
-        foreach (var entry in notified.ToArray())
-        {
-            if (!seats.Any(s => s.Attempt == entry.Key && s.User == null))
-            {
-                await hub.Clients.Clients([.. entry.Value]).SendAsync("Dismiss", entry.Key, ct);
-                notified.Remove(entry.Key);
-            }
-        }
-
-        foreach (var seat in seats)
-        {
-            if (seat.User == null && listeners.Length > 0 && !options.OperatorDrain)
-            {
-                await Broadcast(seat, listeners, ct);
-            }
-
-            if (seat.Owner == instance && seat.User != null)
-            {
-                await Serve(seat, ct);
-            }
-
-            if (seat.Client == instance && seat.Owner != instance)
-            {
-                Offer? client;
-                lock (gate)
-                {
-                    client = browsers.GetValueOrDefault(seat.Attempt);
-                }
-
-                if (client != null && !client.Closed.IsCancellationRequested)
-                {
-                    await Pair(client, seat, false, ct);
-                    if (seat.Heartbeat <= Now.AddSeconds(-2))
-                    {
-                        await Change(seat, seat with { Heartbeat = Now }, ct, notify: false);
-                    }
-                }
-            }
-        }
-    }
-
-    private async Task Broadcast(OperatorLease seat, KeyValuePair<string, string>[] listeners, CancellationToken ct)
+    private async Task Broadcast(OperatorLease seat, CancellationToken ct)
     {
         var members = Members((await settings.Current(ct)).Settings.Departments
             .FirstOrDefault(d => d.WebReception && d.Id == seat.Department));
+        if (!Active(seat))
+        {
+            return;
+        }
+
+        Dictionary<string, long> eligible;
+        lock (gate)
+        {
+            eligible = waiting.Where(l => members.Contains(l.Value, StringComparer.OrdinalIgnoreCase))
+                .ToDictionary(l => l.Key, l => waitingEpochs[l.Key]);
+        }
+
         if (!notified.TryGetValue(seat.Attempt, out var sent))
         {
             sent = [];
             notified.Add(seat.Attempt, sent);
         }
 
-        var targets = listeners.Where(l => !sent.Contains(l.Key) && members.Contains(l.Value, StringComparer.OrdinalIgnoreCase))
-            .Select(l => l.Key).ToArray();
-        if (targets.Length > 0)
+        // 待機解除または所属変更が反映された画面から取り下げる。
+        var removed = sent.Keys.Where(connection => !eligible.ContainsKey(connection)).ToArray();
+        if (removed.Length > 0)
         {
-            await hub.Clients.Clients(targets).SendAsync("Incoming", new { id = seat.Attempt, department = seat.Label, purpose = seat.Headline, expires = seat.Expires }, ct);
-            sent.UnionWith(targets);
+            await hub.Clients.Clients(removed).SendAsync("Dismiss", seat.Attempt, ct);
+            foreach (var connection in removed)
+            {
+                sent.Remove(connection);
+            }
+        }
+
+        KeyValuePair<string, long>[] targets;
+        lock (gate)
+        {
+            // 設定取得・Dismiss の await 中に変わった世代へ旧通知を送らない。
+            targets = eligible.Where(l => waitingEpochs.GetValueOrDefault(l.Key) == l.Value &&
+                (!sent.TryGetValue(l.Key, out var delivery) || delivery.Epoch != l.Value || !delivery.Delivered)).ToArray();
+        }
+
+        if (targets.Length > 0 && Active(seat))
+        {
+            foreach (var target in targets)
+            {
+                // 一部だけ届いて送信が失敗しても、終端の Dismiss 対象には残す。
+                sent[target.Key] = (target.Value, false);
+            }
+
+            await hub.Clients.Clients([.. targets.Select(l => l.Key)]).SendAsync(
+                "Incoming",
+                new { id = seat.Attempt, department = seat.Label, purpose = seat.Headline, expires = seat.Expires },
+                ct);
+            foreach (var target in targets)
+            {
+                // await 後に現在の世代を読み直さない。配送した時点の世代だけを記録する。
+                sent[target.Key] = (target.Value, true);
+            }
+        }
+
+        if (sent.Count == 0)
+        {
+            notified.Remove(seat.Attempt);
         }
     }
 
