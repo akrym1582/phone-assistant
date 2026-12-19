@@ -35,6 +35,7 @@ import {
   AudioLines,
   Building2,
   Clock3,
+  Download,
   FileAudio,
   History,
   LogOut,
@@ -682,13 +683,18 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
                               : "AI 応答区間"}{" "}
                             {index + 1} {localDate(segment.started)}
                           </p>
-                          <Button asChild variant="outline">
+                          <Button
+                            asChild
+                            variant="outline"
+                            className="size-10 p-0"
+                          >
                             <a
                               download
-                              aria-label={`区間 ${index + 1} の Opus をダウンロード`}
+                              title="音声ファイルダウンロード"
+                              aria-label={`区間 ${index + 1} の音声ファイルダウンロード`}
                               href={`/api/calls/${encodeURIComponent(call.id)}/recordings/${encodeURIComponent(segment.id)}?download=true`}
                             >
-                              Opus をダウンロード
+                              <Download size={20} aria-hidden="true" />
                             </a>
                           </Button>
                         </div>

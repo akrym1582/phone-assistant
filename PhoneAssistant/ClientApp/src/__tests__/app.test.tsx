@@ -534,18 +534,21 @@ describe("受電履歴", () => {
       "/api/calls/" + call.id + "/recordings/segment-a",
     );
     const link = screen.getByRole("link", {
-      name: "区間 1 の Opus をダウンロード",
+      name: "区間 1 の音声ファイルダウンロード",
     });
     expect(link).toHaveAttribute("download");
+    expect(link).toHaveAttribute("title", "音声ファイルダウンロード");
+    expect(link.querySelector("svg")).toBeInTheDocument();
+    expect(link.textContent).toBe("");
     expect(link).toHaveAttribute(
       "href",
       "/api/calls/" + call.id + "/recordings/segment-a?download=true",
     );
     expect(
-      screen.getAllByRole("link", { name: /Opus をダウンロード/ }),
+      screen.getAllByRole("link", { name: /音声ファイルダウンロード/ }),
     ).toHaveLength(2);
     expect(
-      screen.getByRole("link", { name: "区間 2 の Opus をダウンロード" }),
+      screen.getByRole("link", { name: "区間 2 の音声ファイルダウンロード" }),
     ).toHaveAttribute(
       "href",
       "/api/calls/" + call.id + "/recordings/segment-b?download=true",
