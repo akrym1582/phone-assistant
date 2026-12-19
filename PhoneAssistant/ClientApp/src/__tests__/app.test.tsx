@@ -543,7 +543,7 @@ it("転送元不明時の応対と報告先を個人登録なしで公開でき�
   expect(screen.getByLabelText("転送元不明時の部署転送")).toBeChecked();
   expect(screen.getByLabelText("転送元不明時のメール報告")).toBeChecked();
   const email = screen.getByLabelText("転送元不明時の報告先メールアドレス");
-  expect(email).toBeRequired();
+  expect(email).not.toBeRequired();
   await user.type(email, "desk@example.com");
   await user.click(screen.getByRole("button", { name: "公開する" }));
   expect(await screen.findByText(/Live desk/)).toBeVisible();
@@ -553,7 +553,30 @@ it("転送元不明時の応対と報告先を個人登録なしで公開でき�
   expect(
     screen.getByLabelText("転送元不明時の報告先メールアドレス"),
   ).toHaveValue("");
-  expect(screen.getByText(/管理者の報告先メールアドレスを入力/)).toBeVisible();
+  expect(screen.getByText(/管理者の報告先メールアドレスが空欄/)).toBeVisible();
+});
+
+it("転送元不明時の報告先が空欄でもメール報告をオンのまま公開できる", async () => {
+  mockApi({
+    "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+    "GET /api/settings": { data: publication },
+    "PUT /api/settings": (config) => {
+      const settings = JSON.parse(config.data).settings;
+      expect(settings.unknownForwarder).toMatchObject({
+        notify: true,
+        email: "",
+        allowTransfer: false,
+      });
+      return {
+        data: { ...publication, id: "next", agentVersion: "empty", settings },
+      };
+    },
+  });
+  const { user } = openPage("#people");
+  await user.click(await screen.findByLabelText("転送元不明時の部署転送"));
+  await user.click(screen.getByRole("button", { name: "公開する" }));
+  expect(await screen.findByText(/Live empty/)).toBeVisible();
+  expect(screen.getByLabelText("転送元不明時のメール報告")).toBeChecked();
 });
 
 it("転送元不明時の明示的なメール報告オフを維持する", async () => {

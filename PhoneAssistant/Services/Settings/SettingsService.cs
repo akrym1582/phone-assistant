@@ -245,7 +245,7 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
         if (settings.UnknownForwarder is { } fallback)
         {
             var email = fallback.Email?.Trim() ?? string.Empty;
-            if ((fallback.Notify || email.Length > 0) &&
+            if (email.Length > 0 &&
                 (!System.Net.Mail.MailAddress.TryCreate(email, out var mailbox) || mailbox.Address != email || email.Any(char.IsControl)))
             {
                 throw new FormatException("転送元が不明な場合の報告先メールアドレスを確認してください。");

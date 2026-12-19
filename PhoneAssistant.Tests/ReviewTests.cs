@@ -162,6 +162,27 @@ public sealed class ReviewTests
         Assert.Equal("desk@example.com", Assert.Single(http.Recipients));
     }
 
+    /// <summary>報告が既定でオンでも宛先が空なら設定を公開でき、送信を予約しません。</summary>
+    /// <returns>公開と着信履歴の確認を待つタスク。</returns>
+    [Fact]
+    public async Task UnknownForwarderWithoutMailboxSkipsMail()
+    {
+        using var files = new TestFiles();
+        var ct = TestContext.Token;
+        var settings = new SettingsService(files.Repository, new SettingsTests.TestPublisher());
+        var fallback = JsonSerializer.Deserialize<ForwardingRules>(
+            """{"allowQa":true,"allowTransfer":false}""", JsonSerializerOptions.Web)!;
+        Assert.True(fallback.Notify);
+        Assert.Empty(fallback.Email);
+        var input = Publication.Initial.Settings with { UnknownForwarder = fallback with { Email = "   " } };
+        var version = await settings.Publish(input, "initial", ct);
+        Assert.True(version.Settings.UnknownForwarder!.Notify);
+        Assert.Empty(version.Settings.UnknownForwarder.Email);
+        var call = await new Calls(files.Repository).Start("unknown", "anonymous", version, ct);
+        Assert.Null(call.MailState);
+        Assert.Equal("pending", call.AnalysisState);
+    }
+
     /// <summary>不明時の報告先を検証し、有効な本人の転送・報告禁止を優先します。</summary>
     /// <returns>公開と着信履歴の確認を待つタスク。</returns>
     [Fact]
@@ -171,7 +192,7 @@ public sealed class ReviewTests
         var ct = TestContext.Token;
         var settings = new SettingsService(files.Repository, new SettingsTests.TestPublisher());
         var input = Publication.Initial.Settings with { People = [Owner with { AllowQa = true, Notify = false }] };
-        foreach (var email in new[] { string.Empty, "invalid", "one@example.com,two@example.com" })
+        foreach (var email in new[] { "invalid", "one@example.com,two@example.com" })
         {
             await Assert.ThrowsAsync<FormatException>(() => settings.Publish(input with { UnknownForwarder = new(false, true, true, email) }, "initial", ct));
         }

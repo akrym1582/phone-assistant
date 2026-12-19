@@ -43,7 +43,7 @@ public sealed record SettingsInput(
     {
         var person = People.FirstOrDefault(p => p.Enabled && p.Number == number);
         return person == null
-            ? (null, UnknownForwarder ?? new(true, People.Length == 0, true, string.Empty))
+            ? (null, UnknownForwarder ?? new(true, People.Length == 0))
             : (person, new(person.AllowQa, person.AllowTransfer, person.Notify, person.Email));
     }
 }

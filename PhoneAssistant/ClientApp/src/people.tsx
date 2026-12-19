@@ -204,11 +204,11 @@ export function UnknownForwarder({
   saving: boolean;
   hasPeople: boolean;
 }) {
-  const rules = fallback ?? {
-    allowQa: true,
-    allowTransfer: !hasPeople,
-    notify: true,
-    email: "",
+  const rules = {
+    allowQa: fallback?.allowQa ?? true,
+    allowTransfer: fallback?.allowTransfer ?? !hasPeople,
+    notify: fallback?.notify ?? true,
+    email: fallback?.email ?? "",
   };
   return (
     <section className="panel section">
@@ -249,7 +249,6 @@ export function UnknownForwarder({
           転送元不明時の報告先メールアドレス
           <input
             type="email"
-            required={!!fallback && rules.notify}
             placeholder="reception@example.com"
             value={rules.email}
             onChange={(e) =>
@@ -264,7 +263,7 @@ export function UnknownForwarder({
           {rules.notify && !rules.email.trim() && (
             <strong>
               {" "}
-              管理者の報告先メールアドレスを入力して公開するまで、報告メールは送信されません。
+              管理者の報告先メールアドレスが空欄のため、報告メールは送信されません。
             </strong>
           )}
           {rules.notify &&
