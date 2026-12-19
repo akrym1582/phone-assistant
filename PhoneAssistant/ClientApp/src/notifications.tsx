@@ -86,7 +86,9 @@ export function Notifications() {
         <span className="text-sm text-slate-600">過去90日間</span>
       </div>
       {failed && (
-        <p role="alert">既読にできませんでした。再度お試しください。</p>
+        <p role="alert" className="p-4">
+          既読にできませんでした。再度お試しください。
+        </p>
       )}
       {!data.items.length && <p className="p-5">通知はありません。</p>}
       <ul>

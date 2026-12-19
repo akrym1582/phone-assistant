@@ -6,7 +6,7 @@
 
 1. [README](../README.md) に従い .NET 10、Node.js 24 と Entra ID のアプリロールを準備します。ローカルでは新しい作業ディレクトリの App_Data を使用します。Azure では既存データと分離したリソース名を選び、[main.bicep](../infra/main.bicep) に新規の prefix、既存の推論リソースの openAIAccountName、liveDeployment、responsesDeployment、entraClientId を渡します。別のリソースグループにある場合は openAIResourceGroup を設定します。
 2. 指定したアカウントの Azure OpenAI v1 に直接接続し、アプリの ID に Cognitive Services OpenAI User を割り当てます。必要に応じて azureOpenAIEndpoint に同じアカウントの HTTPS URL（末尾 /openai/v1/）を指定します。キー認証時は Phone__AzureOpenAIApiKey に Key Vault 参照を設定します。Azure へのデプロイにはロールの割り当て権限が必要です。
-3. Cosmos DB は /kind をパーティションキーとし、既定 TTL を -1 に設定します。長い文字起こしは通話ごとに内容のハッシュ付きで分割し、親文書と同じ期限を使います。顧客は手動で削除し、完了案件は最終更新から365日、通知と監査は90日、分析は通話の保存期限まで保持します。未解決の案件は通話削除後も残るため、不要な個人情報をメモに残さないでください。
+3. [用途別の Cosmos DB コンテナー](recording-and-runtime.md) は /kind をパーティションキーとし、既定 TTL を -1 に設定します。文字起こしの本文は録音と同じ期限で非公開 Blob に保存します。顧客は手動で削除し、完了案件は最終更新から365日、通知と監査は90日、分析は通話の保存期限まで保持します。未解決の案件は通話削除後も残るため、不要な個人情報をメモに残さないでください。
 4. 受電番号、権限、録音と営業時間を設定し、部署・個人設定とナレッジを公開します。ブラウザー受電は既定で1インスタンスです。NTT CPaaS 利用時は Twilio の接続情報を外し、NTT 側の Webhook と認証を設定します。
 5. 編集者で「業務機能設定」を開き、共通受付部署を選んで保存します。設定は保存後に各処理が再取得します。設定画面を開いている間に他の編集者が保存した場合は、再読み込みしてから編集してください。
 

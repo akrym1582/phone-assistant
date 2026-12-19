@@ -822,7 +822,7 @@ function HistoryPage({ create }: { create?: (source: DraftSource) => void }) {
           <input
             name="number"
             defaultValue={filters.number}
-            placeholder="+81…"
+            placeholder="090-1234-5678"
           />
         </label>
         <label>
@@ -1220,7 +1220,7 @@ function Editor({
                       <input
                         type="tel"
                         value={dep.number}
-                        placeholder="+81312345678"
+                        placeholder="03-1234-5678"
                         required={dep.enabled && !dep.webReception}
                         disabled={Boolean(dep.webReception)}
                         onChange={(e) =>

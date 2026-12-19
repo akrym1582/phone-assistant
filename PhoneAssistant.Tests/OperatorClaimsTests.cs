@@ -223,6 +223,7 @@ public sealed class OperatorClaimsTests
     private static OperatorDesk CreateDesk(TestFiles files, Mock<IClientProxy> proxy, out Mock<IHubClients> clients, Mock<IRecords>? source = null)
     {
         source ??= new Mock<IRecords>();
+        source.Setup(s => s.Read<string>("knowledge", "initial", It.IsAny<CancellationToken>())).ReturnsAsync(Publication.Initial.Settings.KnowledgeCsv);
         source.Setup(s => s.Read<PublicationPointer>("settings", "current", It.IsAny<CancellationToken>())).ReturnsAsync(new PublicationPointer("test"));
         source.Setup(s => s.Read<Publication>("publication", "test", It.IsAny<CancellationToken>())).ReturnsAsync(Published("active"));
         var settings = new SettingsService(source.Object, new SettingsTests.TestPublisher());

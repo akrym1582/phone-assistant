@@ -71,7 +71,8 @@ public sealed class Telephony(PhoneOptions options, IHttpClientFactory? clients 
     /// <param name="account">着信通知に含まれる Twilio アカウント。</param>
     /// <param name="number">通知に含まれる着信先の番号。</param>
     /// <returns>アカウントと着信先の両方が設定に一致する場合は true。</returns>
-    public bool Accepts(string account, string number) => account == options.TwilioAccountSid && number == options.TwilioNumber;
+    public bool Accepts(string account, string number) =>
+        account == options.TwilioAccountSid && SettingsService.NormalizeNumber(options.TwilioNumber) is { } expected && number == expected;
 
     /// <summary>
     /// 通話更新や WebSocket に現れるアカウントが、このアプリの受電番号を管理するアカウントか確認します。

@@ -21,7 +21,7 @@ public sealed partial class NttCpaas(PhoneOptions options, Telephony twilio, IHt
         !string.IsNullOrWhiteSpace(options.NttCpaasApiKey) &&
         !string.IsNullOrWhiteSpace(options.NttCpaasWebhookSecret) &&
         !string.IsNullOrWhiteSpace(options.NttCpaasWebsocketEndpointConfigId) &&
-        Regex.IsMatch(options.NttCpaasNumber, @"\A\+?[0-9]+\z");
+        From.Length > 0;
 
     /// <summary>履歴のキーに使える識別子だけを許可します。</summary>
     /// <param name="id">NT を付けた元通話の識別子。</param>
@@ -67,7 +67,7 @@ public sealed partial class NttCpaas(PhoneOptions options, Telephony twilio, IHt
     /// <summary>国番号の先頭の + を除いて照合します。</summary>
     /// <param name="number">通知先の電話番号。</param>
     /// <returns>受電番号に一致する場合は true。</returns>
-    internal bool Accepts(string number) => number.TrimStart('+') == options.NttCpaasNumber.TrimStart('+');
+    internal bool Accepts(string number) => From.Length > 0 && number.TrimStart('+') == From;
 
     /// <summary>通知用パスワードを照合します。</summary>
     /// <param name="header">通知の認証ヘッダー。</param>

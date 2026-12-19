@@ -225,7 +225,7 @@ export function UnknownForwarder({
           </Button>
         )}
       </div>
-      <fieldset className="form-grid" disabled={!editable || saving}>
+      <fieldset className="message form-grid" disabled={!editable || saving}>
         <p className="full subtle">
           転送元が未通知・未登録・無効の場合や、複数の候補がある場合に適用します。有効な個人設定が一致するときは、そちらを優先します。
         </p>

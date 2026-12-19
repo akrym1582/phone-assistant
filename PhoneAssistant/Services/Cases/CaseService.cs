@@ -120,7 +120,7 @@ public sealed class CaseService(IRecords records)
         {
             var since = call.Started.AddHours(-config.RepeatHours);
             var previous = records is CosmosRecords cosmos
-                ? cosmos.Query<CallRecord>("call", new QueryDefinition("SELECT c.data FROM c WHERE c.data.started >= @since").WithParameter("@since", since.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss")), ct)
+                ? cosmos.QueryStored<CallRecord>("call", new QueryDefinition("SELECT c.data FROM c WHERE c.data.started >= @since").WithParameter("@since", since.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss")), ct)
                 : records.List<CallRecord>("call", ct);
             await foreach (var item in previous)
             {

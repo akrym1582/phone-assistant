@@ -132,9 +132,19 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
     /// <param name="ct">ストアの読み取りを中止するためのトークン。</param>
     /// <returns>指定した版の設定。</returns>
     /// <exception cref="InvalidOperationException">通話が参照する公開版が見つからなかった場合。</exception>
-    public async Task<Publication> Get(string id, CancellationToken ct) =>
-        id == "initial" ? Publication.Initial : await records.Read<Publication>("publication", id, ct)
+    public async Task<Publication> Get(string id, CancellationToken ct)
+    {
+        if (id == "initial")
+        {
+            return Publication.Initial;
+        }
+
+        var publication = await records.Read<Publication>("publication", id, ct)
             ?? throw new InvalidOperationException("The call's published settings could not be loaded.");
+        var csv = await records.Read<string>("knowledge", publication.KnowledgeVersion, ct)
+            ?? throw new InvalidOperationException("公開版のナレッジを取得できません。");
+        return publication with { Settings = publication.Settings with { KnowledgeCsv = csv }, Knowledge = ParseKnowledge(csv) };
+    }
 
     /// <summary>
     /// 設定を検証し、必要な 応対設定の版を作成してから管理画面の公開版を更新します。編集中に別の公開が完了した場合は編集をやり直せます。
@@ -156,6 +166,10 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
         if (Regex.IsMatch(value, @"^0[1-9][0-9]{8,9}\z"))
         {
             value = "+81" + value[1..];
+        }
+        else if (Regex.IsMatch(value, @"^81[1-9][0-9]{8,9}\z"))
+        {
+            value = "+" + value;
         }
 
         return Regex.IsMatch(value, @"^\+[1-9][0-9]{7,14}\z") ? value : null;
@@ -225,7 +239,7 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
         settings = Reception.Validate(settings);
         var prompts = ParsePrompts(settings.PromptsYaml);
         var knowledge = ParseKnowledge(settings.KnowledgeCsv);
-        Validate(settings);
+        settings = Validate(settings);
         var proposals = options?.KnowledgeProposalsEnabled == true && prior.Settings.KnowledgeCsv != settings.KnowledgeCsv
             ? await KnowledgeProposals.ValidatePublication(records, prior, knowledge, ct) : prior.ProposalVersions;
         if (settings.UnknownForwarder is { } fallback)
@@ -261,7 +275,7 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
         var common = Customize(prompts, null, settings.Resolve(null).Rules);
         var agent = reusable && common == Customize(prompts, null, prior.Settings.Resolve(null).Rules) && publisher.CanReuse(prior.AgentVersion)
             ? prior.AgentVersion : await publisher.Publish(common, ct);
-        var next = new Publication(id, prior.Settings.KnowledgeCsv == settings.KnowledgeCsv ? prior.KnowledgeVersion : id, agent, settings, knowledge) { PromptRevision = revision, ProposalVersions = proposals };
+        var next = new Publication(id, prior.Id != "initial" && prior.Settings.KnowledgeCsv == settings.KnowledgeCsv ? prior.KnowledgeVersion : id, agent, settings, knowledge) { PromptRevision = revision, ProposalVersions = proposals };
         foreach (var person in people.Where(p => p.Enabled))
         {
             var custom = Customize(prompts, person, settings.Resolve(person.Number).Rules);
@@ -271,7 +285,13 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
                 ? version : await publisher.Publish(custom, ct);
         }
 
-        await records.Update<Publication>("publication", id, old => old ?? next, ct);
+        if (next.KnowledgeVersion == id)
+        {
+            await records.Update<string>("knowledge", id, old => old ?? settings.KnowledgeCsv, ct);
+        }
+
+        var stored = next with { Settings = settings with { KnowledgeCsv = string.Empty }, Knowledge = [] };
+        await records.Update<Publication>("publication", id, old => old ?? stored, ct);
         await records.Update<PublicationPointer>(
             "settings",
             "current",
@@ -302,7 +322,7 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
     private static string Normalize(string text) => string.Concat(text.Normalize(NormalizationForm.FormKC).ToLowerInvariant()
         .Where(char.IsLetterOrDigit).Select(c => c is >= 'ァ' and <= 'ヶ' ? (char)(c - 0x60) : c));
 
-    private static void Validate(SettingsInput settings)
+    private static SettingsInput Validate(SettingsInput settings)
     {
         if (settings.Hours is null || settings.Hours.Days is null || settings.Hours.Days.Any(d => d is < 0 or > 6) ||
             settings.SegmentSeconds is < 1 or > 5 || settings.RetentionDays is < 1 or > 30 ||
@@ -314,12 +334,28 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
         _ = TimeZoneInfo.FindSystemTimeZoneById(settings.Hours.TimeZone);
         if (settings.Departments is null || settings.Departments.Any(d => d is null || string.IsNullOrWhiteSpace(d.Id) ||
             d.Id.Length > 80 || string.IsNullOrWhiteSpace(d.Name) || string.IsNullOrWhiteSpace(d.Description) || d.Examples is null ||
-            (d.Enabled && !d.WebReception && (d.Number is null || !Regex.IsMatch(d.Number, @"^\+[1-9][0-9]{7,14}$"))) ||
             (d.Operators?.Any(id => id is null || !Regex.IsMatch(id, @"^[0-9a-fA-F-]{36}/[0-9a-fA-F-]{36}$") ||
                 !Guid.TryParse(id[..36], out _) || !Guid.TryParse(id[37..], out _)) ?? false)) ||
             settings.Departments.Select(d => d.Id).Distinct().Count() != settings.Departments.Length)
         {
-            throw new FormatException("部署 ID、名称、業務説明、電話転送先の E.164 番号、受電担当者の登録用 ID を確認してください。");
+            throw new FormatException("部署 ID、名称、業務説明、受電担当者の登録用 ID を確認してください。");
+        }
+
+        return settings with { Departments = [.. settings.Departments.Select(NormalizeDepartment)] };
+
+        static Department NormalizeDepartment(Department department)
+        {
+            if (NormalizeNumber(department.Number) is { } number)
+            {
+                return department with { Number = number };
+            }
+
+            if (department.Enabled && !department.WebReception)
+            {
+                throw new FormatException("転送先番号は国内形式（03-1234-5678 など）または + で始まる国際形式で入力してください。");
+            }
+
+            return department;
         }
     }
 }

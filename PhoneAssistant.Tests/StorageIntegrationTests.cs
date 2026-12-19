@@ -86,28 +86,29 @@ public sealed class StorageIntegrationTests
         var database = (await cosmos.CreateDatabaseAsync(resourceName, cancellationToken: ct)).Database;
         try
         {
-            var properties = new ContainerProperties("records", "/kind");
-            properties.IndexingPolicy.CompositeIndexes.Add(
-            [
-                new CompositePath { Path = "/data/started", Order = CompositePathSortOrder.Descending },
-                new CompositePath { Path = "/id", Order = CompositePathSortOrder.Descending },
-            ]);
-            var container = (await database.CreateContainerAsync(properties, cancellationToken: ct)).Container;
             var blobs = blobService.GetBlobContainerClient(resourceName);
             await blobs.CreateAsync(cancellationToken: ct);
             try
             {
-                var records = new CosmosRecords(container);
-                await VerifyStorage(records, new BlobAudio(blobs), ct);
+                var audio = new BlobAudio(blobs);
+                var records = new CosmosRecords(database, audio);
+                await records.InitializeEmulator(ct);
+                await VerifyStorage(records, audio, ct);
                 var now = DateTimeOffset.UtcNow;
+                await records.Update<CustomerRecord>("customer", "same", _ => new("same", string.Empty, "顧客", string.Empty, [], string.Empty, 1), ct);
+                await records.Update<CaseRecord>("case", "same", _ => new("same", "call", string.Empty, "案件", string.Empty, "未対応", string.Empty, string.Empty, null, now, now, null, 1, []), ct);
+                using var customer = await database.GetContainer("customers").ReadItemStreamAsync("same", new("customer"), cancellationToken: ct);
+                using var ticket = await database.GetContainer("cases").ReadItemStreamAsync("same", new("case"), cancellationToken: ct);
+                Assert.True(customer.IsSuccessStatusCode);
+                Assert.True(ticket.IsSuccessStatusCode);
                 var lease = new MediaLease("NTtest", 1, "test", "opening", 0, now.AddSeconds(30), now.AddHours(1));
                 await records.Update<MediaLease>("nttlease", lease.Id, _ => lease, ct);
                 var contenders = Enumerable.Range(0, 4).Select(index =>
-                    new CosmosRecords(container).Update<MediaLease>("nttlease", lease.Id, old => old!.Owner == null ? old with { Owner = $"owner-{index}" } : old, ct));
+                    new CosmosRecords(database, audio).Update<MediaLease>("nttlease", lease.Id, old => old!.Owner == null ? old with { Owner = $"owner-{index}" } : old, ct));
                 var owners = await Task.WhenAll(contenders);
                 Assert.NotNull(owners[0].Owner);
                 Assert.Single(owners.Select(o => o.Owner).Distinct());
-                await VerifyTwilioOwnership(container, ct);
+                await VerifyTwilioOwnership(database, audio, ct);
                 var entry = new AuditEntry("001", DateTimeOffset.UtcNow, "Tester", null, "History", null, 200);
                 await records.Update<AuditEntry>("audit", entry.Id, _ => entry, ct);
                 Assert.Equal(entry.Id, Assert.Single(await records.AuditPage("002", ct)).Id);
@@ -126,16 +127,16 @@ public sealed class StorageIntegrationTests
         }
     }
 
-    private static async Task VerifyTwilioOwnership(Container container, CancellationToken ct)
+    private static async Task VerifyTwilioOwnership(Database database, IAudioStore audio, CancellationToken ct)
     {
         const string id = "CA00000000000000000000000000000002";
         var options = new PhoneOptions { PublicOrigin = "https://example.test", TwilioAuthToken = Guid.NewGuid().ToString("N") };
         var phone = new Telephony(options);
         TwilioRecovery Worker(CosmosRecords store) => new(new Calls(store), store, phone, options, TimeProvider.System, NullLogger<TwilioRecovery>.Instance);
-        var records = new CosmosRecords(container);
+        var records = new CosmosRecords(database, audio);
         var calls = new Calls(records);
         using var first = Worker(records);
-        using var second = Worker(new CosmosRecords(container));
+        using var second = Worker(new CosmosRecords(database, audio));
         await calls.Start(id, "anonymous", Publication.Initial, ct);
         await first.Open(id, "案内", null, ct);
         var initial = (await calls.Get(id, ct))!;
@@ -212,6 +213,10 @@ public sealed class StorageIntegrationTests
         Assert.Equal("completed", recovered.Status);
         Assert.True(recovered.RecordingReady);
         Assert.Equal("結合テストの発話", Assert.Single(recovered.Transcripts).Text);
+        var transcriptKey = await audio.List(callId + "/transcripts/", ct).SingleAsync(ct);
+        var json = await audio.Get(transcriptKey, ct);
+        Assert.NotNull(json);
+        Assert.Equal(recovered.Transcripts, System.Text.Json.JsonSerializer.Deserialize<Transcript[]>(json, DataJson.Options));
         var interval = Assert.Single(recovered.Segments);
         Assert.True(interval.Available);
         var wav = await audio.Get(interval.PlaybackKey(callId), ct);

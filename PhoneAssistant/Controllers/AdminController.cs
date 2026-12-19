@@ -102,7 +102,10 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         DateOnly LocalDay(DateTimeOffset time) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(time, zone).DateTime);
         var today = LocalDay(DateTimeOffset.UtcNow);
         var days = Enumerable.Range(-29, 30).Select(offset => new DailyCalls(today.AddDays(offset))).ToArray();
-        await foreach (var call in calls.Candidates("c.data.started >= DateTimeAdd('day', -32, GetCurrentDateTime())", ct))
+        var recent = calls.HistoryStore() is { } db
+            ? db.QueryStored<CallRecord>("call", new Microsoft.Azure.Cosmos.QueryDefinition("SELECT c.data FROM c WHERE c.data.started >= DateTimeAdd('day', -32, GetCurrentDateTime())"), ct)
+            : calls.List(ct);
+        await foreach (var call in recent)
         {
             var index = LocalDay(call.Started).DayNumber - days[0].Date.DayNumber;
             if (index >= 0 && index < days.Length)
@@ -142,7 +145,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
     /// 通話履歴の条件検索を受け付けます。詳細を確認する番号を見つけやすいよう、検索結果は新しい着信からページ単位で返します。
     /// </summary>
     /// <param name="q">会話と分析結果を横断する空白区切りの検索語。</param>
-    /// <param name="number">発信元番号に含まれる番号の一部。</param>
+    /// <param name="number">国内番号全体は国際形式に統一して照合し、番号の一部は部分一致で検索します。</param>
     /// <param name="customerNumber">顧客履歴用。発信元を国際形式に統一して完全一致で照合します。</param>
     /// <param name="status">通話や転送の状態を示す値。</param>
     /// <param name="department">転送先の部署名に含まれる文字列。</param>
@@ -167,6 +170,12 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         [Range(0, 10000)] int offset = 0,
         CancellationToken ct = default)
     {
+        if (customerNumber == null && number?.TrimStart(' ', '(').StartsWith('0') == true && SettingsService.NormalizeNumber(number) is { } domestic)
+        {
+            customerNumber = domestic;
+            number = null;
+        }
+
         var phone = customerNumber == null ? null : CaseService.Phone(customerNumber);
         if (customerNumber != null && phone == null)
         {
@@ -214,7 +223,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
             }
 
             var total = await db.Query<int>("call", count, ct).SingleOrDefaultAsync(ct);
-            var rows = await db.Query<CallRecord>("call", page, ct).Select(Summarize).ToArrayAsync(ct);
+            var rows = await db.QueryStored<CallRecord>("call", page, ct).Select(Summarize).ToArrayAsync(ct);
             return new CallPage(total, rows);
         }
 

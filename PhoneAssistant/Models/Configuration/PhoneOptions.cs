@@ -34,10 +34,10 @@ public sealed partial class PhoneOptions
     public string TwilioAuthToken { get; set; } = string.Empty;
 
     /// <summary>
-    /// Gets or sets the inbound telephone number in E.164 format.
+    /// Gets or sets the inbound telephone number in domestic or E.164 format.
     /// </summary>
     /// <remarks>
-    /// このアプリが受け付ける着信先を国番号付きの E.164 形式で取得または設定します。部署の転送先番号とは別に管理します。
+    /// このアプリが受け付ける着信先を国内形式または E.164 形式で取得または設定します。部署の転送先番号とは別に管理します。
     /// </remarks>
     public string TwilioNumber { get; set; } = string.Empty;
 
@@ -95,14 +95,6 @@ public sealed partial class PhoneOptions
     /// 設定と通話履歴を置く Cosmos DB データベース名を取得または設定します。インフラ側で作成した名前と合わせます。
     /// </remarks>
     public string CosmosDatabase { get; set; } = "phone";
-
-    /// <summary>
-    /// Gets or sets the container for the application's records.
-    /// </summary>
-    /// <remarks>
-    /// 履歴と設定を区分して格納する Cosmos DB コンテナー名を取得または設定します。区分にはデータ種別を使います。
-    /// </remarks>
-    public string CosmosContainer { get; set; } = "records";
 
     /// <summary>
     /// Gets or sets the Blob Storage service endpoint.
@@ -177,7 +169,7 @@ public sealed partial class PhoneOptions
     public string NttCpaasBaseUrl { get; set; } = string.Empty;
 
     /// <summary>Gets or sets the NTT CPaaS Number.</summary>
-    /// <remarks>着信を受け付ける国番号付きの電話番号です。</remarks>
+    /// <remarks>国内形式または国番号付きの電話番号です。</remarks>
     public string NttCpaasNumber { get; set; } = string.Empty;
 
     /// <summary>Gets or sets the NTT CPaaS WebhookSecret.</summary>

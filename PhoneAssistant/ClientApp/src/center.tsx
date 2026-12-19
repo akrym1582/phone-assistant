@@ -118,7 +118,7 @@ export function Center() {
         }
       }}
     >
-      <section className="panel section stack">
+      <section className="panel section message stack">
         <h2>利用する機能</h2>
         <p className="subtle">
           折り返し・約束事項・エスカレーションには対応案件が必要です。手動介入は自動転送を禁止した通話にも適用されます。NTT
@@ -135,7 +135,7 @@ export function Center() {
           </fieldset>
         ))}
       </section>
-      <section className="panel section stack">
+      <section className="panel section message stack">
         <h2>共通受付と通知先</h2>
         <div className="center-grid">
           <label>
@@ -201,7 +201,7 @@ export function Center() {
           </label>
         </div>
       </section>
-      <section className="panel section stack">
+      <section className="panel section message stack">
         <h2>言語と評価</h2>
         <p>
           日本語を既定とし、多言語応対を有効にした場合に次の言語を追加します。
@@ -283,7 +283,7 @@ export function ActivitySummary({ repeat }: { repeat: boolean }) {
     );
   }
   return (
-    <section className="panel section stack">
+    <section className="panel section message stack">
       <h2>直近 {data.hours} 時間の着信</h2>
       <div className="center-grid">
         {repeat && list("再入電", data.repeat)}

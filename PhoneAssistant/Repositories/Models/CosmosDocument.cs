@@ -1,6 +1,6 @@
 namespace PhoneAssistant.Models;
 
-/// <summary>通話と公開設定を同じコンテナーに格納するための共通形式です。</summary>
+/// <summary>用途別のコンテナーで文書種別と保存期限を管理するための共通形式です。</summary>
 /// <typeparam name="T">文書の種別に対応する保存データの型。</typeparam>
 /// <param name="Id">パーティション内で一意の識別子。</param>
 /// <param name="Kind">文書種別を表すパーティションキー。</param>

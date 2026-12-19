@@ -61,7 +61,7 @@ builder.Services.AddOpenApi();
 builder.Services.AddSingleton<DiskRepository>();
 builder.Services.AddSingleton<IRecords>(sp => options.CosmosEndpoint.Length == 0
     ? sp.GetRequiredService<DiskRepository>()
-    : new CosmosRecords(sp.GetRequiredService<CosmosClient>().GetContainer(options.CosmosDatabase, options.CosmosContainer)));
+    : new CosmosRecords(sp.GetRequiredService<CosmosClient>().GetDatabase(options.CosmosDatabase), sp.GetRequiredService<IAudioStore>()));
 builder.Services.AddSingleton(sp => new CosmosClient(options.CosmosEndpoint, sp.GetRequiredService<TokenCredential>(), new()
 {
     ConnectionMode = ConnectionMode.Gateway,
