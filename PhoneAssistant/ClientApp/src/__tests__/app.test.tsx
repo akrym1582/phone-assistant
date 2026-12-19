@@ -541,7 +541,7 @@ it("転送元不明時の応対と報告先を個人登録なしで公開でき�
   const { user } = openPage("#people");
   await user.click(await screen.findByLabelText("転送元不明時のQA対応"));
   expect(screen.getByLabelText("転送元不明時の部署転送")).toBeChecked();
-  await user.click(screen.getByLabelText("転送元不明時のメール報告"));
+  expect(screen.getByLabelText("転送元不明時のメール報告")).toBeChecked();
   const email = screen.getByLabelText("転送元不明時の報告先メールアドレス");
   expect(email).toBeRequired();
   await user.type(email, "desk@example.com");
@@ -549,7 +549,35 @@ it("転送元不明時の応対と報告先を個人登録なしで公開でき�
   expect(await screen.findByText(/Live desk/)).toBeVisible();
   await user.click(screen.getByRole("button", { name: "既定に戻す" }));
   expect(screen.getByLabelText("転送元不明時のQA対応")).toBeChecked();
-  expect(screen.getByLabelText("転送元不明時のメール報告")).not.toBeChecked();
+  expect(screen.getByLabelText("転送元不明時のメール報告")).toBeChecked();
+  expect(
+    screen.getByLabelText("転送元不明時の報告先メールアドレス"),
+  ).toHaveValue("");
+  expect(screen.getByText(/管理者の報告先メールアドレスを入力/)).toBeVisible();
+});
+
+it("転送元不明時の明示的なメール報告オフを維持する", async () => {
+  mockApi({
+    "GET /api/identity": { data: { name: "編集者", canEdit: true } },
+    "GET /api/settings": {
+      data: {
+        ...publication,
+        settings: {
+          ...publication.settings,
+          unknownForwarder: {
+            allowQa: true,
+            allowTransfer: false,
+            notify: false,
+            email: "desk@example.com",
+          },
+        },
+      },
+    },
+  });
+  openPage("#people");
+  expect(
+    await screen.findByLabelText("転送元不明時のメール報告"),
+  ).not.toBeChecked();
 });
 
 it("個人設定のQAを無効のまま部署転送だけ許可して公開できる", async () => {

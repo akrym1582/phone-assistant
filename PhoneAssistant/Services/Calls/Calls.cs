@@ -37,7 +37,7 @@ public sealed class Calls(IRecords records)
                 ForwardedFrom = number,
                 PersonName = person?.Name,
                 AnalysisState = "pending",
-                MailState = rules.Notify ? "pending" : null,
+                MailState = rules.Notify && !string.IsNullOrWhiteSpace(rules.Email) ? "pending" : null,
                 RetentionDays = settings.Settings.RetentionDays,
                 Record = settings.Settings.Record,
             },

@@ -28,6 +28,10 @@ public sealed class ReviewTests
         var settings = Publication.Initial.Settings with { People = [owner] };
         var rules = settings.Resolve(owner.Number).Rules;
         var fallback = settings.Resolve(null).Rules;
+        Assert.True(fallback.Notify);
+        Assert.Empty(fallback.Email);
+        var disabled = settings with { UnknownForwarder = new(true, false, false, "desk@example.com") };
+        Assert.False(disabled.Resolve(null).Rules.Notify);
         var personal = SettingsService.Customize(common, owner, rules);
         Assert.False(personal.AllowQa);
         Assert.False(personal.AllowTransfer);
