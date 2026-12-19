@@ -86,7 +86,18 @@ public sealed class SettingsTests
         var second = await service.Publish(input with { KnowledgeCsv = input.KnowledgeCsv + "a,部署,質問,回答,用件\n" }, first.Id, TestContext.Token);
         Assert.Equal(first.AgentVersion, second.AgentVersion);
         Assert.NotEqual(first.KnowledgeVersion, second.KnowledgeVersion);
-        Assert.Equal(first.Id, (await service.Get(first.Id, TestContext.Token)).Id);
+        var ct = TestContext.Token;
+        var stored = await files.Repository.Read<Publication>("publication", second.Id, ct);
+        Assert.NotNull(stored);
+        Assert.Empty(stored.Knowledge);
+        Assert.Empty(stored.Settings.KnowledgeCsv);
+        Assert.Equal(second.Settings.KnowledgeCsv, await files.Repository.Read<string>("knowledge", second.KnowledgeVersion, ct));
+        Assert.Equal(first.Settings.KnowledgeCsv, (await service.Get(first.Id, ct)).Settings.KnowledgeCsv);
+        var third = await service.Publish(second.Settings with { Notice = "案内を変更" }, second.Id, ct);
+        Assert.Equal(second.KnowledgeVersion, third.KnowledgeVersion);
+        Assert.Equal(second.Knowledge, (await service.Current(ct)).Knowledge);
+        await files.Repository.Delete("knowledge", second.KnowledgeVersion, ct);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.Current(ct));
     }
 
     /// <summary>

@@ -199,8 +199,8 @@ public sealed record CallRecord(string Id, string From, DateTimeOffset Started, 
     [JsonInclude]
     internal KnowledgeSearch[] KnowledgeSearches { get; init; } = [];
 
-    /// <summary>Gets the immutable transcript block keys. Cosmos DB でのみ分割し、取得時に復元します。</summary>
+    /// <summary>Gets the transcript version. 通話 ID と組み合わせて非公開 Blob の JSON を読み出します。</summary>
     [System.Text.Json.Serialization.JsonInclude]
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    internal string[]? TranscriptParts { get; init; }
+    internal string? TranscriptVersion { get; init; }
 }

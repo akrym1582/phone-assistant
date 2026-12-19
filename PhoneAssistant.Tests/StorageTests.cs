@@ -47,7 +47,9 @@ public sealed class StorageTests
                 return Task.FromResult(new ResponseMessage(result));
             });
 
-        var repo = new CosmosRecords(sdk.Object);
+        var database = new Mock<Database>(MockBehavior.Strict);
+        database.Setup(db => db.GetContainer("settings")).Returns(sdk.Object);
+        var repo = new CosmosRecords(database.Object, Mock.Of<IAudioStore>());
         var updated = await repo.Update<Counter>(kind, id, current => new((current?.Value ?? 0) + 1), TestContext.Token);
         Assert.Equal(11, updated.Value);
         Assert.Equal([("\"initial\"", 2), ("\"changed\"", 11)], replacements);
@@ -59,6 +61,84 @@ public sealed class StorageTests
             response.Headers.Add("etag", etag);
             return response;
         }
+    }
+
+    /// <summary>文書の種別から固定の保存先を選び、同じ ID でも異なる領域にアクセスします。</summary>
+    /// <param name="kind">文書種別。</param>
+    /// <param name="name">期待するコンテナー名。</param>
+    /// <returns>ストアの読み取りを待つタスク。</returns>
+    [Theory]
+    [InlineData("call", "calls")]
+    [InlineData("publication", "settings")]
+    [InlineData("knowledge", "knowledge")]
+    [InlineData("customer", "customers")]
+    [InlineData("case", "cases")]
+    public async Task CosmosSelectsContainerByKind(string kind, string name)
+    {
+        var sdk = new Mock<Container>(MockBehavior.Strict);
+        sdk.Setup(c => c.ReadItemStreamAsync("same", new PartitionKey(kind), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ResponseMessage(HttpStatusCode.NotFound));
+        var database = new Mock<Database>(MockBehavior.Strict);
+        database.Setup(db => db.GetContainer(name)).Returns(sdk.Object);
+        var repo = new CosmosRecords(database.Object, Mock.Of<IAudioStore>());
+        Assert.Null(await repo.Read<Counter>(kind, "same", TestContext.Token));
+        database.Verify(db => db.GetContainer(name), Times.Once);
+    }
+
+    /// <summary>短い発話も長い発話も一つの JSON で復元し、更新競合時に確定済みの本文を消さないことを確認します。</summary>
+    /// <returns>本文の保存、再取得、削除を確認するタスク。</returns>
+    [Fact]
+    public async Task TranscriptBlobSurvivesConflictAndIsReplacedOnlyWhenChanged()
+    {
+        using var files = new TestFiles();
+        IAudioStore audio = files.Repository;
+        var ct = TestContext.Token;
+        const string id = "CAexample";
+        var now = DateTimeOffset.UtcNow;
+        var call = new CallRecord(id, "test", now, "initial", "initial");
+        var partition = new PartitionKey("call");
+        var database = new Mock<Database>(MockBehavior.Strict);
+        var sdk = new Mock<Container>(MockBehavior.Strict);
+        database.Setup(db => db.GetContainer("calls")).Returns(sdk.Object);
+        var repo = new CosmosRecords(database.Object, audio);
+        var document = JsonSerializer.SerializeToUtf8Bytes(new { data = call }, DataJson.Options);
+        var conflict = false;
+        sdk.Setup(c => c.ReadItemStreamAsync(id, partition, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                var response = new ResponseMessage(HttpStatusCode.OK) { Content = new MemoryStream(document) };
+                response.Headers.Add("etag", "current");
+                return response;
+            });
+        sdk.Setup(c => c.ReplaceItemStreamAsync(It.IsAny<Stream>(), id, partition, It.IsAny<ItemRequestOptions>(), It.IsAny<CancellationToken>()))
+            .Returns((Stream body, string _, PartitionKey _, ItemRequestOptions _, CancellationToken _) =>
+            {
+                if (conflict)
+                {
+                    conflict = false;
+                    return Task.FromResult(new ResponseMessage(HttpStatusCode.PreconditionFailed));
+                }
+
+                document = ((MemoryStream)body).ToArray();
+                return Task.FromResult(new ResponseMessage(HttpStatusCode.OK));
+            });
+
+        var line = new Transcript("s", "caller", now, now, "短い発話");
+        await repo.Update<CallRecord>("call", id, old => old! with { Transcripts = [line] }, ct);
+        var key = await audio.List(id + "/transcripts/", ct).SingleAsync(ct);
+        Assert.EndsWith(".json", key);
+        Assert.Equal(line, Assert.Single(JsonSerializer.Deserialize<Transcript[]>((await audio.Get(key, ct))!, DataJson.Options)!));
+        await repo.Update<CallRecord>("call", id, old => old! with { Status = "completed" }, ct);
+        Assert.Equal(key, await audio.List(id + "/transcripts/", ct).SingleAsync(ct));
+        conflict = true;
+        var longer = line with { Text = new string('a', 500000) };
+        await repo.Update<CallRecord>("call", id, old => old! with { Transcripts = [.. old.Transcripts, longer] }, ct);
+        Assert.True(document.Length < 10000);
+        var updated = await audio.List(id + "/transcripts/", ct).SingleAsync(ct);
+        Assert.NotEqual(key, updated);
+        Assert.Equal([line, longer], (await repo.Read<CallRecord>("call", id, ct))!.Transcripts);
+        await audio.Delete(updated, ct);
+        await Assert.ThrowsAsync<InvalidDataException>(() => repo.Read<CallRecord>("call", id, ct));
     }
 
     /// <summary>

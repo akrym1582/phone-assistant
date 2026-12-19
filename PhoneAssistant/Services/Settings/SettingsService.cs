@@ -132,9 +132,19 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
     /// <param name="ct">ストアの読み取りを中止するためのトークン。</param>
     /// <returns>指定した版の設定。</returns>
     /// <exception cref="InvalidOperationException">通話が参照する公開版が見つからなかった場合。</exception>
-    public async Task<Publication> Get(string id, CancellationToken ct) =>
-        id == "initial" ? Publication.Initial : await records.Read<Publication>("publication", id, ct)
+    public async Task<Publication> Get(string id, CancellationToken ct)
+    {
+        if (id == "initial")
+        {
+            return Publication.Initial;
+        }
+
+        var publication = await records.Read<Publication>("publication", id, ct)
             ?? throw new InvalidOperationException("The call's published settings could not be loaded.");
+        var csv = await records.Read<string>("knowledge", publication.KnowledgeVersion, ct)
+            ?? throw new InvalidOperationException("公開版のナレッジを取得できません。");
+        return publication with { Settings = publication.Settings with { KnowledgeCsv = csv }, Knowledge = ParseKnowledge(csv) };
+    }
 
     /// <summary>
     /// 設定を検証し、必要な 応対設定の版を作成してから管理画面の公開版を更新します。編集中に別の公開が完了した場合は編集をやり直せます。
@@ -261,7 +271,7 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
         var common = Customize(prompts, null, settings.Resolve(null).Rules);
         var agent = reusable && common == Customize(prompts, null, prior.Settings.Resolve(null).Rules) && publisher.CanReuse(prior.AgentVersion)
             ? prior.AgentVersion : await publisher.Publish(common, ct);
-        var next = new Publication(id, prior.Settings.KnowledgeCsv == settings.KnowledgeCsv ? prior.KnowledgeVersion : id, agent, settings, knowledge) { PromptRevision = revision, ProposalVersions = proposals };
+        var next = new Publication(id, prior.Id != "initial" && prior.Settings.KnowledgeCsv == settings.KnowledgeCsv ? prior.KnowledgeVersion : id, agent, settings, knowledge) { PromptRevision = revision, ProposalVersions = proposals };
         foreach (var person in people.Where(p => p.Enabled))
         {
             var custom = Customize(prompts, person, settings.Resolve(person.Number).Rules);
@@ -271,7 +281,13 @@ public sealed class SettingsService(IRecords records, IAgentPublisher publisher,
                 ? version : await publisher.Publish(custom, ct);
         }
 
-        await records.Update<Publication>("publication", id, old => old ?? next, ct);
+        if (next.KnowledgeVersion == id)
+        {
+            await records.Update<string>("knowledge", id, old => old ?? settings.KnowledgeCsv, ct);
+        }
+
+        var stored = next with { Settings = settings with { KnowledgeCsv = string.Empty }, Knowledge = [] };
+        await records.Update<Publication>("publication", id, old => old ?? stored, ct);
         await records.Update<PublicationPointer>(
             "settings",
             "current",

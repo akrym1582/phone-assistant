@@ -34,7 +34,13 @@ var storageName = '${prefix}${suffix}'
 var cosmosName = '${prefix}-${suffix}'
 var vaultResourceName = 'ph${take(prefix, 8)}${suffix}'
 var database = 'phone'
-var container = 'records'
+var containers = [
+  'calls'
+  'settings'
+  'knowledge'
+  'customers'
+  'cases'
+]
 
 resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   name: take(storageName, 24)
@@ -128,7 +134,7 @@ resource db 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases@2024-05-15' = {
   }
 }
 
-resource docs 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-05-15' = {
+resource docs 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-05-15' = [for container in containers: {
   parent: db
   name: container
   properties: {
@@ -138,7 +144,7 @@ resource docs 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@202
       indexingPolicy: {
         automatic: true
         indexingMode: 'consistent'
-        compositeIndexes: [
+        compositeIndexes: container == 'calls' ? [
           [
             {
               path: '/data/started'
@@ -149,15 +155,14 @@ resource docs 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@202
               order: 'descending'
             }
           ]
-        ]
+        ] : []
         includedPaths: [
           { path: '/*' }
         ]
-        excludedPaths: [
-          { path: '/data/transcriptParts/*' }
+        excludedPaths: container == 'calls' ? [
           { path: '/data/finalUsage/*' }
           { path: '/data/durableBatches/*' }
-        ]
+        ] : []
       }
       partitionKey: {
         paths: [
@@ -167,7 +172,7 @@ resource docs 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@202
       }
     }
   }
-}
+}]
 
 resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
   name: vaultResourceName
@@ -230,7 +235,6 @@ resource settings 'Microsoft.Web/sites/config@2024-04-01' = {
     Phone__ResponsesModel: responsesDeployment
     Phone__CosmosEndpoint: cosmos.properties.documentEndpoint
     Phone__CosmosDatabase: database
-    Phone__CosmosContainer: container
     Phone__BlobEndpoint: storage.properties.primaryEndpoints.blob
     Phone__BlobContainer: recordings.name
     Phone__EntraTenantId: entraTenantId

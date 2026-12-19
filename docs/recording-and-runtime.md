@@ -40,7 +40,7 @@ NTT CPaaS の部署転送では、AI の WebSocket が接続中でも部署を�
 | React / Vite                     | 開発時は `dotnet run` から Node.js で ClientApp 内の Vite を直接起動し、管理 API と SSE を ASP.NET Core へ中継します。管理 API の OpenAPI 3.0 から `openapi2aspida` で TypeScript クライアントを生成します。 |
 | Azure OpenAI                 | GPT-Live が音声応答を担当し、検索や転送先の判断を Responses に委任します。音声セッションは `store=false` で接続し、アプリ側で録音・文字起こしを管理します。                    |
 | Cosmos DB for NoSQL              | 公開済み設定、現在の公開版への参照、通話履歴、削除用の期限を保持します。                                                                                                       |
-| Azure Blob Storage               | 録音チャンク、文字起こしの断片、復元済み WAV を非公開のコンテナーに保存します。管理画面は認可付きの管理 API から WAV を取得します。                                            |
+| Azure Blob Storage               | 録音チャンク、文字起こしの全文と復元用の断片、復元済み WAV を非公開のコンテナーに保存します。管理画面は認可付きの管理 API から WAV を取得します。                                            |
 | Key Vault / マネージド ID        | 電話サービスの資格情報と Entra のクライアントシークレットは Key Vault で管理します。Azure 上のサービス連携は App Service のマネージド ID を使います。                               |
 
 ローカルで Cosmos DB や Blob Storage の接続先を省略した場合は、該当するデータを `PhoneAssistant/App_Data` に保存します。初期インフラは Bicep で管理します。実環境での設定・導入手順は [プロジェクトの README](../README.md) を参照してください。 [アプリの構成](../PhoneAssistant/Program.cs) · [初期インフラ](../infra/main.bicep)
@@ -48,3 +48,19 @@ NTT CPaaS の部署転送では、AI の WebSocket が接続中でも部署を�
 ### Azure OpenAI v1 を使う場合
 
 Phone__AzureOpenAIEndpoint に HTTPS の /openai/v1/ URL を指定すると、公開版の指示と個人別権限から GPT-Live セッションを作成し、通話後の分析を同じベース URL の Responses に送ります。不正な URL は拒否します。Phone__AzureOpenAIApiKey があればこの二つの接続だけで使用し、省略時は Entra 認証を使います。Phone__ManagedIdentityClientId を指定すると Graph を含む Azure のトークン取得にそのユーザー割り当て ID を使用します。
+
+## Cosmos DB の保存先
+
+`infra/main.bicep` で次のコンテナーを作成します。名前は固定で、すべてパーティションキーは `/kind`、既定 TTL は -1 です。旧 `records` の読み取り、移行、削除は行いません。
+
+| コンテナー | 保存内容 |
+| --- | --- |
+| `calls` | 通話履歴、録音の期限、通話制御、引き継ぎ、分析 |
+| `settings` | 公開設定と現在版への参照、業務機能設定、監査記録 |
+| `knowledge` | 版ごとのナレッジと改善候補、審査結果 |
+| `customers` | 顧客情報 |
+| `cases` | 対応案件と通知 |
+
+公開時はナレッジ、設定、現在版への参照の順で保存します。ナレッジが変わらない場合は同じ版を参照します。参照先が欠けているときは読み取りエラーとして扱います。
+
+文字起こしがある通話では、全文を非公開の `recordings/<通話ID>/transcripts/<版>.json` に発話の配列として保存し、Cosmos DB の通話履歴から版を参照します。更新時は先に別名で書き込み、通話履歴の更新が確定してから旧版を削除します。録音復元用の断片と、障害で残ったファイルも通話の保存期限にまとめて削除します。

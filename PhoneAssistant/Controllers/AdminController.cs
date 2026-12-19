@@ -102,7 +102,10 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
         DateOnly LocalDay(DateTimeOffset time) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(time, zone).DateTime);
         var today = LocalDay(DateTimeOffset.UtcNow);
         var days = Enumerable.Range(-29, 30).Select(offset => new DailyCalls(today.AddDays(offset))).ToArray();
-        await foreach (var call in calls.Candidates("c.data.started >= DateTimeAdd('day', -32, GetCurrentDateTime())", ct))
+        var recent = calls.HistoryStore() is { } db
+            ? db.QueryStored<CallRecord>("call", new Microsoft.Azure.Cosmos.QueryDefinition("SELECT c.data FROM c WHERE c.data.started >= DateTimeAdd('day', -32, GetCurrentDateTime())"), ct)
+            : calls.List(ct);
+        await foreach (var call in recent)
         {
             var index = LocalDay(call.Started).DayNumber - days[0].Date.DayNumber;
             if (index >= 0 && index < days.Length)
@@ -214,7 +217,7 @@ public sealed class AdminController(SettingsService settings, Calls calls, IAudi
             }
 
             var total = await db.Query<int>("call", count, ct).SingleOrDefaultAsync(ct);
-            var rows = await db.Query<CallRecord>("call", page, ct).Select(Summarize).ToArrayAsync(ct);
+            var rows = await db.QueryStored<CallRecord>("call", page, ct).Select(Summarize).ToArrayAsync(ct);
             return new CallPage(total, rows);
         }
 

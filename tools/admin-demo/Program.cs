@@ -87,9 +87,10 @@ if (Environment.GetEnvironmentVariable("PHONE_DEMO_COSMOS_PORT") is { Length: > 
             }),
         });
     var database = await cosmos.CreateDatabaseIfNotExistsAsync("phone-demo");
-    var container = await database.Database.CreateContainerIfNotExistsAsync(new ContainerProperties("records", "/kind"));
+    var store = new CosmosRecords(database.Database, new BlobAudio(blobs));
+    await store.InitializeEmulator(CancellationToken.None);
     builder.Services.AddSingleton(cosmos);
-    builder.Services.AddSingleton<IRecords>(new CosmosRecords(container.Container));
+    builder.Services.AddSingleton<IRecords>(store);
     Console.WriteLine("Fixture storage: Cosmos DB Emulator + Azurite");
 }
 else
